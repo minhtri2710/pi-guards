@@ -1,13 +1,14 @@
-import { existsSync } from "node:fs";
-import { dirname, join, posix, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** One simple command: its words with quotes removed, the heredoc bodies it reads, and whether `|` feeds it. */
 type Command = { words: string[]; heredocs: string[]; piped: boolean };
 
 /** Reasons a model never clears: they change shared or remote state, the system, or run code nobody can read here. */
-export const HARD_REASONS: ReadonlySet<string> = new Set(["pushing to a remote", "publishing or remote change", "privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "setting a variable that runs code", "changing a home config file", "piping text into a shell", "command hidden in an expansion", "command too complex to check"]);
+export const HARD_REASONS: ReadonlySet<string> = new Set(["pushing to a remote", "publishing or remote change", "privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "setting a variable that runs code", "changing a home config file", "piping text into a shell", "command hidden in an expansion", "command too complex to check", "changing VCS metadata or agent config", "writing a system or startup file"]);
 /** Hard reasons no model may clear: a person always answers these. The guard model may clear or deny the other hard ones. */
-export const ALWAYS_ASK: ReadonlySet<string> = new Set(["privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "changing a home config file"]);
+export const ALWAYS_ASK: ReadonlySet<string> = new Set(["privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "changing a home config file", "changing VCS metadata or agent config", "writing a system or startup file"]);
 
 /** Tested on one simple command, from its program on. git, rm and the programs below have their own checks. */
 const RISKY: readonly [RegExp, string][] = [
@@ -941,4 +942,53 @@ export function riskOf(command: string, directory?: string): string | undefined 
   // Nesting deep enough to exhaust the stack is too complex to check, never a pass.
   try { reasons = risks(command, cwd); } catch (error) { if (error instanceof RangeError) return "command too complex to check"; throw error; }
   return reasons.find((reason) => HARD_REASONS.has(reason)) ?? reasons[0];
+}
+
+/** Tools that change a file at `path`; `write` replaces it, `edit` replaces lines of it. */
+export const FILE_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
+/** Metadata whose files run code or steer later runs: VCS hooks and config, and Pi's project settings and MCP servers. */
+const METADATA = new Set([".git", ".jj", ".hg", ".pi"]);
+// /var/folders holds each user's temp and cache directories, not system files.
+const SYSTEM_DIR = /^\/(?:etc|bin|sbin|usr|opt|var(?!\/folders\/)|boot|lib\w*|System|Library|Applications|private\/(?:etc|var(?!\/folders\/)))(?:\/|$)/;
+
+/** The real path `target` names, following symlinks of the part that exists; the rest is appended as written. */
+function real(target: string): string {
+  try { return realpathSync(target); } catch {
+    const parent = dirname(target);
+    return parent === target ? target : join(real(parent), basename(target));
+  }
+}
+
+/** The path a file tool reaches, as Pi resolves it: `@` and `~` expanded, a `file://` URL read, relative to `cwd`. */
+export function toolPath(path: string, cwd: string): string {
+  let value = path.replace(/^@/, "");
+  if (/^file:\/\//.test(value)) value = fileURLToPath(value);
+  const home = process.env.HOME;
+  if (home && (value === "~" || value.startsWith("~/"))) value = join(home, value.slice(2));
+  return real(resolve(cwd, value));
+}
+
+const within = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname(dir)) { if ([".git", ".jj", ".hg"].some((name) => existsSync(join(dir, name)))) return true; if (dirname(dir) === dir) return false; } };
+
+/**
+ * Why an `edit` or `write` of `path` needs a person's approval, or undefined when it does not. Inside the workspace,
+ * a temp directory, a VCS repository or as a new file (it only adds content) a change can be undone or is the task's
+ * own; VCS metadata, Pi's project config, home config, and system or startup files always ask, wherever they are.
+ * Symlinks are followed, so a link inside the workspace to a file outside it counts as outside.
+ */
+export function fileRisk(tool: string, path: string, directory?: string): string | undefined {
+  if (!FILE_TOOLS.has(tool)) return undefined;
+  const cwd = real(resolve(directory ?? process.cwd()));
+  const file = toolPath(path, cwd);
+  const home = process.env.HOME ? real(process.env.HOME) : undefined;
+  if (file.split(sep).some((part) => METADATA.has(part))) return "changing VCS metadata or agent config";
+  if (home && within(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "")) return "changing a home config file";
+  if (home && within(join(home, "Library"), file) && /^(?:LaunchAgents|LaunchDaemons|StartupItems)$/.test(file.slice(home.length + 1).split(sep)[1] ?? "")) return "writing a system or startup file";
+  const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
+  if (temp.some((dir) => dir !== sep && within(dir, file)) || within(cwd, file)) return undefined;
+  if (SYSTEM_DIR.test(file)) return "writing a system or startup file";
+  if (file.split(sep).some((part) => /^\.[^.]/.test(part))) return "editing a hidden file outside the workspace";
+  if (inRepo(file) || (tool === "write" && !existsSync(file))) return undefined;
+  return "editing a file outside the workspace";
 }

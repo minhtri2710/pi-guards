@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,7 +11,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { Type } from "typebox";
 import { ApprovalDecision, createApprovalExtension, decide, watchPending, type ApprovalRequest } from "./approval.ts";
-import { riskOf } from "./risk.ts";
+import { fileRisk, riskOf } from "./risk.ts";
 import { guardInit, type GuardConfig } from "./config.ts";
 import { ALLOW_FLOOR, createJevJudge } from "./judge.ts";
 import { createAgentJudge, parseVerdict, readAgentModel, DEFAULT_AGENT_MODEL } from "./agent.ts";
@@ -421,7 +421,7 @@ test("the guard model is configured in pi-guards.json: a model, null for off, th
 test("a worker's command the guard model allows runs, one it denies is blocked with its reason, and it reads the worker's task", async () => {
   for (const [reply, runs] of [["ALLOW: the task asks for a push", true], ["DENY: the task never mentions pushing", false]] as const) {
     const { agent, sent } = fakeAgent(reply);
-    const { harness, worker } = await setup(createApprovalExtension(() => assert.fail("nobody is asked"), () => ({ riskOf, agent })), [call("bash", { command: "git push" }), fauxAssistantMessage("done")]);
+    const { harness, worker } = await setup(createApprovalExtension(() => assert.fail("nobody is asked"), () => ({ riskOf, fileRisk, agent })), [call("bash", { command: "git push" }), fauxAssistantMessage("done")]);
     const conversation = await worker();
     await (await conversation.submit({ type: "input", content: "fix the test and push the branch" }, C)).wait(C);
     assert.deepEqual(ran, runs ? ["git push"] : []);
@@ -435,7 +435,7 @@ test("a worker's command the guard model allows runs, one it denies is blocked w
 test("a worker's command the guard model asks about parks with its reason as advice", async () => {
   const { agent } = fakeAgent("ASK: force-push rewrites shared history");
   const notified: ApprovalRequest[] = [];
-  const { harness, worker } = await setup(createApprovalExtension((request) => notified.push(request), () => ({ riskOf, agent })), [call("bash", { command: "git push --force" }), fauxAssistantMessage("done")]);
+  const { harness, worker } = await setup(createApprovalExtension((request) => notified.push(request), () => ({ riskOf, fileRisk, agent })), [call("bash", { command: "git push --force" }), fauxAssistantMessage("done")]);
   void (await worker()).submit({ type: "input", content: "push" }, C);
   for (let i = 0; i < 200 && !notified.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(notified[0]?.advice, "guard model: force-push rewrites shared history");
@@ -474,7 +474,7 @@ test("the main agent's flagged command goes to the guard model after Jev, with t
 test("a worker's command Jev clears runs without parking, and the verdict is asked once", async () => {
   const { judge, asked } = fakeJev(0.9);
   const notified: number[] = [];
-  const { harness, worker } = await setup(createApprovalExtension((request) => notified.push(request.taskId), () => ({ riskOf, judge })), [call("bash", { command: "rm -rf dist" }), fauxAssistantMessage("cleaned")]);
+  const { harness, worker } = await setup(createApprovalExtension((request) => notified.push(request.taskId), () => ({ riskOf, fileRisk, judge })), [call("bash", { command: "rm -rf dist" }), fauxAssistantMessage("cleaned")]);
   await (await (await worker()).submit({ type: "input", content: "clean" }, C)).wait(C);
   assert.deepEqual(ran, ["rm -rf dist"]);
   assert.deepEqual(asked, ["rm -rf dist"]);
@@ -485,7 +485,7 @@ test("a worker's command Jev clears runs without parking, and the verdict is ask
 
 test("Jev judges a worker's command in the worker's own directory", async () => {
   const seen: (string | undefined)[] = [];
-  const guard = createApprovalExtension(() => {}, () => ({ riskOf, judge: async ({ cwd }) => { seen.push(cwd); return { allow: true, probability: 0.9 }; } }));
+  const guard = createApprovalExtension(() => {}, () => ({ riskOf, fileRisk, judge: async ({ cwd }) => { seen.push(cwd); return { allow: true, probability: 0.9 }; } }));
   const { harness, faux } = await setup(guard, [call("bash", { command: "rm -rf dist" }), fauxAssistantMessage("cleaned")]);
   const model = faux.getModel();
   const worker = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, extensions: [Fake, guard], cwd: "/srv/worker" } }, C);
@@ -951,5 +951,60 @@ test("a queued worker prompt whose call woke briefly when its turn came is asked
   host.closed("wake-queue");
   handlers.session_shutdown({});
   ran.length = 0;
+  await harness.close(C);
+});
+
+test("an edit or write asks outside the workspace unless a repository or a new file makes it safe; metadata, home and system files always ask", async () => {
+  const root = await mkdtemp(join(tmpdir(), "file-risk-")), temp = process.env.TMPDIR;
+  // The fixture stands for a directory outside the workspace, so the temp directory must not cover it.
+  process.env.TMPDIR = "/nonexistent-temp";
+  try {
+    const work = join(root, "work"), repo = join(root, "repo"), loose = join(root, "loose");
+    for (const dir of [work, join(repo, ".git"), join(repo, "src"), loose, join(loose, ".config")]) await mkdir(dir, { recursive: true });
+    await writeFile(join(loose, "notes.txt"), "x");
+    await symlink(join(loose, "notes.txt"), join(work, "link.txt"));
+    const cases: [string, string, string | undefined][] = [
+      ["edit", "src/a.ts", undefined],
+      ["write", `file://${join(work, "b.ts")}`, undefined],
+      ["edit", join(repo, "src/a.ts"), undefined],
+      ["write", join(loose, "new.txt"), undefined],
+      ["write", join(loose, "notes.txt"), "editing a file outside the workspace"],
+      ["edit", join(loose, "notes.txt"), "editing a file outside the workspace"],
+      ["edit", "link.txt", "editing a file outside the workspace"],
+      ["write", join(loose, ".config/new.json"), "editing a hidden file outside the workspace"],
+      ["edit", ".git/hooks/pre-commit", "changing VCS metadata or agent config"],
+      ["write", join(repo, ".git/config"), "changing VCS metadata or agent config"],
+      ["write", ".pi/mcp.json", "changing VCS metadata or agent config"],
+      ["edit", "~/.zshrc", "changing a home config file"],
+      ["write", "~/Library/LaunchAgents/x.plist", "writing a system or startup file"],
+      ["write", "/etc/hosts", "writing a system or startup file"],
+      ["read", "/etc/hosts", undefined],
+    ];
+    for (const [tool, path, reason] of cases) assert.equal(fileRisk(tool, path, work), reason, `${tool} ${path}`);
+    process.env.TMPDIR = temp;
+    assert.equal(fileRisk("edit", join(loose, "notes.txt"), work), undefined, "the temp directory is scratch space");
+    // The main agent is asked about a flagged file change; one inside the workspace runs.
+    const { default: guards } = await import("./index.ts");
+    const handlers: Record<string, Function> = {};
+    guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+    const titles: string[] = [];
+    const ui = { select: async (title: string) => { titles.push(title); return "Deny this time"; }, notify: () => {}, setWidget: () => {} };
+    assert.equal(await handlers.tool_call({ toolName: "write", input: { path: "a.txt", content: "" } }, { hasUI: true, ui, cwd: work }), undefined);
+    assert.match((await handlers.tool_call({ toolName: "edit", input: { path: "~/.zshrc", edits: [] } }, { hasUI: true, ui, cwd: work })).reason, /changing a home config file/);
+    assert.match(titles[0], /edit ~\/\.zshrc/);
+  } finally {
+    process.env.TMPDIR = temp;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a worker's edit of a system file parks for a person; its edits in its workspace run", async () => {
+  const notified: ApprovalRequest[] = [];
+  const { harness, worker } = await setup(createApprovalExtension((request) => notified.push(request)), [call("edit", { path: "notes.md" }), call("edit", { path: "/etc/hosts" }), fauxAssistantMessage("done")]);
+  await (await worker()).submit({ type: "input", content: "edit" }, C);
+  let parked;
+  while (!(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual([parked.command, parked.reason], ["edit /etc/hosts", "writing a system or startup file"]);
+  assert.equal(notified.length, 1);
   await harness.close(C);
 });

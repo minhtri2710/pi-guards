@@ -1,12 +1,12 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
-import { APPROVAL_SIGNAL, createApprovalExtension, decide, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
+import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
 import { createAgentJudge, readAgentModel, textOf } from "./agent.ts";
 import { guardInit } from "./config.ts";
 import { createJevJudge } from "./judge.ts";
 import { publishGuards, type ParkedCall } from "./registry.ts";
-import { riskOf } from "./risk.ts";
+import { fileRisk, riskOf } from "./risk.ts";
 import { createReviewExtension } from "./review.ts";
 import { createTestsExtension } from "./tests.ts";
 
@@ -177,7 +177,7 @@ export default function (pi: ExtensionAPI) {
 
   publishGuards({
     version: 1,
-    extensions: (host) => byHost.get(host) ?? byHost.set(host, [createApprovalExtension(notifier(host), () => slot[RULES] ?? { riskOf }), review, tests]).get(host)!,
+    extensions: (host) => byHost.get(host) ?? byHost.set(host, [createApprovalExtension(notifier(host), () => slot[RULES] ?? { riskOf, fileRisk }), review, tests]).get(host)!,
     init: (config) => config.review || config.testCommand?.trim() ? guardInit(config) : undefined,
     opened: (host, harness, signals) => { void follow(host, harness, signals).then((attached) => { if (attached) announce(host); }).catch(() => {}); },
     closed: (host) => { if (!hosts.has(host)) return; hosts.get(host)!.stop(); hosts.delete(host); if (started) refresh(); for (const subscriber of subscribers) subscriber(host); },
@@ -211,7 +211,7 @@ export default function (pi: ExtensionAPI) {
     slot[LISTENER] = listener;
     slot[REGISTRY] = ctx.modelRegistry;
     try { agentModel = readAgentModel(); } catch (error) { agentModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the guard model is off.`, "warning"); }
-    slot[RULES] = { riskOf, judge, agent };
+    slot[RULES] = { riskOf, fileRisk, judge, agent };
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
     told.clear();
@@ -247,10 +247,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    if (event.toolName !== "bash") return undefined;
-    const command = String((event.input as { command?: unknown }).command ?? "");
-    const reason = riskOf(command, ctx.cwd);
-    if (!reason) return undefined;
+    const found = flagged({ riskOf, fileRisk }, event.toolName, event.input, ctx.cwd);
+    if (!found) return undefined;
+    const { command, reason } = found;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
     const verdict = await judge({ command, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) });
     const brief = replaceControlCharacters(command).replace(/\s+/g, " ").slice(0, 120);
