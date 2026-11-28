@@ -6,6 +6,8 @@ type Command = { words: string[]; heredocs: string[]; piped: boolean };
 
 /** Reasons a model never clears: they change shared or remote state, the system, or run code nobody can read here. */
 export const HARD_REASONS: ReadonlySet<string> = new Set(["pushing to a remote", "publishing or remote change", "privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "setting a variable that runs code", "changing a home config file", "piping text into a shell", "command hidden in an expansion", "command too complex to check"]);
+/** Hard reasons no model may clear: a person always answers these. The guard model may clear or deny the other hard ones. */
+export const ALWAYS_ASK: ReadonlySet<string> = new Set(["privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "changing a home config file"]);
 
 /** Tested on one simple command, from its program on. git, rm and the programs below have their own checks. */
 const RISKY: readonly [RegExp, string][] = [

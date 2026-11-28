@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
+import { textOf, type AgentJudge, type AgentVerdict } from "./agent.ts";
 import type { Judge } from "./judge.ts";
 import { riskOf } from "./risk.ts";
 
 /** What flags a command and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
-export type Rules = { riskOf(command: string, cwd?: string): string | undefined; judge?: Judge };
+export type Rules = { riskOf(command: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge };
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; until: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
@@ -15,6 +16,9 @@ export type Decision = { allow: boolean; note?: string };
 export const ApprovalDecision: SignalToken<Decision> = defineSignal(APPROVAL_SIGNAL);
 const REQUEST_MEMO = "guards.approval.request.";
 const VERDICT_MEMO = "guards.approval.verdict.";
+const AGENT_MEMO = "guards.approval.agent.";
+/** How many of a worker's latest entries are read for what it was asked to do. */
+const INTENT_ENTRIES = 200;
 export const WAIT_MS = 60 * 60 * 1000;
 
 /**
@@ -31,7 +35,7 @@ export function createApprovalExtension(notify: (request: ApprovalRequest) => vo
         beforeTool: async (call, api, context) => {
           if (call.name !== "bash") return undefined;
           const command = String((call.arguments as { command?: unknown }).command ?? "");
-          const { riskOf, judge } = rules();
+          const { riskOf, judge, agent } = rules();
           // The worker's own directory: the packages a runner such as npx finds installed, and what Jev is told.
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
           const reason = riskOf(command, cwd);
@@ -48,7 +52,17 @@ export function createApprovalExtension(notify: (request: ApprovalRequest) => vo
             if (judged) verdict = await api.memo(`${VERDICT_MEMO}${key}`, judged, context);
           }
           if (verdict?.allow) return undefined;
-          const advice = verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : undefined;
+          // The guard model reads what the worker was asked to do; its verdict is memoized like Jev's.
+          let second = asked ? undefined : await api.memo<AgentVerdict>(`${AGENT_MEMO}${key}`, context);
+          if (!asked && !second && agent) {
+            const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
+              .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter(Boolean).reverse();
+            const judged = await agent({ command, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) });
+            if (judged) second = await api.memo(`${AGENT_MEMO}${key}`, judged, context);
+          }
+          if (second?.verdict === "allow") return undefined;
+          if (second?.verdict === "deny") return { block: `The guard model denied this command (${reason}): ${second.why} Find another way, or ask the user.` };
+          const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `guard model: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
           const request = asked ?? await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, until: api.now() + WAIT_MS, ...(advice ? { advice } : {}) }, context);
           if (!asked) notify(request);
           return { sleep: { signals: [ApprovalDecision.key(key)], until: request.until } };
