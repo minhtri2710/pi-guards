@@ -4,10 +4,19 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
 import { textOf, type AgentJudge, type AgentVerdict } from "./agent.ts";
 import type { Judge } from "./judge.ts";
-import { riskOf } from "./risk.ts";
+import { fileRisk, FILE_TOOLS, riskOf } from "./risk.ts";
 
-/** What flags a command and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
-export type Rules = { riskOf(command: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge };
+/** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
+export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge };
+
+/** What a call does, as a person and the models read it, and why it is flagged; undefined when it is not. */
+export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; reason: string } | undefined {
+  const input = (args ?? {}) as { command?: unknown; path?: unknown };
+  const command = tool === "bash" ? String(input.command ?? "") : FILE_TOOLS.has(tool) ? `${tool} ${String(input.path ?? "")}` : undefined;
+  if (command === undefined) return undefined;
+  const reason = tool === "bash" ? rules.riskOf(command, cwd) : rules.fileRisk(tool, String(input.path ?? ""), cwd);
+  return reason ? { command, reason } : undefined;
+}
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; until: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
@@ -27,19 +36,20 @@ export const WAIT_MS = 60 * 60 * 1000;
  * after a restart too. `notify` hears about each request once per process that asks. A `judge` that finds the command
  * routine lets it run without a person; its verdict is memoized, so a wake or restart does not ask again.
  */
-export function createApprovalExtension(notify: (request: ApprovalRequest) => void, rules: () => Rules = () => ({ riskOf })): Extension {
+export function createApprovalExtension(notify: (request: ApprovalRequest) => void, rules: () => Rules = () => ({ riskOf, fileRisk })): Extension {
   return defineExtension({
     name: "guards.approval",
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call, api, context) => {
-          if (call.name !== "bash") return undefined;
-          const command = String((call.arguments as { command?: unknown }).command ?? "");
-          const { riskOf, judge, agent } = rules();
-          // The worker's own directory: the packages a runner such as npx finds installed, and what Jev is told.
+          if (call.name !== "bash" && !FILE_TOOLS.has(call.name)) return undefined;
+          const current = rules();
+          const { judge, agent } = current;
+          // The worker's own directory: the packages a runner such as npx finds installed, its workspace, and what Jev is told.
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
-          const reason = riskOf(command, cwd);
-          if (!reason) return undefined;
+          const found = flagged(current, call.name, call.arguments, cwd);
+          if (!found) return undefined;
+          const { command, reason } = found;
           const key = createHash("sha256").update(command).digest("hex").slice(0, 32);
           const decision = await api.readSignal(ApprovalDecision, key, context);
           if (decision?.kind === "value") return decision.value.allow ? undefined : { block: `A person denied this command${decision.value.note ? `: ${decision.value.note}` : "."} Do not run it again unchanged.` };
