@@ -1,18 +1,19 @@
 import type { ClassifierApi, ClassifierContext, ClassifierModel, ClassifierResult } from "@earendil-works/pi-ai";
+import { HARD_REASONS } from "./risk.ts";
 
-/** Risk reasons a model never clears: they change shared or remote state, the system, or run unseen code. */
-export const HARD_REASONS: ReadonlySet<string> = new Set(["pushing to a remote", "publishing or remote change", "privilege escalation", "disk or system command", "piping a download into a shell"]);
 /**
  * Jev's probability of `allow` needed to run without asking. Measured 2026-11-27: build and cache cleanups 0.65-0.75,
  * `git branch -D` 0.51-0.55, `rm -rf .git` 0.37, `git reset --hard` 0.13, home-directory deletes and kills near 0.
  */
 export const ALLOW_FLOOR = 0.6;
 const TIMEOUT_MS = 10_000;
+/** Jev reads the whole command or none of it: a longer one, whose tail it would not see, asks a person. */
+const MAX_COMMAND = 8_000;
 
 type Registry = { findOfType(type: "classifier", provider: string, id: string): ClassifierModel<ClassifierApi> | undefined; classify(model: ClassifierModel<ClassifierApi>, context: ClassifierContext, options?: { signal?: AbortSignal }): Promise<ClassifierResult> };
 export type Verdict = { allow: boolean; probability: number };
 /** Undefined when no model judged the command: a hard reason, no Jev credentials, or a failed request. */
-export type Judge = (input: { command: string; reason: string; cwd?: string }) => Promise<Verdict | undefined>;
+export type Judge = (input: { command: string; reason: string; cwd?: string; signal?: AbortSignal }) => Promise<Verdict | undefined>;
 
 const QUESTION = {
   type: "choice",
@@ -25,12 +26,12 @@ const QUESTION = {
 
 /** Asks TypeSafe's Jev whether a flagged command is routine. Advisory: any failure leaves the decision to a person. */
 export function createJevJudge(registry: () => Registry | undefined): Judge {
-  return async ({ command, reason, cwd }) => {
-    if (HARD_REASONS.has(reason)) return undefined;
+  return async ({ command, reason, cwd, signal }) => {
+    if (HARD_REASONS.has(reason) || command.length > MAX_COMMAND) return undefined;
     const models = registry();
     const model = models?.findOfType("classifier", "typesafe", "jev-latest");
     if (!model) return undefined;
-    const result = await models!.classify(model, { state: { command: command.slice(0, 8000), flag: reason, ...(cwd ? { cwd } : {}) }, questions: { verdict: QUESTION } }, { signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => undefined);
+    const result = await models!.classify(model, { state: { command, flag: reason, ...(cwd ? { cwd } : {}) }, questions: { verdict: QUESTION } }, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS) }).catch(() => undefined);
     const answer = result?.stopReason === "stop" ? result.answers.verdict : undefined;
     if (answer?.type !== "choice") return undefined;
     const probability = answer.probabilities.allow ?? 0;

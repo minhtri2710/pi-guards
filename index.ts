@@ -1,74 +1,258 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Extension, Harness } from "@earendil-works/pi-durable";
-import { createApprovalExtension, decide, pendingApprovals, type ApprovalRequest } from "./approval.ts";
+import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
+import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
+import { APPROVAL_SIGNAL, createApprovalExtension, decide, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
 import { guardInit } from "./config.ts";
 import { createJevJudge } from "./judge.ts";
-import { publishGuards } from "./registry.ts";
+import { publishGuards, type ParkedCall } from "./registry.ts";
 import { riskOf } from "./risk.ts";
 import { createReviewExtension } from "./review.ts";
 import { createTestsExtension } from "./tests.ts";
 
 const CONFIRM_MS = 5 * 60 * 1000;
-const REFRESH_MS = 15 * 1000;
+const MESSAGE_TYPE = "guards-pending";
 const ALLOW = "Allow", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
-type Pending = { host: string; harness: Harness; request: ApprovalRequest };
+const DENY = "Deny", DENY_NOTE = "Deny with a reason", LATER = "Later (/guards-approve)";
+// The first option is preselected: a stray Enter never allows. A worker keeps waiting; the main agent's call is blocked.
+// A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the gate's
+// notices go to whichever instance is live now, through this process-wide slot.
+const LISTENER = Symbol.for("pi-guards.listener");
+// The same for the model registry Jev runs on, so a gate kept across /reload still asks it.
+const REGISTRY = Symbol.for("pi-guards.registry");
+// And for the risk rules and Jev: a kept gate checks with the code the live instance loaded, not its own.
+const RULES = Symbol.for("pi-guards.rules");
+type Listener = (host: string, request: ApprovalRequest) => void;
+const slot = globalThis as { [LISTENER]?: Listener; [REGISTRY]?: ExtensionContext["modelRegistry"]; [RULES]?: Rules };
+/** A worker's command for the terminal: its lines kept, every escape sequence and other control character a space. */
+const shown = (command: string) => command.split("\n").map(replaceControlCharacters).join("\n");
+type Pending = { host: string; harness: Harness; token: SignalToken<Decision>; request: ApprovalRequest };
 
 /**
  * Pi extension. The main agent's risky bash calls ask for confirmation, and are blocked without a UI. Pi extensions
  * that run Durable workers (pi-teamwork, pi-swarm) find the worker guards on globalThis: an approval gate on every
  * worker, and review and tests after edits where a workflow asks for them. `/guards-approve` and `/guards-deny` answer
- * a worker's parked command in any of those harnesses, by `host:task` id; a widget lists them until they are answered.
+ * a worker's parked command in any of those harnesses, by `host:task` id; a prompt asks for each, and a widget lists
+ * them until they are answered. Parked calls are followed from each Harness's task graph, not polled.
  */
 export default function (pi: ExtensionAPI) {
-  const harnesses = new Map<string, Harness>();
+  // Each open host's Harness, the calls parked in it as its task graph last showed them, and the watch keeping them.
+  // `token` answers through the host's own pi-durable copy.
+  const hosts = new Map<string, { harness: Harness; token: SignalToken<Decision>; parked: readonly ApprovalRequest[]; stop: () => void }>();
+  const subscribers = new Set<(host: string) => void>();
   // Exact commands the user denied for the rest of this session; the main agent is told not to retry them.
   const deniedForSession = new Set<string>();
-  let ui: ExtensionContext["ui"] | undefined, timer: ReturnType<typeof setInterval> | undefined, registry: ExtensionContext["modelRegistry"] | undefined;
+  let ui: ExtensionContext["ui"] | undefined;
   // Jev clears routine flagged commands, as an auto mode does; hard reasons and any Jev failure still ask a person.
-  const judge = createJevJudge(() => registry);
-  const id = ({ host, request }: Omit<Pending, "harness">) => `${host}:${request.taskId}`;
-  const describe = (item: Omit<Pending, "harness">) => `${item.host} worker waits for approval (${item.request.reason}${item.request.advice ? `; ${item.request.advice}` : ""}): ${item.request.command}\n/guards-approve ${id(item)} or /guards-deny ${id(item)} [reason]`;
-  const pending = async () => {
-    const all: Pending[] = [];
-    for (const [host, harness] of harnesses) for (const request of await pendingApprovals(harness).catch(() => [])) all.push({ host, harness, request });
-    return all;
-  };
+  const judge = createJevJudge(() => slot[REGISTRY]);
+  type Shown = Pick<Pending, "host" | "request">;
+  const id = ({ host, request }: Shown) => `${host}:${request.taskId}`;
+  const describe = (item: Shown) => `${item.host} worker waits for approval (${item.request.reason}${item.request.advice ? `; ${item.request.advice}` : ""}): ${shown(item.request.command)}\n/guards-approve ${id(item)} or /guards-deny ${id(item)} [reason]`;
+  const pending = () => [...hosts].flatMap(([host, { harness, token, parked }]) => parked.map((request): Pending => ({ host, harness, token, request })));
   // A widget, not a one-off notice: a parked worker stays visible until someone answers it, it expires, or it is cancelled.
-  const refresh = async () => {
-    const all = await pending();
-    ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${item.request.command.replace(/\s+/g, " ").slice(0, 120)}`), "  /guards-approve [host:task] · /guards-deny [host:task] [reason]"] : undefined);
-    if (all.length && !timer) { timer = setInterval(() => void refresh().catch(() => {}), REFRESH_MS); timer.unref?.(); }
-    else if (!all.length && timer) { clearInterval(timer); timer = undefined; }
+  const refresh = () => {
+    const all = pending();
+    ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${replaceControlCharacters(item.request.command).replace(/\s+/g, " ").slice(0, 120)}`), "  /guards-approve [host:task] · /guards-deny [host:task] [reason]"] : undefined);
+    for (const item of all) ask(item);
+    // A prompt whose call left the list (answered elsewhere, cancelled, expired, its host closed) or whose host now
+    // shows it itself closes.
+    const live = new Set(all.filter((item) => !watched.has(item.host)).map(keyOf));
+    // A call that only woke briefly (a registry publish wakes every gate) parks again under the same key; its cut-off
+    // prompt is forgotten so it is asked again then. One answered meanwhile is skipped through `answered`.
+    // An answered one stays in `asked`, whose deadline sweep also drops it from `answered`.
+    for (const [key, prompt] of prompting) if (!live.has(key)) { prompt.abort(); if (!answered.has(key)) asked.delete(key); }
     return all;
   };
-  const announce = async () => { for (const item of await refresh()) ui?.notify(describe(item), "warning"); };
-  const notifier = (host: string) => (request: ApprovalRequest) => { ui?.notify(describe({ host, request }), "warning"); void refresh().catch(() => {}); };
+  // One prompt at a time, for workers and the main agent alike. Each parked call is asked once per instance; Later
+  // or a timeout leaves it to the commands. Without a UI the main agent is told instead; nobody can answer in this mode.
+  // Kept until the request's own deadline: a call is listed as parked only after its gate reports it, and may still
+  // be listed for a moment after its answer, so presence in pending() cannot tell when to forget it.
+  const asked = new Map<string, number>(), answered = new Set<string>();
+  // Hosts whose own view answers their calls, with how many holds each has.
+  const watched = new Map<string, number>();
+  // The open prompt of each call, closed when the call is answered or leaves the list.
+  const prompting = new Map<string, AbortController>();
+  // Calls a notice was shown for, so the gate's notice and a newly attached watch's announcement do not both show it.
+  const noticed = new Set<string>();
+  const keyOf = (item: Pending) => `${id(item)}:${item.request.key}`;
+  // Every answer goes through here, so a prompt still queued for the same call is skipped.
+  const answerCall = (item: Pending, allow: boolean, note?: string) => {
+    answered.add(keyOf(item));
+    prompting.get(keyOf(item))?.abort();
+    return decide(item.harness, item.token, item.request, allow, note);
+  };
+  // `shut` only after a shutdown: a host opened before this instance's session_start is still followed, but a caller
+  // holding a shut-down instance's host cannot start a watch that nothing would stop.
+  let asking: Promise<unknown> = Promise.resolve(), started = false, shut = false, startedAt = 0;
+  // Aborted on shutdown: queued prompts are dropped and an open one closes, so a reloaded instance never shows them.
+  let life = new AbortController();
+  const queue = <T>(prompt: (signal: AbortSignal) => Promise<T | undefined>) => {
+    const { signal } = life;
+    const turn = asking.then(() => signal.aborted ? undefined : prompt(signal));
+    asking = turn.catch(() => {});
+    return turn;
+  };
+  // Still parked here, as the task graph now shows it: a call answered, cancelled or expired meanwhile is not asked.
+  const stillParked = (item: Pending) => hosts.get(item.host)?.parked.some((request) => request.taskId === item.request.taskId && request.key === item.request.key) ?? false;
+  // Headless notices already in this session, so a reload or reopen does not add the same message again.
+  const told = new Set<string>();
+  // Without a UI, a call parked while this instance runs starts a turn; one found on a session start does not.
+  function ask(item: Pending) {
+    const key = keyOf(item);
+    const now = Date.now();
+    for (const [other, until] of asked) if (until < now) { asked.delete(other); answered.delete(other); }
+    if (!started || asked.has(key) || (ui && watched.has(item.host))) return;
+    asked.set(key, item.request.until);
+    if (!ui) {
+      if (told.has(key)) return;
+      told.add(key);
+      try {
+        const content = `${item.host} worker ${id(item)} waits for approval (${item.request.reason}): ${shown(item.request.command)}\nNo one can answer it in this mode. It waits up to an hour, also across an exit; answering needs this session opened in interactive Pi. Tell the user the command and the reason; do not run it yourself.`;
+        pi.sendMessage({ customType: MESSAGE_TYPE, content, display: true, details: { id: id(item), ...item.request } }, { deliverAs: "followUp", triggerTurn: item.request.until - WAIT_MS >= startedAt });
+      } catch { asked.delete(key); told.delete(key); }
+      return;
+    }
+    const prompts = ui;
+    void queue(async (life) => {
+      // A turn skipped for a host's own view is forgotten, so it is asked again once the view closes.
+      if (watched.has(item.host)) { asked.delete(key); return; }
+      if (answered.has(key)) return;
+      // Not parked now, maybe woken for a moment: forgotten, so it is asked when it parks again under the same key.
+      if (!stillParked(item)) { asked.delete(key); return; }
+      const own = new AbortController(), signal = AbortSignal.any([life, own.signal]);
+      prompting.set(key, own);
+      try {
+        const choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${item.request.advice})` : ""}\n${shown(item.request.command)}`, [LATER, ALLOW, DENY, DENY_NOTE], { timeout: CONFIRM_MS, blockedKind: "permission", signal });
+        if (choice !== ALLOW && choice !== DENY && choice !== DENY_NOTE) return;
+        // Bounded like the choice, so an abandoned reason cannot hold every later prompt.
+        const note = choice === DENY_NOTE ? (await prompts.input("Reason for the worker:", undefined, { timeout: CONFIRM_MS, blockedKind: "permission", signal }))?.trim() : undefined;
+        if (signal.aborted) return;
+        // An answer, expiry or cancel landing after the prompt shows in the result (duplicate, closed, not_found).
+        const result = await answerCall(item, choice === ALLOW, note || undefined);
+        prompts.notify(`${choice === ALLOW ? "Allowed" : "Denied"} ${id(item)}: ${result}.`, result === "delivered" ? "info" : "warning");
+      } finally {
+        if (prompting.get(key) === own) prompting.delete(key);
+      }
+    }).catch(() => {});
+  }
+  // Notices for one host's calls, or every host's on a session start; refresh then asks for any not asked yet.
+  const notice = (item: Shown) => {
+    const key = `${id(item)}:${item.request.key}`;
+    if (!ui || noticed.has(key)) return;
+    noticed.add(key);
+    ui.notify(describe(item), "warning");
+  };
+  const announce = (host?: string) => { for (const item of pending()) if (!host || item.host === host) notice(item); refresh(); };
+  // The gate reports a call as it parks; the task graph lists it only after that commit, so the notice comes from here.
+  const listener: Listener = (host, request) => { if (started) notice({ host, request }); };
+  const notifier = (host: string) => (request: ApprovalRequest) => slot[LISTENER]?.(host, request);
+  // True when this attached a new watch; reopening the same Harness, as each teamwork command does, changes nothing.
+  const follow = async (host: string, harness: Harness, signals: typeof defineSignal) => {
+    if (shut || hosts.get(host)?.harness === harness) return false;
+    hosts.get(host)?.stop();
+    const entry = { harness, token: signals(APPROVAL_SIGNAL) as SignalToken<Decision>, parked: [] as readonly ApprovalRequest[], stop: () => {} };
+    hosts.set(host, entry);
+    let stop: () => void;
+    try {
+      stop = await watchPending(harness, (parked) => {
+        if (hosts.get(host) !== entry) return;
+        entry.parked = parked;
+        if (started) refresh();
+        for (const subscriber of subscribers) subscriber(host);
+      });
+    } catch (error) {
+      // Released, so the next open of this harness tries again.
+      if (hosts.get(host) === entry) hosts.delete(host);
+      throw error;
+    }
+    if (hosts.get(host) === entry && !shut) { entry.stop = stop; return true; }
+    stop();
+    return false;
+  };
   const review = createReviewExtension(), tests = createTestsExtension();
   const byHost = new Map<string, Extension[]>();
 
   publishGuards({
     version: 1,
-    extensions: (host) => byHost.get(host) ?? byHost.set(host, [createApprovalExtension(notifier(host), judge), review, tests]).get(host)!,
+    extensions: (host) => byHost.get(host) ?? byHost.set(host, [createApprovalExtension(notifier(host), () => slot[RULES] ?? { riskOf }), review, tests]).get(host)!,
     init: (config) => config.review || config.testCommand?.trim() ? guardInit(config) : undefined,
-    opened: (host, harness) => { if (harnesses.get(host) === harness) return; harnesses.set(host, harness); void announce().catch(() => {}); },
-    closed: (host) => { harnesses.delete(host); void refresh().catch(() => {}); },
-    pending: async (host) => (await pending()).filter((item) => item.host === host).map(({ request }) => ({ taskId: request.taskId, conversationId: request.conversationId, command: request.command, reason: request.reason })),
+    opened: (host, harness, signals) => { void follow(host, harness, signals).then((attached) => { if (attached) announce(host); }).catch(() => {}); },
+    closed: (host) => { if (!hosts.has(host)) return; hosts.get(host)!.stop(); hosts.delete(host); if (started) refresh(); for (const subscriber of subscribers) subscriber(host); },
+    // The command as hosts show it: a worker's text reaches their terminal output through here.
+    pending: (host) => (hosts.get(host)?.parked ?? []).map((request): ParkedCall => ({ taskId: request.taskId, conversationId: request.conversationId, command: shown(request.command), reason: request.reason })),
+    subscribe: (host, listener) => { const subscriber = (changed: string) => { if (changed === host) listener(); }; subscribers.add(subscriber); return () => void subscribers.delete(subscriber); },
+    decide: async (host, taskId, allow, note) => {
+      const item = pending().find((other) => other.host === host && other.request.taskId === taskId);
+      return item ? answerCall(item, allow, note) : "not_found";
+    },
+    watch: (host) => {
+      watched.set(host, (watched.get(host) ?? 0) + 1);
+      if (started) refresh();
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        const left = (watched.get(host) ?? 1) - 1;
+        if (left > 0) watched.set(host, left); else watched.delete(host);
+        if (started) refresh();
+      };
+    },
   });
 
-  pi.on("session_start", (_event, ctx) => { ui = ctx.hasUI ? ctx.ui : undefined; registry = ctx.modelRegistry; deniedForSession.clear(); void announce().catch(() => {}); });
-  pi.on("session_shutdown", () => { if (timer) clearInterval(timer); timer = undefined; });
+  pi.on("session_start", (_event, ctx) => {
+    ui = ctx.hasUI ? ctx.ui : undefined;
+    started = true;
+    shut = false;
+    startedAt = Date.now();
+    life = new AbortController();
+    slot[LISTENER] = listener;
+    slot[REGISTRY] = ctx.modelRegistry;
+    slot[RULES] = { riskOf, judge };
+    // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
+    deniedForSession.clear();
+    told.clear();
+    asked.clear();
+    answered.clear();
+    noticed.clear();
+    // Notices this session already holds, from an earlier run or instance, are not sent again.
+    for (const entry of ctx.sessionManager.getEntries()) if (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE) {
+      const details = entry.details as Partial<ApprovalRequest> & { id?: string } | undefined;
+      if (details?.id && details.key) told.add(`${details.id}:${details.key}`);
+    }
+    announce();
+  });
+  pi.on("session_shutdown", (event) => {
+    started = false;
+    shut = true;
+    life.abort();
+    if (slot[LISTENER] === listener) slot[LISTENER] = undefined;
+    for (const { stop } of hosts.values()) stop();
+    hosts.clear();
+    ui?.setWidget("guards-pending", undefined);
+    ui = undefined;
+    // Kept across /reload for the gates the harnesses keep; the next instance sets it again.
+    if (event.reason !== "reload") { slot[REGISTRY] = undefined; slot[RULES] = undefined; }
+  });
+  pi.registerMessageRenderer<ApprovalRequest & { id: string }>(MESSAGE_TYPE, (message, { outputPad }, theme) => {
+    const request = message.details;
+    if (!request) return undefined;
+    const text = `${theme.fg("warning", "●")} ${request.id} waits for approval ${theme.fg("dim", `(${request.reason})`)}\n${shown(request.command)}\n${theme.fg("dim", "Answer in interactive Pi: /guards-approve or /guards-deny")}`;
+    const box = new Box(outputPad, 1, (value) => theme.bg("customMessageBg", value));
+    box.addChild(new Text(text, 0, 0));
+    return box;
+  });
 
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "bash") return undefined;
     const command = String((event.input as { command?: unknown }).command ?? "");
-    const reason = riskOf(command);
+    const reason = riskOf(command, ctx.cwd);
     if (!reason) return undefined;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
-    const verdict = await judge({ command, reason, cwd: ctx.cwd });
-    if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`Jev allowed ${reason} (${verdict.probability.toFixed(2)}): ${command.replace(/\s+/g, " ").slice(0, 120)}`, "info"); return undefined; }
+    const verdict = await judge({ command, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`Jev allowed ${reason} (${verdict.probability.toFixed(2)}): ${replaceControlCharacters(command).replace(/\s+/g, " ").slice(0, 120)}`, "info"); return undefined; }
     if (!ctx.hasUI) return { block: true, reason: `Blocked without a UI to confirm (${reason}).` };
     const advice = verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "";
-    const choice = await ctx.ui.select(`Allow ${reason}?${advice}\n${command}`, [ALLOW, DENY_ONCE, DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission" });
+    // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
+    const choice = await queue(async (signal) => ctx.signal?.aborted ? undefined : ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }));
     if (choice === ALLOW) return undefined;
     if (choice === DENY_SESSION) {
       deniedForSession.add(command);
@@ -78,17 +262,17 @@ export default function (pi: ExtensionAPI) {
   });
 
   const answer = (allow: boolean) => async (args: string, ctx: ExtensionContext) => {
-    const all = await pending();
+    const all = pending();
     const [first = "", ...rest] = args.trim().split(/\s+/);
     const named = all.find((item) => id(item) === first);
-    const chosen = named ?? (all.length === 1 && !/^\w+:\d+$/.test(first) ? all[0] : undefined);
+    // The only call is taken without an id, or with a deny reason that is not shaped like one; a wrong id never is.
+    const chosen = named ?? (all.length === 1 && (first === "" || (!allow && !/^[^\s:]+:\d+$/.test(first))) ? all[0] : undefined);
     if (!chosen) {
       ctx.ui.notify(all.length ? all.map(describe).join("\n") : "No pending approvals.", all.length ? "warning" : "info");
       return;
     }
     const note = (named ? rest : [first, ...rest]).join(" ").trim();
-    const result = await decide(chosen.harness, chosen.request, allow, allow ? undefined : note || undefined);
-    await refresh();
+    const result = await answerCall(chosen, allow, allow ? undefined : note || undefined);
     ctx.ui.notify(`${allow ? "Allowed" : "Denied"} ${id(chosen)}: ${result}.`, result === "delivered" ? "info" : "warning");
   };
   pi.registerCommand("guards-approve", { description: "Allow a worker's parked command: [host:task]", handler: answer(true) });

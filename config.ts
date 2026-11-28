@@ -1,15 +1,51 @@
+import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { defineDoc, type ConversationId, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, LiveDoc, ToolResultEntry, type ConversationId, type HookApi, type Tx } from "@earendil-works/pi-durable";
 
 export type GuardConfig = { review?: boolean; testCommand?: string };
 /** Per-conversation guard choices, written when the host creates the worker. */
 export const Guards = defineDoc<GuardConfig & Record<string, JsonValue>>({ kind: "guards.config", version: 1, scope: "conversation", history: "latest", fork: "current", initial: () => ({}), checkpointWhen: () => false });
+/**
+ * Fix runs the tests asked for in a row, and the run they count in (its `LiveRun.first`, which a continuation keeps): a
+ * run whose continuation was dropped, for a queued input, leaves a count that no later run reads.
+ */
+export const Fixes = defineDoc<{ fixes: number; run?: number } & Record<string, JsonValue>>({ kind: "guards.tests.fixes", version: 1, scope: "conversation", history: "latest", fork: "initial", initial: () => ({ fixes: 0 }), checkpointWhen: () => false });
+const EDIT_TOOLS = new Set(["edit", "write"]);
 
 /** `init` for `createConversation()`: stores the worker's guard choices in its creating commit. */
+/** The conversation's running run, as its first entry; a count kept for another run reads as 0. */
+export async function runOf(api: Pick<HookApi, "snapshot" | "conversationId">, context: Context) {
+  return (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.first;
+}
+// A run without a recorded first entry still counts against the one before it, so the limits always bound a loop.
+export const countIn = (state: { run?: number } | undefined, count: number | undefined, run: number | undefined) => state && state.run === run ? count ?? 0 : 0;
+
 export function guardInit(config: GuardConfig) {
   return async (tx: Tx, conversationId: ConversationId) => {
     const doc = await tx.doc(Guards, conversationId);
     if (config.review) doc.review = true;
     if (config.testCommand?.trim()) doc.testCommand = config.testCommand.trim();
   };
+}
+
+/** True when the tests decide this answer: a test command, and an edit this run or a fix the tests asked for. */
+export async function testsCheck(api: HookApi, context: Context) {
+  if (!(await api.snapshot(Guards, api.conversationId, context))?.testCommand) return false;
+  const fixes = await api.snapshot(Fixes, api.conversationId, context);
+  if (countIn(fixes, fixes?.fixes, await runOf(api, context)) > 0) return true;
+  return editedThisRun(api, context);
+}
+
+/** True when the running run, from its first entry, holds a successful edit or write: for `onYield`, before its answer. */
+export async function editedThisRun(api: HookApi, context: Context) {
+  const first = await runOf(api, context);
+  // A run records its first entry at its first tool-calling answer; without one it called no tool.
+  if (first === undefined) return false;
+  let cursor;
+  do {
+    const page = await api.entries({ minEntryId: first, order: "ascending" }, 500, cursor, context);
+    if (page.items.some((entry) => { const message = entry.model?.[0]; return ToolResultEntry.is(entry) && message?.role === "toolResult" && EDIT_TOOLS.has(message.toolName) && !message.isError; })) return true;
+    cursor = page.next;
+  } while (cursor);
+  return false;
 }
