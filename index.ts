@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
+import { createAgentJudge, readAgentModel, textOf } from "./agent.ts";
 import { guardInit } from "./config.ts";
 import { createJevJudge } from "./judge.ts";
 import { publishGuards, type ParkedCall } from "./registry.ts";
@@ -44,6 +45,9 @@ export default function (pi: ExtensionAPI) {
   let ui: ExtensionContext["ui"] | undefined;
   // Jev clears routine flagged commands, as an auto mode does; hard reasons and any Jev failure still ask a person.
   const judge = createJevJudge(() => slot[REGISTRY]);
+  // Then the guard model, which reads what the user asked for: allow, deny with a reason for the agent, or ask.
+  let agentModel: string | undefined;
+  const agent = createAgentJudge(() => slot[REGISTRY], () => agentModel);
   type Shown = Pick<Pending, "host" | "request">;
   const id = ({ host, request }: Shown) => `${host}:${request.taskId}`;
   const describe = (item: Shown) => `${item.host} worker waits for approval (${item.request.reason}${item.request.advice ? `; ${item.request.advice}` : ""}): ${shown(item.request.command)}\n/guards-approve ${id(item)} or /guards-deny ${id(item)} [reason]`;
@@ -206,7 +210,8 @@ export default function (pi: ExtensionAPI) {
     life = new AbortController();
     slot[LISTENER] = listener;
     slot[REGISTRY] = ctx.modelRegistry;
-    slot[RULES] = { riskOf, judge };
+    try { agentModel = readAgentModel(); } catch (error) { agentModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the guard model is off.`, "warning"); }
+    slot[RULES] = { riskOf, judge, agent };
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
     told.clear();
@@ -248,9 +253,14 @@ export default function (pi: ExtensionAPI) {
     if (!reason) return undefined;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
     const verdict = await judge({ command, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) });
-    if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`Jev allowed ${reason} (${verdict.probability.toFixed(2)}): ${replaceControlCharacters(command).replace(/\s+/g, " ").slice(0, 120)}`, "info"); return undefined; }
+    const brief = replaceControlCharacters(command).replace(/\s+/g, " ").slice(0, 120);
+    if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`Jev allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
+    const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
+    const second = await agent({ command, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    if (second?.verdict === "allow") { if (ctx.hasUI) ctx.ui.notify(`Guard model allowed ${reason}: ${second.why}: ${brief}`, "info"); return undefined; }
+    if (second?.verdict === "deny") return { block: true, reason: `The guard model denied this command (${reason}): ${second.why} Find another way, or ask the user.` };
     if (!ctx.hasUI) return { block: true, reason: `Blocked without a UI to confirm (${reason}).` };
-    const advice = verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "";
+    const advice = (verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\nGuard model: ${second.why}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
     const choice = await queue(async (signal) => ctx.signal?.aborted ? undefined : ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }));
     if (choice === ALLOW) return undefined;

@@ -14,9 +14,14 @@ import { ApprovalDecision, createApprovalExtension, decide, watchPending, type A
 import { riskOf } from "./risk.ts";
 import { guardInit, type GuardConfig } from "./config.ts";
 import { ALLOW_FLOOR, createJevJudge } from "./judge.ts";
+import { createAgentJudge, parseVerdict, readAgentModel, DEFAULT_AGENT_MODEL } from "./agent.ts";
 import { createReviewExtension, revision } from "./review.ts";
 import { createTestsExtension } from "./tests.ts";
 
+// Tests never read the real agent directory: the guard model is off unless a test configures one.
+const AGENT_DIR = await mkdtemp(join(tmpdir(), "guards-agent-"));
+await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: null }));
+process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 const ran: string[] = [];
 const Fake = defineExtension({
   name: "fake-tools",
@@ -365,6 +370,107 @@ test("Jev clears a routine flagged command above the floor; hard reasons, low sc
   assert.deepEqual(sure.asked, ["rm -rf dist"]);
 });
 
+// A guard model that answers `reply` and records what it was sent; `fail` makes the request error.
+const fakeAgent = (reply: string, fail = false) => {
+  const sent: any[] = [];
+  const registry = { find: (provider: string, id: string) => provider === "p" && id === "m" ? ({ provider, id }) as any : undefined, complete: async (_model: unknown, context: any) => {
+    sent.push(JSON.parse(context.messages[0].content));
+    return { role: "assistant", content: [{ type: "text", text: reply }], stopReason: fail ? "error" : "stop" } as any;
+  } };
+  return { agent: createAgentJudge(() => registry, () => "p/m"), sent };
+};
+
+test("the guard model's first line decides; always-ask reasons, failures and missing models leave the command to a person", async () => {
+  assert.deepEqual(parseVerdict("ALLOW: the user asked to clean the build"), { verdict: "allow", why: "the user asked to clean the build" });
+  assert.deepEqual(parseVerdict("**DENY** - deletes the home directory"), { verdict: "deny", why: "deletes the home directory" });
+  assert.equal(parseVerdict("ask")?.verdict, "ask");
+  assert.equal(parseVerdict("I think ALLOW"), undefined);
+  assert.equal(parseVerdict("Sure.\nALLOW: ok"), undefined);
+  const intent = () => ["push my branch when the tests pass"];
+  const allow = fakeAgent("ALLOW: the user asked to push");
+  assert.equal((await allow.agent({ command: "git push", reason: "pushing to a remote", intent }))?.verdict, "allow");
+  assert.deepEqual(allow.sent[0].userMessages, ["push my branch when the tests pass"]);
+  // A person always answers these, whatever the model says.
+  for (const reason of ["privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "changing a home config file"]) assert.equal(await allow.agent({ command: "x", reason, intent }), undefined);
+  assert.equal(allow.sent.length, 1);
+  assert.equal(await fakeAgent("ALLOW: ok", true).agent({ command: "git push", reason: "pushing to a remote", intent }), undefined);
+  assert.equal(await fakeAgent("Looks fine to me").agent({ command: "git push", reason: "pushing to a remote", intent }), undefined);
+  assert.equal(await createAgentJudge(() => fakeAgent("ALLOW").agent as any, () => undefined)({ command: "git push", reason: "pushing to a remote", intent }), undefined);
+  assert.equal(await createAgentJudge(() => ({ find: () => undefined, complete: async () => assert.fail("no model") }) as any, () => "x/y")({ command: "git push", reason: "pushing to a remote", intent }), undefined);
+  assert.equal(await allow.agent({ command: "git push", reason: "pushing to a remote", intent: () => { throw new Error("no transcript"); } }), undefined);
+  // Only the latest user messages fit: the newest is kept whole.
+  const long = fakeAgent("ASK: unsure");
+  await long.agent({ command: "git push", reason: "pushing to a remote", intent: () => ["a".repeat(9000), "latest"] });
+  assert.equal(long.sent[0].userMessages.at(-1), "latest");
+  assert.ok(long.sent[0].userMessages.join("").length <= 6000);
+});
+
+test("the guard model is configured in pi-guards.json: a model, null for off, the default when absent", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "guards-config-"));
+  const file = join(dir, "pi-guards.json");
+  assert.equal(readAgentModel(file), DEFAULT_AGENT_MODEL);
+  await writeFile(file, JSON.stringify({ agentModel: "zai/glm-5.3-flash" }));
+  assert.equal(readAgentModel(file), "zai/glm-5.3-flash");
+  await writeFile(file, JSON.stringify({ agentModel: null }));
+  assert.equal(readAgentModel(file), undefined);
+  await writeFile(file, JSON.stringify({ agentModel: "no-slash" }));
+  assert.throws(() => readAgentModel(file), /provider\/id/);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("a worker's command the guard model allows runs, one it denies is blocked with its reason, and it reads the worker's task", async () => {
+  for (const [reply, runs] of [["ALLOW: the task asks for a push", true], ["DENY: the task never mentions pushing", false]] as const) {
+    const { agent, sent } = fakeAgent(reply);
+    const { harness, worker } = await setup(createApprovalExtension(() => assert.fail("nobody is asked"), () => ({ riskOf, agent })), [call("bash", { command: "git push" }), fauxAssistantMessage("done")]);
+    const conversation = await worker();
+    await (await conversation.submit({ type: "input", content: "fix the test and push the branch" }, C)).wait(C);
+    assert.deepEqual(ran, runs ? ["git push"] : []);
+    assert.deepEqual(sent.map((item) => item.userMessages), [["fix the test and push the branch"]]);
+    if (!runs) assert.match(await answerOf(harness, conversation.id), /guard model denied this command \(pushing to a remote\): the task never mentions pushing/);
+    ran.length = 0;
+    await harness.close(C);
+  }
+});
+
+test("a worker's command the guard model asks about parks with its reason as advice", async () => {
+  const { agent } = fakeAgent("ASK: force-push rewrites shared history");
+  const notified: ApprovalRequest[] = [];
+  const { harness, worker } = await setup(createApprovalExtension((request) => notified.push(request), () => ({ riskOf, agent })), [call("bash", { command: "git push --force" }), fauxAssistantMessage("done")]);
+  void (await worker()).submit({ type: "input", content: "push" }, C);
+  for (let i = 0; i < 200 && !notified.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(notified[0]?.advice, "guard model: force-push rewrites shared history");
+  assert.deepEqual(ran, []);
+  await harness.close(C);
+});
+
+test("the main agent's flagged command goes to the guard model after Jev, with the user's messages", async () => {
+  await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: "p/m" }));
+  try {
+    const { default: guards } = await import("./index.ts");
+    const handlers: Record<string, Function> = {};
+    guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+    let reply = "ALLOW: the user asked to push";
+    const sent: any[] = [];
+    const modelRegistry = { findOfType: () => undefined, find: () => ({ provider: "p", id: "m" }), complete: async (_model: unknown, context: any) => { sent.push(JSON.parse(context.messages[0].content)); return { role: "assistant", content: [{ type: "text", text: reply }], stopReason: "stop" }; } };
+    const branch = [{ type: "message", message: { role: "user", content: "push it when green" } }, { type: "message", message: { role: "assistant", content: [] } }];
+    const sessionManager = { getEntries: () => [], getBranch: () => branch };
+    handlers.session_start({}, { hasUI: false, modelRegistry, sessionManager });
+    const call = (command: string) => handlers.tool_call({ toolName: "bash", input: { command } }, { hasUI: false, cwd: "/w", sessionManager });
+    assert.equal(await call("git push"), undefined);
+    assert.deepEqual(sent[0], { command: "git push", flag: "pushing to a remote", cwd: "/w", userMessages: ["push it when green"] });
+    reply = "DENY: wipes the user's home";
+    assert.match((await call("git reset --hard")).reason, /guard model denied this command \(history-changing git command\): wipes the user's home/);
+    reply = "ASK: unsure";
+    assert.match((await call("git rebase main")).reason, /Blocked without a UI/);
+    // sudo never reaches the model.
+    const before = sent.length;
+    assert.match((await call("sudo ls")).reason, /Blocked without a UI/);
+    assert.equal(sent.length, before);
+  } finally {
+    await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: null }));
+  }
+});
+
 test("a worker's command Jev clears runs without parking, and the verdict is asked once", async () => {
   const { judge, asked } = fakeJev(0.9);
   const notified: number[] = [];
@@ -636,7 +742,7 @@ test("after a reload a worker's gate kept by the harness checks commands with th
   // The updated package, as /reload loads it after an edit or `pi update`: its rules flag a command the old ones pass.
   const copy = await mkdtemp(join(tmpdir(), "pi-guards-reload-"));
   try {
-    for (const file of ["index.ts", "approval.ts", "config.ts", "judge.ts", "registry.ts", "review.ts", "tests.ts", "risk.ts"]) await cp(join(import.meta.dirname, file), join(copy, file));
+    for (const file of ["index.ts", "agent.ts", "approval.ts", "config.ts", "judge.ts", "registry.ts", "review.ts", "tests.ts", "risk.ts"]) await cp(join(import.meta.dirname, file), join(copy, file));
     await symlink(join(import.meta.dirname, "node_modules"), join(copy, "node_modules"));
     await writeFile(join(copy, "risk.ts"), (await readFile(join(copy, "risk.ts"), "utf8")).replace("const RISKY: readonly [RegExp, string][] = [", "const RISKY: readonly [RegExp, string][] = [\n  [/^echo canary\\b/, \"canary rule\"],"));
     const fresh = start((await import(join(copy, "index.ts"))).default);
