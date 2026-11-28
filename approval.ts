@@ -1,23 +1,29 @@
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type TaskId } from "@earendil-works/pi-durable";
+import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
 import type { Judge } from "./judge.ts";
 import { riskOf } from "./risk.ts";
 
+/** What flags a command and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
+export type Rules = { riskOf(command: string, cwd?: string): string | undefined; judge?: Judge };
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; until: number; advice?: string };
-export const ApprovalDecision = defineSignal({ name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) });
+/** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
+export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
+export type Decision = { allow: boolean; note?: string };
+/** Read and slept on inside the harness, which needs only its name and version. */
+export const ApprovalDecision: SignalToken<Decision> = defineSignal(APPROVAL_SIGNAL);
 const REQUEST_MEMO = "guards.approval.request.";
 const VERDICT_MEMO = "guards.approval.verdict.";
-const WAIT_MS = 60 * 60 * 1000;
+export const WAIT_MS = 60 * 60 * 1000;
 
 /**
  * Parks a worker's risky bash call until a person allows or denies it, or an hour passes. The call holds no process
- * while it waits and survives a restart; the request lives in the call's own memo, so `pendingApprovals()` finds it
+ * while it waits and survives a restart; the request lives in the call's own memo, so `watchPending()` finds it
  * after a restart too. `notify` hears about each request once per process that asks. A `judge` that finds the command
  * routine lets it run without a person; its verdict is memoized, so a wake or restart does not ask again.
  */
-export function createApprovalExtension(notify: (request: ApprovalRequest) => void, judge?: Judge): Extension {
+export function createApprovalExtension(notify: (request: ApprovalRequest) => void, rules: () => Rules = () => ({ riskOf })): Extension {
   return defineExtension({
     name: "guards.approval",
     hooks: [
@@ -25,7 +31,10 @@ export function createApprovalExtension(notify: (request: ApprovalRequest) => vo
         beforeTool: async (call, api, context) => {
           if (call.name !== "bash") return undefined;
           const command = String((call.arguments as { command?: unknown }).command ?? "");
-          const reason = riskOf(command);
+          const { riskOf, judge } = rules();
+          // The worker's own directory: the packages a runner such as npx finds installed, and what Jev is told.
+          const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
+          const reason = riskOf(command, cwd);
           if (!reason) return undefined;
           const key = createHash("sha256").update(command).digest("hex").slice(0, 32);
           const decision = await api.readSignal(ApprovalDecision, key, context);
@@ -33,7 +42,11 @@ export function createApprovalExtension(notify: (request: ApprovalRequest) => vo
           if (decision?.kind === "expired") return { block: "No approval within an hour." };
           const asked = await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, context);
           let verdict = asked ? undefined : await api.memo<{ allow: boolean; probability: number }>(`${VERDICT_MEMO}${key}`, context);
-          if (!asked && !verdict) { const judged = await judge?.({ command, reason }); if (judged) verdict = await api.memo(`${VERDICT_MEMO}${key}`, judged, context); }
+          if (!asked && !verdict && judge) {
+            // A cancelled worker stops waiting on Jev; a verdict cut off this way is not memoized.
+            const judged = await judge({ command, reason, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) });
+            if (judged) verdict = await api.memo(`${VERDICT_MEMO}${key}`, judged, context);
+          }
           if (verdict?.allow) return undefined;
           const advice = verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : undefined;
           const request = asked ?? await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, until: api.now() + WAIT_MS, ...(advice ? { advice } : {}) }, context);
@@ -45,19 +58,44 @@ export function createApprovalExtension(notify: (request: ApprovalRequest) => vo
   });
 }
 
-/** Calls parked on an approval, oldest first. */
-export async function pendingApprovals(harness: Harness): Promise<ApprovalRequest[]> {
-  const pending: ApprovalRequest[] = [];
-  for (const { record: task } of (await harness.inspect(BACKGROUND_CONTEXT)).tasks) {
-    if (task.kind !== ToolTask.definition.name || task.state.status !== "sleeping") continue;
-    for (const wait of task.state.signals ?? []) {
-      const request = wait.signal === ApprovalDecision.name ? task.memos?.[`${REQUEST_MEMO}${wait.key}`] : undefined;
-      if (request) pending.push(request as ApprovalRequest);
+/**
+ * Follows the calls parked on an approval, oldest first, from the Harness's task graph: `listener` gets the full list
+ * after each commit that changes which tool tasks sleep on an approval, never inline. A request is read from its task's
+ * memo once and reused while the call stays parked. The returned function stops the watch.
+ */
+export async function watchPending(harness: Harness, listener: (pending: readonly ApprovalRequest[]) => void): Promise<() => void> {
+  const watch = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
+  const known = new Map<string, ApprovalRequest>();
+  let last = "", stopped = false;
+  const update = async (graph: TaskGraph) => {
+    const parked = Object.values(graph.tasks).flatMap((node) => node.kind === ToolTask.definition.name && node.state.status === "sleeping"
+      ? (node.state.signals ?? []).filter((wait) => wait.signal === ApprovalDecision.name).map((wait) => ({ id: node.id, key: wait.key }))
+      : []);
+    const signature = parked.map((wait) => `${wait.id}:${wait.key}`).sort().join(",");
+    if (signature === last) return;
+    const live = new Set(parked.map((wait) => `${wait.id}:${wait.key}`));
+    for (const key of known.keys()) if (!live.has(key)) known.delete(key);
+    for (const wait of parked) {
+      const key = `${wait.id}:${wait.key}`;
+      if (known.has(key)) continue;
+      const request = (await harness.getTask(wait.id, BACKGROUND_CONTEXT))?.memos?.[`${REQUEST_MEMO}${wait.key}`];
+      if (request) known.set(key, request as ApprovalRequest);
     }
-  }
-  return pending;
+    // Recorded only after every memo read, so a failed read is retried on the next graph instead of being skipped.
+    last = signature;
+    if (!stopped) listener([...known.values()].sort((a, b) => a.taskId - b.taskId));
+  };
+  // Every read, the first included, runs in one chain, so a slow read cannot land after a newer graph's.
+  let chain = update(watch.value).catch(() => {});
+  watch.start(async (call) => { if (call.kind === "value") await (chain = chain.then(() => update(call.value)).catch(() => {})); });
+  await chain;
+  return () => { stopped = true; void watch.stop(); };
 }
 
-export function decide(harness: Harness, request: Pick<ApprovalRequest, "taskId" | "key">, allow: boolean, note?: string): Promise<SignalResult> {
-  return harness.signal(request.taskId as TaskId, ApprovalDecision, request.key, note ? { allow, note } : { allow }, BACKGROUND_CONTEXT);
+/**
+ * Delivers an answer. `token` must come from the `defineSignal()` of the pi-durable copy that runs `harness`: delivery
+ * validates through that copy's private registry of tokens, and each Pi package installs its own copy.
+ */
+export function decide(harness: Harness, token: SignalToken<Decision>, request: Pick<ApprovalRequest, "taskId" | "key">, allow: boolean, note?: string): Promise<SignalResult> {
+  return harness.signal(request.taskId as TaskId, token, request.key, note ? { allow, note } : { allow }, BACKGROUND_CONTEXT);
 }

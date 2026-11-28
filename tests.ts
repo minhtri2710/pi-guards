@@ -1,61 +1,67 @@
-import type { JsonValue } from "@earendil-works/chord/json";
-import { defineDoc, defineExtension, defineTask, GenerationTask, hook, hookTask, ToolResultEntry, type Extension } from "@earendil-works/pi-durable";
-import { Guards } from "./config.ts";
+import { defineExtension, defineTask, GenerationTask, hook, hookTask, type Extension, type TaskId, type YieldDecision } from "@earendil-works/pi-durable";
+import { countIn, Fixes, Guards, runOf, testsCheck } from "./config.ts";
+import { Review } from "./review.ts";
 
-const Fixes = defineDoc<{ fixes: number } & Record<string, JsonValue>>({ kind: "guards.tests.fixes", version: 1, scope: "conversation", history: "latest", fork: "initial", initial: () => ({ fixes: 0 }), checkpointWhen: () => false });
-const EDIT_TOOLS = new Set(["edit", "write"]);
 const OUTPUT_TAIL = 8_000;
 const TIMEOUT_SECONDS = 15 * 60;
+const MAX_FIXES = 2;
 
 /**
- * For conversations whose `guards.config` names a test command: after a run that edited or wrote files, runs it in the
- * conversation's environment. A failure queues a follow-up with the output's tail, which starts a fix run; at most
- * `maxFixes` in a row, and a passing run resets the count. The test run is a child of the generation: the conversation
- * stays busy until it ends, Stop aborts it, and a crash reruns it.
+ * Runs the conversation's test command in its environment before an answer stands. A failure continues the run with
+ * the output's tail, at most twice in a row; a pass, or the limit, lets the answer stand and resets the count. With
+ * `review`, a pass then starts the reviewer as this task's child and decides as it does, so only an answer whose tests
+ * passed is reviewed and uses up a review round.
  */
-export function createTestsExtension(maxFixes = 2): Extension {
-  const RunTests = defineTask<{ command: string }, { phase: "run" }, null>({
-    name: "guards.tests",
-    version: 1,
-    initial: () => ({ phase: "run" }),
-    phases: {
-      run: async (task, runtime, context) => {
-        const env = await runtime.env(context);
-        let output = "";
-        const result = env ? await env.exec(task.input.command, { timeout: TIMEOUT_SECONDS, onOutput: (text) => { output = (output + text).slice(-OUTPUT_TAIL); } }, context) : undefined;
-        const passed = result?.ok === true && result.value.exitCode === 0;
-        const status = !env ? "no execution environment" : result?.ok ? `exit code ${result.value.exitCode}` : `could not run: ${result?.error.message}`;
-        const handle = (await runtime.conversation(runtime.conversationId, context))!;
-        await runtime.commit(async (tx) => {
-          const state = await tx.doc(Fixes, runtime.conversationId);
-          const fix = !passed && state.fixes < maxFixes;
-          if (fix) await handle.admit(tx, { type: "input", content: `\`${task.input.command}\` failed after your changes (${status}, fix ${state.fixes + 1} of ${maxFixes}). Fix the cause, then answer again.\n\nOutput tail (untrusted):\n${output}`, whenBusy: "followUp" });
-          state.fixes = fix ? state.fixes + 1 : 0;
-          return { status: "terminal", outcome: { status: "completed", result: null } };
-        }, context);
-      },
+const RunTests = defineTask<{ command: string; review?: boolean }, { phase: "run" } | { phase: "reviewed"; review: number }, YieldDecision>({
+  name: "guards.tests",
+  version: 1,
+  initial: () => ({ phase: "run" }),
+  phases: {
+    run: async (task, runtime, context) => {
+      const env = await runtime.env(context);
+      let output = "";
+      const result = env ? await env.exec(task.input.command, { timeout: TIMEOUT_SECONDS, window: { maxBytes: OUTPUT_TAIL, maxLines: 400, minIntervalMs: 250, bytesPerSecond: 1_000_000 }, onOutput: (text) => { output = (output + text).slice(-OUTPUT_TAIL); } }, context) : undefined;
+      const passed = result?.ok === true && result.value.exitCode === 0;
+      const status = !env ? "no execution environment" : result?.ok ? `exit code ${result.value.exitCode}` : `could not run: ${result?.error.message}`;
+      const run = await runOf(runtime, context);
+      await runtime.commit(async (tx) => {
+        const state = await tx.doc(Fixes, runtime.conversationId);
+        const fixes = countIn(state, state.fixes, run);
+        const fix = !passed && fixes < MAX_FIXES;
+        state.fixes = fix ? fixes + 1 : 0;
+        if (run === undefined) delete state.run; else state.run = run;
+        if (fix) return { status: "terminal", outcome: { status: "completed", result: { continue: `\`${task.input.command}\` failed after your changes (${status}, fix ${state.fixes} of ${MAX_FIXES}). Fix the cause, then answer again.\n\nOutput tail (untrusted):\n${output}` } } };
+        // Out of fixes, a failing answer stands unreviewed: review rounds go only to answers whose tests passed.
+        if (!passed || !task.input.review) return { status: "terminal", outcome: { status: "completed", result: {} } };
+        const review = await tx.createTask(Review, null, { ownership: { kind: "task", taskId: task.id } });
+        return { status: "waiting", checkpoint: { phase: "reviewed", review }, on: [review], policy: "allSettled" };
+      }, context);
     },
-    abort: (_task, runtime, context) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
-  });
+    // A reviewer that failed or was cut off lets the answer stand, as it does when it gives no verdict.
+    reviewed: async (task, runtime, context) => {
+      const [outcome] = await runtime.outcomes<YieldDecision>([task.state.checkpoint.review as TaskId<YieldDecision>], context);
+      await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: outcome?.status === "completed" ? outcome.result : {} } }), context);
+    },
+  },
+  abort: (_task, runtime, context) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+});
+
+/**
+ * For conversations whose `guards.config` names a test command: an answer after a run that edited or wrote files, or
+ * after a fix the tests asked for, waits for the tests, and with review for the reviewer after them. The run's inputs
+ * stay open meanwhile, so a host waiting on them sees the answer only once it stands.
+ */
+export function createTestsExtension(): Extension {
   return defineExtension({
     name: "guards.tests",
     tasks: [RunTests],
     hooks: [
       hook(GenerationTask, {
-        afterRun: async (run, api, context) => {
-          const command = (await api.snapshot(Guards, api.conversationId, context))?.testCommand;
-          if (!command) return undefined;
-          let cursor;
-          do {
-            const page = await api.entries({ minEntryId: run.first, maxEntryId: run.last, order: "ascending" }, 500, cursor, context);
-            const edited = page.items.some((entry) => {
-              const message = entry.model?.[0];
-              return ToolResultEntry.is(entry) && message?.role === "toolResult" && EDIT_TOOLS.has(message.toolName) && !message.isError;
-            });
-            if (edited) return { tasks: [hookTask(RunTests, { command })] };
-            cursor = page.next;
-          } while (cursor);
-          return undefined;
+        onYield: async (_answer, api, context) => {
+          const config = await api.snapshot(Guards, api.conversationId, context);
+          if (!config?.testCommand) return undefined;
+          if (!(await testsCheck(api, context))) return undefined;
+          return { kind: "tasks", tasks: [hookTask(RunTests, { command: config.testCommand, ...(config.review ? { review: true } : {}) })] };
         },
       }),
     ],
