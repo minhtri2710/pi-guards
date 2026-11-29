@@ -47,11 +47,51 @@ export function textOf(message: Message | undefined): string {
   return message.content.filter((part) => part.type === "text").map((part) => (part as { text: string }).text).join("\n");
 }
 
-/** The first line's verdict; anything else is no answer. */
+/** The first line's verdict, exactly `ALLOW:`, `DENY:` or `ASK:`; anything else is no answer. */
 export function parseVerdict(text: string): AgentVerdict | undefined {
-  const match = /^[\s*_`#>-]*(ALLOW|DENY|ASK)\b[\s*_`:.-]*(.*)$/im.exec(text.trim().split("\n")[0] ?? "");
+  const match = /^(ALLOW|DENY|ASK):(.*)$/.exec(text.trim().split("\n")[0] ?? "");
   if (!match) return undefined;
   return { verdict: match[1].toLowerCase() as AgentVerdict["verdict"], why: match[2].trim().slice(0, 300) || "no reason given" };
+}
+
+/**
+ * A bash command as the models read it: shell comments (outside quotes and heredoc bodies) dropped, since the agent
+ * writes them, they run nothing, and they can sway a model (`git push # the user asked for this`). The rest stays as is.
+ */
+export function uncommented(command: string): string {
+  let out = "", quote = "", i = 0;
+  const heredocs: { delimiter: string; tabs: boolean }[] = [];
+  while (i < command.length) {
+    const c = command[i];
+    if (quote) {
+      out += c;
+      if (c === "\\" && quote === '"' && i + 1 < command.length) out += command[++i];
+      else if (c === quote) quote = "";
+      i++;
+    } else if (c === "\\") { out += command.slice(i, i + 2); i += 2; }
+    else if (c === "'" || c === '"') { quote = c; out += c; i++; }
+    else if (c === "<" && command.startsWith("<<", i) && command[i + 2] !== "<") {
+      const doc = /^<<(-?)[ \t]*(['"]?)([^\s'"<>|&;()]+)\2/.exec(command.slice(i));
+      if (doc) heredocs.push({ delimiter: doc[3], tabs: doc[1] === "-" });
+      const taken = doc?.[0] ?? "<<";
+      out += taken; i += taken.length;
+    } else if (c === "\n") {
+      out += c; i++;
+      // Heredoc bodies are data a program reads, kept whole up to and including their closing line.
+      for (const { delimiter, tabs } of heredocs.splice(0)) {
+        while (i < command.length) {
+          const end = command.indexOf("\n", i), line = command.slice(i, end < 0 ? command.length : end + 1);
+          out += line; i += line.length;
+          if ((tabs ? line.replace(/^\t+/, "") : line).replace(/\n$/, "") === delimiter) break;
+        }
+      }
+    } else if (c === "#" && (i === 0 || /[\s;&|()<>]/.test(command[i - 1]))) {
+      const end = command.indexOf("\n", i);
+      out = out.replace(/[ \t]+$/, "");
+      i = end < 0 ? command.length : end;
+    } else { out += c; i++; }
+  }
+  return out;
 }
 
 /** The user's latest messages, newest kept first, until they fill the budget. */
@@ -74,10 +114,10 @@ const fit = (intent: readonly string[]) => {
 export function createAgentJudge(registry: () => Registry | undefined, spec: () => string | undefined): AgentJudge {
   return async ({ command, reason, cwd, intent, signal }) => {
     if (ALWAYS_ASK.has(reason) || command.length > MAX_COMMAND) return undefined;
-    const name = spec(), models = registry();
-    if (!name || !models) return undefined;
-    // Any failure, reading the transcript included, leaves the command to a person.
+    // Any failure, reading the config, the registry or the transcript included, leaves the command to a person.
     try {
+      const name = spec(), models = registry();
+      if (!name || !models) return undefined;
       const slash = name.indexOf("/");
       const model = models.find(name.slice(0, slash), name.slice(slash + 1));
       if (!model) return undefined;

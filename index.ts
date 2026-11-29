@@ -26,6 +26,8 @@ type Listener = (host: string, request: ApprovalRequest) => void;
 const slot = globalThis as { [LISTENER]?: Listener; [REGISTRY]?: ExtensionContext["modelRegistry"]; [RULES]?: Rules };
 /** A worker's command for the terminal: its lines kept, every escape sequence and other control character a space. */
 const shown = (command: string) => command.split("\n").map(replaceControlCharacters).join("\n");
+/** A model's text for the terminal, the guard model's reason or advice built from it: one line, no control characters. */
+const plain = (text: string) => replaceControlCharacters(text);
 type Pending = { host: string; harness: Harness; token: SignalToken<Decision>; request: ApprovalRequest };
 
 /**
@@ -50,12 +52,12 @@ export default function (pi: ExtensionAPI) {
   const agent = createAgentJudge(() => slot[REGISTRY], () => agentModel);
   type Shown = Pick<Pending, "host" | "request">;
   const id = ({ host, request }: Shown) => `${host}:${request.taskId}`;
-  const describe = (item: Shown) => `${item.host} worker waits for approval (${item.request.reason}${item.request.advice ? `; ${item.request.advice}` : ""}): ${shown(item.request.command)}\n/guards-approve ${id(item)} or /guards-deny ${id(item)} [reason]`;
+  const describe = (item: Shown) => `${item.host} worker waits for approval (${item.request.reason}${item.request.advice ? `; ${plain(item.request.advice)}` : ""}): ${shown(item.request.command)}\n/guards-approve ${id(item)} or /guards-deny ${id(item)} [reason]`;
   const pending = () => [...hosts].flatMap(([host, { harness, token, parked }]) => parked.map((request): Pending => ({ host, harness, token, request })));
   // A widget, not a one-off notice: a parked worker stays visible until someone answers it, it expires, or it is cancelled.
   const refresh = () => {
     const all = pending();
-    ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${replaceControlCharacters(item.request.command).replace(/\s+/g, " ").slice(0, 120)}`), "  /guards-approve [host:task] · /guards-deny [host:task] [reason]"] : undefined);
+    ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${replaceControlCharacters(item.request.command).replace(/\s+/g, " ").slice(0, 120)}`), "  /guards-approve host:task · /guards-deny [host:task] [reason]"] : undefined);
     for (const item of all) ask(item);
     // A prompt whose call left the list (answered elsewhere, cancelled, expired, its host closed) or whose host now
     // shows it itself closes.
@@ -125,7 +127,7 @@ export default function (pi: ExtensionAPI) {
       const own = new AbortController(), signal = AbortSignal.any([life, own.signal]);
       prompting.set(key, own);
       try {
-        const choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${item.request.advice})` : ""}\n${shown(item.request.command)}`, [LATER, ALLOW, DENY, DENY_NOTE], { timeout: CONFIRM_MS, blockedKind: "permission", signal });
+        const choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${plain(item.request.advice)})` : ""}\n${shown(item.request.command)}`, [LATER, ALLOW, DENY, DENY_NOTE], { timeout: CONFIRM_MS, blockedKind: "permission", signal });
         if (choice !== ALLOW && choice !== DENY && choice !== DENY_NOTE) return;
         // Bounded like the choice, so an abandoned reason cannot hold every later prompt.
         const note = choice === DENY_NOTE ? (await prompts.input("Reason for the worker:", undefined, { timeout: CONFIRM_MS, blockedKind: "permission", signal }))?.trim() : undefined;
@@ -249,17 +251,18 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     const found = flagged({ riskOf, fileRisk }, event.toolName, event.input, ctx.cwd);
     if (!found) return undefined;
-    const { command, reason } = found;
+    const { command, judged: text, reason } = found;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
-    const verdict = await judge({ command, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    // A judge that throws leaves the command to the prompt below, never lets it run.
+    const verdict = await judge({ command: text, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
     const brief = replaceControlCharacters(command).replace(/\s+/g, " ").slice(0, 120);
     if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`Jev allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
     const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
-    const second = await agent({ command, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) });
-    if (second?.verdict === "allow") { if (ctx.hasUI) ctx.ui.notify(`Guard model allowed ${reason}: ${second.why}: ${brief}`, "info"); return undefined; }
+    const second = await agent({ command: text, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
+    if (second?.verdict === "allow") { if (ctx.hasUI) ctx.ui.notify(`Guard model allowed ${reason}: ${plain(second.why)}: ${brief}`, "info"); return undefined; }
     if (second?.verdict === "deny") return { block: true, reason: `The guard model denied this command (${reason}): ${second.why} Find another way, or ask the user.` };
     if (!ctx.hasUI) return { block: true, reason: `Blocked without a UI to confirm (${reason}).` };
-    const advice = (verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\nGuard model: ${second.why}` : "");
+    const advice = (verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\nGuard model: ${plain(second.why)}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
     const choice = await queue(async (signal) => ctx.signal?.aborted ? undefined : ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }));
     if (choice === ALLOW) return undefined;
@@ -274,8 +277,9 @@ export default function (pi: ExtensionAPI) {
     const all = pending();
     const [first = "", ...rest] = args.trim().split(/\s+/);
     const named = all.find((item) => id(item) === first);
-    // The only call is taken without an id, or with a deny reason that is not shaped like one; a wrong id never is.
-    const chosen = named ?? (all.length === 1 && (first === "" || (!allow && !/^[^\s:]+:\d+$/.test(first))) ? all[0] : undefined);
+    // Allowing always names the call, so it never allows one parked after the list the user read. A deny may leave the
+    // only call's id out, with or without a reason not shaped like one; a wrong id never takes it.
+    const chosen = named ?? (!allow && all.length === 1 && !/^[^\s:]+:\d+$/.test(first) ? all[0] : undefined);
     if (!chosen) {
       ctx.ui.notify(all.length ? all.map(describe).join("\n") : "No pending approvals.", all.length ? "warning" : "info");
       return;
@@ -284,6 +288,6 @@ export default function (pi: ExtensionAPI) {
     const result = await answerCall(chosen, allow, allow ? undefined : note || undefined);
     ctx.ui.notify(`${allow ? "Allowed" : "Denied"} ${id(chosen)}: ${result}.`, result === "delivered" ? "info" : "warning");
   };
-  pi.registerCommand("guards-approve", { description: "Allow a worker's parked command: [host:task]", handler: answer(true) });
+  pi.registerCommand("guards-approve", { description: "Allow a worker's parked command: host:task", handler: answer(true) });
   pi.registerCommand("guards-deny", { description: "Deny a worker's parked command, telling it why: [host:task] [reason]", handler: answer(false) });
 }

@@ -1,6 +1,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Message } from "@earendil-works/pi-ai";
 import { countIn, Guards, runOf, testsCheck } from "./config.ts";
+import { GUARD_PREFIX, noteOn } from "./registry.ts";
 import { configure, defineDoc, defineExtension, defineTask, GenerationTask, hook, hookTask, LiveDoc, SubmissionSettled, type ConversationId, type EntryId, type Extension, type YieldDecision } from "@earendil-works/pi-durable";
 
 type ReviewState = { phase: "ask" } | { phase: "submit"; reviewer: number } | { phase: "decide"; reviewer: number };
@@ -26,7 +27,7 @@ export function revision(verdict: string): string | undefined {
  * Before a worker's answer stands, a reviewer conversation owned by this task reads the transcript. REVISE sends the
  * worker back with the feedback, at most twice in a row; an approval, or the limit, lets the answer stand and resets
  * the count. The task parks on the reviewer's `SubmissionSettled`, so it holds no process meanwhile and survives a
- * restart. A reviewer that fails to answer lets the answer stand. Started by the review hook, or by the tests task
+ * restart. A reviewer that fails to answer lets the answer stand with a note (`GuardNote`), as the limit does. Started by the review hook, or by the tests task
  * once the tests pass, as its child.
  */
 export const Review = defineTask<null, ReviewState, YieldDecision>({
@@ -38,7 +39,7 @@ export const Review = defineTask<null, ReviewState, YieldDecision>({
         const counted = await runtime.snapshot(Rounds, runtime.conversationId, context);
         const rounds = countIn(counted, counted?.rounds, await runOf(runtime, context));
         if (rounds >= MAX_ROUNDS) {
-          await runtime.commit(async (tx) => { (await tx.doc(Rounds, runtime.conversationId)).rounds = 0; return { status: "terminal", outcome: { status: "completed", result: {} } }; }, context);
+          await runtime.commit(async (tx) => { (await tx.doc(Rounds, runtime.conversationId)).rounds = 0; return { status: "terminal", outcome: { status: "completed", result: await noteOn(tx, runtime.conversationId, `Not approved: the answer stands after ${MAX_ROUNDS} review rounds.`) } }; }, context);
           return;
         }
         await runtime.commit(async (tx) => {
@@ -69,13 +70,16 @@ export const Review = defineTask<null, ReviewState, YieldDecision>({
       decide: async (task, runtime, context) => {
         const settled = await runtime.readSignal(SubmissionSettled, "verdict", context);
         const view = settled?.kind === "value" && settled.value.status === "done" ? await runtime.context(task.state.checkpoint.reviewer as ConversationId, context) : undefined;
-        const feedback = revision(textOf(view?.messages.findLast((message) => message.role === "assistant")));
+        const verdict = textOf(view?.messages.findLast((message) => message.role === "assistant"));
+        const feedback = revision(verdict), approved = !feedback && /^\W*APPROVE\b/i.test(verdict.trim());
         const run = await runOf(runtime, context);
         await runtime.commit(async (tx) => {
           const state = await tx.doc(Rounds, runtime.conversationId);
           state.rounds = feedback ? countIn(state, state.rounds, run) + 1 : 0;
           if (run === undefined) delete state.run; else state.run = run;
-          const result: YieldDecision = feedback ? { continue: `A reviewer asked for changes (round ${state.rounds} of ${MAX_ROUNDS}):\n${feedback}` } : {};
+          // Only an approval stands as a pass; a failed reviewer or one without a verdict leaves a note.
+          const result: YieldDecision = feedback ? { continue: `${GUARD_PREFIX}A reviewer asked for changes (round ${state.rounds} of ${MAX_ROUNDS}):\n${feedback}` }
+            : approved ? {} : await noteOn(tx, runtime.conversationId, `Not reviewed: the reviewer ${view ? "gave no verdict" : "failed"}; the answer stands.`);
           return { status: "terminal", outcome: { status: "completed", result } };
         }, context);
       },

@@ -1,5 +1,6 @@
 import { defineExtension, defineTask, GenerationTask, hook, hookTask, type Extension, type TaskId, type YieldDecision } from "@earendil-works/pi-durable";
 import { countIn, Fixes, Guards, runOf, testsCheck } from "./config.ts";
+import { GUARD_PREFIX, noteOn } from "./registry.ts";
 import { Review } from "./review.ts";
 
 const OUTPUT_TAIL = 8_000;
@@ -8,7 +9,8 @@ const MAX_FIXES = 2;
 
 /**
  * Runs the conversation's test command in its environment before an answer stands. A failure continues the run with
- * the output's tail, at most twice in a row; a pass, or the limit, lets the answer stand and resets the count. With
+ * the output's tail, at most twice in a row; a pass, or the limit, lets the answer stand and resets the count, the limit
+ * with a note (`GuardNote`). With
  * `review`, a pass then starts the reviewer as this task's child and decides as it does, so only an answer whose tests
  * passed is reviewed and uses up a review round.
  */
@@ -30,9 +32,10 @@ const RunTests = defineTask<{ command: string; review?: boolean }, { phase: "run
         const fix = !passed && fixes < MAX_FIXES;
         state.fixes = fix ? fixes + 1 : 0;
         if (run === undefined) delete state.run; else state.run = run;
-        if (fix) return { status: "terminal", outcome: { status: "completed", result: { continue: `\`${task.input.command}\` failed after your changes (${status}, fix ${state.fixes} of ${MAX_FIXES}). Fix the cause, then answer again.\n\nOutput tail (untrusted):\n${output}` } } };
+        if (fix) return { status: "terminal", outcome: { status: "completed", result: { continue: `${GUARD_PREFIX}\`${task.input.command}\` failed after your changes (${status}, fix ${state.fixes} of ${MAX_FIXES}). Fix the cause, then answer again.\n\nOutput tail (untrusted):\n${output}` } } };
         // Out of fixes, a failing answer stands unreviewed: review rounds go only to answers whose tests passed.
-        if (!passed || !task.input.review) return { status: "terminal", outcome: { status: "completed", result: {} } };
+        if (!passed) return { status: "terminal", outcome: { status: "completed", result: await noteOn(tx, runtime.conversationId, `Tests failing: \`${task.input.command}\` still fails (${status}) after ${MAX_FIXES} fixes; the answer stands.`) } };
+        if (!task.input.review) return { status: "terminal", outcome: { status: "completed", result: {} } };
         const review = await tx.createTask(Review, null, { ownership: { kind: "task", taskId: task.id } });
         return { status: "waiting", checkpoint: { phase: "reviewed", review }, on: [review], policy: "allSettled" };
       }, context);
@@ -40,7 +43,7 @@ const RunTests = defineTask<{ command: string; review?: boolean }, { phase: "run
     // A reviewer that failed or was cut off lets the answer stand, as it does when it gives no verdict.
     reviewed: async (task, runtime, context) => {
       const [outcome] = await runtime.outcomes<YieldDecision>([task.state.checkpoint.review as TaskId<YieldDecision>], context);
-      await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: outcome?.status === "completed" ? outcome.result : {} } }), context);
+      await runtime.commit(async (tx) => ({ status: "terminal", outcome: { status: "completed", result: outcome?.status === "completed" ? outcome.result : await noteOn(tx, runtime.conversationId, "Not reviewed: the reviewer failed; the answer stands.") } }), context);
     },
   },
   abort: (_task, runtime, context) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
