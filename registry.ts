@@ -1,4 +1,4 @@
-import type { defineSignal, Extension, Harness, SignalResult } from "@earendil-works/pi-durable";
+import { defineEntry, type ConversationId, type defineSignal, type Extension, type Harness, type SignalResult, type Tx, type YieldDecision } from "@earendil-works/pi-durable";
 
 /**
  * The contract between pi-guards and the Pi extensions that run Durable workers, kept on globalThis so neither
@@ -31,6 +31,19 @@ export type GuardsHost = {
 export type ParkedCall = { readonly taskId: number; readonly conversationId: number; readonly command: string; readonly reason: string };
 
 export const GUARDS_KEY = Symbol.for("pi-guards.host");
+
+/** Starts every user message the guards send a worker back with: agent-controlled text, never the user's intent. */
+export const GUARD_PREFIX = "[pi-guards] ";
+/**
+ * A display-only entry (no model message) after an answer that stood without passing: tests still failing after the
+ * last fix, a reviewer that failed or gave no verdict, or the review limit. A host reads it to tell such an answer from
+ * a pass; the task's result carries the same `note`.
+ */
+export const GuardNote = defineEntry<{ text: string }>("guards.note");
+export async function noteOn(tx: Tx, conversationId: ConversationId, text: string): Promise<YieldDecision & { note: string }> {
+  await tx.appendEntry(GuardNote, conversationId, { data: { text } });
+  return { note: text };
+}
 
 export function publishGuards(host: GuardsHost) {
   (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = host;

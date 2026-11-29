@@ -28,13 +28,19 @@ const QUESTION = {
 export function createJevJudge(registry: () => Registry | undefined): Judge {
   return async ({ command, reason, cwd, signal }) => {
     if (HARD_REASONS.has(reason) || command.length > MAX_COMMAND) return undefined;
-    const models = registry();
-    const model = models?.findOfType("classifier", "typesafe", "jev-latest");
-    if (!model) return undefined;
-    const result = await models!.classify(model, { state: { command, flag: reason, ...(cwd ? { cwd } : {}) }, questions: { verdict: QUESTION } }, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS) }).catch(() => undefined);
-    const answer = result?.stopReason === "stop" ? result.answers.verdict : undefined;
-    if (answer?.type !== "choice") return undefined;
-    const probability = answer.probabilities.allow ?? 0;
-    return { allow: answer.choice === "allow" && probability >= ALLOW_FLOOR, probability };
+    // Any throw, the registry's or a malformed answer's, leaves the command to a person, never lets it run.
+    try {
+      const models = registry();
+      const model = models?.findOfType("classifier", "typesafe", "jev-latest");
+      if (!model) return undefined;
+      const result = await models!.classify(model, { state: { command, flag: reason, ...(cwd ? { cwd } : {}) }, questions: { verdict: QUESTION } }, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS) });
+      const answer = result?.stopReason === "stop" ? result.answers?.verdict : undefined;
+      if (answer?.type !== "choice") return undefined;
+      const probability = answer.probabilities?.allow;
+      if (typeof probability !== "number" || !Number.isFinite(probability)) return undefined;
+      return { allow: answer.choice === "allow" && probability >= ALLOW_FLOOR, probability };
+    } catch {
+      return undefined;
+    }
   };
 }

@@ -2,20 +2,24 @@ import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
-import { textOf, type AgentJudge, type AgentVerdict } from "./agent.ts";
+import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent.ts";
 import type { Judge } from "./judge.ts";
+import { GUARD_PREFIX } from "./registry.ts";
 import { fileRisk, FILE_TOOLS, riskOf } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
 export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge };
 
-/** What a call does, as a person and the models read it, and why it is flagged; undefined when it is not. */
-export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; reason: string } | undefined {
+/**
+ * What a call does, as a person reads it and as the models do (`judged`, without the agent's shell comments), and why
+ * it is flagged; undefined when it is not.
+ */
+export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string } | undefined {
   const input = (args ?? {}) as { command?: unknown; path?: unknown };
   const command = tool === "bash" ? String(input.command ?? "") : FILE_TOOLS.has(tool) ? `${tool} ${String(input.path ?? "")}` : undefined;
   if (command === undefined) return undefined;
   const reason = tool === "bash" ? rules.riskOf(command, cwd) : rules.fileRisk(tool, String(input.path ?? ""), cwd);
-  return reason ? { command, reason } : undefined;
+  return reason ? { command, judged: tool === "bash" ? uncommented(command) : command, reason } : undefined;
 }
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; until: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
@@ -49,7 +53,7 @@ export function createApprovalExtension(notify: (request: ApprovalRequest) => vo
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
           const found = flagged(current, call.name, call.arguments, cwd);
           if (!found) return undefined;
-          const { command, reason } = found;
+          const { command, judged: text, reason } = found;
           const key = createHash("sha256").update(command).digest("hex").slice(0, 32);
           const decision = await api.readSignal(ApprovalDecision, key, context);
           if (decision?.kind === "value") return decision.value.allow ? undefined : { block: `A person denied this command${decision.value.note ? `: ${decision.value.note}` : "."} Do not run it again unchanged.` };
@@ -58,16 +62,17 @@ export function createApprovalExtension(notify: (request: ApprovalRequest) => vo
           let verdict = asked ? undefined : await api.memo<{ allow: boolean; probability: number }>(`${VERDICT_MEMO}${key}`, context);
           if (!asked && !verdict && judge) {
             // A cancelled worker stops waiting on Jev; a verdict cut off this way is not memoized.
-            const judged = await judge({ command, reason, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) });
+            const judged = await judge({ command: text, reason, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }).catch(() => undefined);
             if (judged) verdict = await api.memo(`${VERDICT_MEMO}${key}`, judged, context);
           }
           if (verdict?.allow) return undefined;
-          // The guard model reads what the worker was asked to do; its verdict is memoized like Jev's.
+          // The guard model reads what the worker was asked to do, not the guards' own feedback (test output, a reviewer's
+          // notes), which agents wrote; its verdict is memoized like Jev's.
           let second = asked ? undefined : await api.memo<AgentVerdict>(`${AGENT_MEMO}${key}`, context);
           if (!asked && !second && agent) {
             const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
-              .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter(Boolean).reverse();
-            const judged = await agent({ command, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) });
+              .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !text.startsWith(GUARD_PREFIX)).reverse();
+            const judged = await agent({ command: text, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }).catch(() => undefined);
             if (judged) second = await api.memo(`${AGENT_MEMO}${key}`, judged, context);
           }
           if (second?.verdict === "allow") return undefined;
@@ -113,7 +118,7 @@ export async function watchPending(harness: Harness, listener: (pending: readonl
   let chain = update(watch.value).catch(() => {});
   watch.start(async (call) => { if (call.kind === "value") await (chain = chain.then(() => update(call.value)).catch(() => {})); });
   await chain;
-  return () => { stopped = true; void watch.stop(); };
+  return () => { stopped = true; void watch.stop().catch(() => {}); };
 }
 
 /**
