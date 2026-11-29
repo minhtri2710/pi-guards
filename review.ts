@@ -57,8 +57,10 @@ export const Review = defineTask<null, ReviewState, YieldDecision>({
         const calls = (message: Message) => message.role === "assistant" && typeof message.content !== "string"
           ? message.content.flatMap((part) => part.type === "toolCall" ? [`[toolCall] ${part.name} ${JSON.stringify(part.arguments).slice(0, MAX_CALL)}`] : []) : [];
         const lines = view.messages.flatMap((message) => { const text = textOf(message); return [...(text ? [`[${message.role}] ${text}`] : []), ...calls(message)]; });
-        // The task the worker was given stays at the head, so a long run's tool output cannot push it out.
-        const brief = (lines.find((line) => line.startsWith("[user] ")) ?? "").slice(0, MAX_TASK);
+        // The first task and the request this answer answers (a follow-up's, not the guards' own messages) stay at the
+        // head, so a long run's tool output cannot push them out.
+        const requests = lines.filter((line) => line.startsWith("[user] ") && !line.startsWith(`[user] ${GUARD_PREFIX}`));
+        const brief = [...new Set([requests[0], requests.at(-1)])].filter((line) => line !== undefined).map((line) => line.slice(0, MAX_TASK / 2)).join("\n\n");
         const all = lines.join("\n\n");
         const transcript = all.length <= MAX_TRANSCRIPT ? all : `${brief}\n\n[... earlier transcript omitted ...]\n\n${all.slice(-(MAX_TRANSCRIPT - brief.length))}`;
         const reviewer = (await runtime.conversation(task.state.checkpoint.reviewer as ConversationId, context))!;

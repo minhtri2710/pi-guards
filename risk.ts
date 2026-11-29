@@ -2,8 +2,8 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** One simple command: its words with quotes removed, the heredoc bodies it reads, and whether `|` feeds it. */
-type Command = { words: string[]; heredocs: string[]; piped: boolean };
+/** One simple command: its words with quotes removed, the heredoc bodies it reads, whether `|` feeds it, and whether it runs inside a substitution, whose output another command reads. */
+type Command = { words: string[]; heredocs: string[]; piped: boolean; substituted?: true };
 
 /** Reasons a model never clears: they change shared or remote state, the system, or run code nobody can read here. */
 export const HARD_REASONS: ReadonlySet<string> = new Set(["pushing to a remote", "publishing or remote change", "privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "setting a variable that runs code", "changing a home config file", "piping text into a shell", "command hidden in an expansion", "command too complex to check", "changing VCS metadata or agent config", "writing a system or startup file", "may deploy or publish", "running a script the command wrote"]);
@@ -149,7 +149,7 @@ const normalized = (target: string) => {
 };
 /**
  * The always-ask reasons fileRisk gives the file a command writes at `written`, besides devices and home config: VCS
- * metadata and Pi's project config, home startup items, and system directories outside the directory it runs in.
+ * metadata and Pi's project config, home startup items, and system directories.
  */
 function writesProtected(written: string, cwd: Cwd): string[] {
   const target = normalized(written), home = process.env.HOME?.replace(/\/*$/, "");
@@ -160,7 +160,8 @@ function writesProtected(written: string, cwd: Cwd): string[] {
   // Only the part the command names: a project that lives under a dot directory is not metadata itself.
   if (target.split("/").some((part) => METADATA.has(part))) reasons.push("changing VCS metadata or agent config");
   if (home && paths.some((path) => within(join(home, "Library"), path) && /^(?:LaunchAgents|LaunchDaemons|StartupItems)$/.test(path.slice(home.length + 1).split("/")[1] ?? ""))) reasons.push("writing a system or startup file");
-  else if (paths.some((path) => SYSTEM_DIR.test(path) && !cwd.some((dir) => dir && within(dir, path)))) reasons.push("writing a system or startup file");
+  // Wherever the command runs: running in /etc makes no system file the task's own.
+  else if (paths.some((path) => SYSTEM_DIR.test(path))) reasons.push("writing a system or startup file");
   return reasons;
 }
 /** Every always-ask reason a write of `target` gives. */
@@ -217,7 +218,7 @@ function lex(s: string, from: number, until?: ")"): { commands: Command[]; end: 
     const continued = empty && piped;
     words = []; heredocs = []; piped = nextPiped || continued || grouped();
   };
-  const take = (inner: { commands: Command[]; closed: boolean; complex: boolean }) => { nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; };
+  const take = (inner: { commands: Command[]; closed: boolean; complex: boolean }) => { for (const item of inner.commands) item.substituted = true; nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; };
   // `$(...)` in `text` from `start`, the index after `$(`: returns the index of its `)`.
   const paren = (text: string, start: number) => { const inner = lex(text, start, ")"); take(inner); return inner.end; };
   // A backtick substitution, as the shell reads it: `\\`, `` \` `` and `\$` (and `\"` inside double quotes) unescaped.
@@ -914,6 +915,36 @@ function scriptFile(words: readonly string[]): string | undefined {
   return word.includes("/") ? word : undefined;
 }
 
+/** curl's options that write a file or read options from one (`-o`, `-O`, `-J`, `-D`, `-c`, `-K`), so where its download goes is not the terminal. */
+const CURL_FILES = { short: "oOJDcK", long: ["--output", "--output-dir", "--remote-name", "--remote-name-all", "--remote-header-name", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii", "--stderr", "--etag-save", "--hsts", "--alt-svc", "--config", "--next", "--libcurl"] };
+/**
+ * True when a fetch's download reaches no other command: a curl that saves no file and whose output ends in /dev/null
+ * (`curl -s https://e/health > /dev/null`). Output left on stdout may still feed a pipe of an enclosing group
+ * (`{ curl x; } | sh`), so it counts.
+ * shortcut: only plain curl and its stdout redirect; `-o /dev/null`, wget and wrapped fetches still count as saved.
+ */
+function discarded(fetch: Command) {
+  if (fetch.substituted || programOf(fetch.words) !== "curl") return false;
+  const args = fetch.words.slice(start(fetch.words) + 1);
+  let nowhere = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index], output = OUTPUT.exec(arg);
+    // An expansion may become `-o a.sh`.
+    if (computed(arg)) return false;
+    if (output) {
+      const target = output[1] || (args[++index] ?? ""), stdout = /^(?:1?|&)>/.test(arg);
+      // A dup (`2>&1`, `>&2`) writes no file; one of stdout sends the download to a stream another command may read.
+      if (/>&$/.test(arg.slice(0, arg.length - output[1].length)) && /^(?:\d+|-)$/.test(target)) { if (stdout) nowhere = false; }
+      else if (normalized(target) === "/dev/null") { if (stdout) nowhere = true; }
+      else return false;
+    } else if (REDIRECT.test(arg)) { if (BARE_REDIRECT.test(arg)) index++; }
+    else if (arg === "--") break;
+    else if (names(arg, ...CURL_FILES.long)) return false;
+    else if (/^-[^-]/.test(arg)) for (const c of arg.slice(1)) { if (CURL_FILES.short.includes(c)) return false; if (FETCH_VALUED.curl.short.includes(c)) break; }
+  }
+  return nowhere;
+}
+
 /** Every reason `words` needs a person; the caller takes the hardest. */
 function commandRisks(words: readonly string[], bodies: readonly string[], piped: boolean, cwd: Cwd): string[] {
   const name = programOf(words), at = start(words);
@@ -942,7 +973,11 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   if (name === "dd" && args.some((arg) => arg.startsWith("of=") && normalized(arg.slice(3)).startsWith("/dev/"))) reasons.push("disk or system command");
   // `--del` is rsync's short name for `--delete-during`.
   if (name === "rsync" && args.some((arg) => /^--(?:del$|delete|remove-source-files)/.test(arg))) reasons.push("recursive or forced rm");
-  if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && args.includes("publish")) reasons.push("publishing or remote change");
+  // `publish` as the subcommand, past options and the words that may be their values (`npm --otp 1 publish`) and yarn's
+  // prefixes (`yarn workspace app npm publish`); a word after a script's name is the script's (`npm test -- --grep publish`).
+  const optionLike = (word: string) => word.startsWith("-") || computed(word);
+  const prefix = (word: string, k: number) => name === "yarn" && (/^(?:npm|workspaces?|foreach)$/.test(word) || args[k - 1] === "workspace");
+  if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && args.some((arg, index) => arg === "publish" && args.slice(0, index).every((word, k) => optionLike(word) || optionLike(args[k - 1] ?? "") || prefix(word, k)))) reasons.push("publishing or remote change");
   if (remoteChange(name, args)) reasons.push("publishing or remote change");
   reasons.push(...packageRisks(name, args, cwd));
   if (/^(?:deploy|release|publish)\b/.test(name)) reasons.push("may deploy or publish");
@@ -1035,7 +1070,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
     const runner = codeRunner(item.words);
     if (runner) {
       const fed = pipeline.some((other) => fetches(other.words));
-      const elsewhere = commands.some((other) => other !== item && !pipeline.includes(other) && fetches(other.words));
+      const elsewhere = commands.some((other, index) => other !== item && !pipeline.includes(other) && fetches(other.words) && !discarded(other));
       if ((fed && readsCode(item.words)) || elsewhere) reasons.push("piping a download into a shell");
     }
     pipeline.push(item);
@@ -1116,9 +1151,10 @@ export function fileRisk(tool: string, path: string, directory?: string): string
   if (file.split(sep).some((part) => METADATA.has(part))) return "changing VCS metadata or agent config";
   if (home && within(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "")) return "changing a home config file";
   if (home && within(join(home, "Library"), file) && /^(?:LaunchAgents|LaunchDaemons|StartupItems)$/.test(file.slice(home.length + 1).split(sep)[1] ?? "")) return "writing a system or startup file";
+  // Before the workspace: Pi running in /etc makes no system file the task's own.
+  if (SYSTEM_DIR.test(file)) return "writing a system or startup file";
   const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
   if (temp.some((dir) => dir !== sep && within(dir, file)) || within(cwd, file)) return undefined;
-  if (SYSTEM_DIR.test(file)) return "writing a system or startup file";
   if (file.split(sep).some((part) => /^\.[^.]/.test(part))) return "editing a hidden file outside the workspace";
   if (inRepo(file) || (tool === "write" && !existsSync(file))) return undefined;
   return "editing a file outside the workspace";
