@@ -1248,3 +1248,24 @@ test("remote, data and checkout changes ask; reads of the same programs and an o
   for (const command of passes) assert.equal(riskOf(command), undefined, command);
 });
 
+test("a command that changes an existing file outside the workspace asks, as the edit and write tools do", async () => {
+  const root = await mkdtemp(join(tmpdir(), "shell-risk-")), temp = process.env.TMPDIR;
+  // As in the file-tool test: the fixture stands for a directory outside the workspace and the temp directory.
+  process.env.TMPDIR = "/nonexistent-temp";
+  try {
+    const work = join(root, "work"), repo = join(root, "repo"), loose = join(root, "loose");
+    for (const dir of [work, join(repo, ".git"), loose]) await mkdir(dir, { recursive: true });
+    for (const file of [join(loose, "notes.txt"), join(repo, "a.ts"), join(work, "a.ts")]) await writeFile(file, "x");
+    const reason = "changing a file outside the workspace";
+    const cases: [string, string | undefined][] = [
+      [`rm ${loose}/notes.txt`, reason], [`echo x > ${loose}/notes.txt`, reason], [`mv ${loose}/notes.txt .`, reason], [`cp a.ts ${loose}/notes.txt`, reason], [`cd ${loose} && rm notes.txt`, reason],
+      [`echo x > ${loose}/new.txt`, undefined], [`cat ${loose}/notes.txt`, undefined], [`rm ${repo}/a.ts`, undefined], ["rm a.ts", undefined], ["echo x > a.ts", undefined], ["npm test > /dev/null 2>&1", undefined],
+    ];
+    for (const [command, expected] of cases) assert.equal(riskOf(command, work), expected, command);
+    process.env.TMPDIR = temp;
+    assert.equal(riskOf(`rm ${loose}/notes.txt`, work), undefined, "the temp directory is scratch space");
+  } finally {
+    process.env.TMPDIR = temp;
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -171,7 +171,25 @@ function writesProtected(written: string, cwd: Cwd): string[] {
   return reasons;
 }
 /** Every always-ask reason a write of `target` gives. */
-const writeRisks = (target: string, cwd: Cwd) => [...(writesDevice(target, cwd) ? ["disk or system command"] : []), ...(writesHome(target, cwd) ? ["changing a home config file"] : []), ...writesProtected(target, cwd)];
+const writeRisks = (target: string, cwd: Cwd) => [...(writesDevice(target, cwd) ? ["disk or system command"] : []), ...(writesHome(target, cwd) ? ["changing a home config file"] : []), ...writesProtected(target, cwd), ...(writesOutside(target, cwd) ? [OUTSIDE] : [])];
+const OUTSIDE = "changing a file outside the workspace";
+/** The workspace of the command being checked: where it starts, whatever `cd` it runs. Set by riskOf. */
+let workspace = "";
+/**
+ * A change to an existing file outside the workspace, the temp directories and any VCS repository: what the `edit` and
+ * `write` tools ask about, so the same change through `>`, `rm` or `mv` asks too. A relative target in an unknown
+ * directory passes, as does a computed one, which its own checks cover.
+ */
+const writesOutside = (written: string, cwd: Cwd) => {
+  const target = normalized(written);
+  if (!target || computed(target)) return false;
+  const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
+  return cwd.some((dir) => {
+    if (!dir && !target.startsWith("/")) return false;
+    const file = real(resolve(dir, target));
+    return !file.startsWith("/dev/") && existsSync(file) && !within(workspace, file) && !temp.some((root) => root !== sep && within(root, file)) && !inRepo(file);
+  });
+};
 const homeConfig = (target: string) => {
   const home = process.env.HOME?.replace(/\/*$/, "");
   // ~/.cache holds only what its programs can fetch or build again.
@@ -974,6 +992,8 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   reasons.push(...dirs.flatMap((dir) => writesProtected(dir, cwd)));
   // Removing ssh keys or a shell's startup file changes what later programs do as much as writing one.
   if (name === "rm" && operands.some((target) => writesHome(target, cwd))) reasons.push("changing a home config file");
+  // What `rm` removes and `mv` takes away is gone from where it was, as a write over it would be.
+  if ((name === "rm" ? operands : name === "mv" ? operands.slice(0, -1) : []).some((target) => writesOutside(target, cwd))) reasons.push(OUTSIDE);
   if (!name) return reasons;
   if (--budget < 0) return ["command too complex to check"];
   if (computed(name) && name !== "[" && name !== "[[") return ["command hidden in an expansion"];
@@ -1121,6 +1141,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
 export function riskOf(command: string, directory?: string): string | undefined {
   const cwd: Cwd = [resolve(directory ?? process.cwd())];
   budget = BUDGET;
+  workspace = real(cwd[0]);
   let reasons: string[];
   // Nesting deep enough to exhaust the stack is too complex to check, never a pass.
   try { reasons = risks(command, cwd); } catch (error) { if (error instanceof RangeError) return "command too complex to check"; throw error; }
