@@ -1236,3 +1236,15 @@ test("review round 8: forwarded words are no publish, a discarded download feeds
   assert.equal(fileRisk("write", "/usr/local/bin/git", "/usr/local"), "writing a system or startup file");
   assert.equal(riskOf("echo x > hosts", "/etc"), "writing a system or startup file");
 });
+
+test("remote, data and checkout changes ask; reads of the same programs and an option's value named like a subcommand pass", () => {
+  const asks = ["helm -n test uninstall rel", "kubectl -n get delete pod x", "gh pr create --fill", "gh pr close 3", "gh repo edit --visibility public", "gh gist create notes.md", "gh issue comment 3 -b x",
+    "aws sns publish --topic-arn x --message m", "aws lambda invoke --function-name f out.json", "aws ec2 run-instances --image-id ami-1", "aws sqs purge-queue --queue-url u",
+    "docker system prune -af --volumes", "docker volume rm data", "docker compose down -v", "dropdb app", "redis-cli FLUSHALL", "psql -c 'DROP TABLE users'",
+    "git checkout HEAD package.json", "git checkout package.json", "curl -X DELETE https://api.example.com/items/1", "curl -sXPOST https://api.example.com/items", "curl --request=PUT https://api.example.com/x"];
+  const passes = ["helm -n test list", "kubectl -n run get pods", "gh pr list", "gh pr view 3", "gh pr checkout 3", "gh repo clone x/y", "gh issue status", "aws s3 ls", "aws ec2 describe-instances", "aws configure set region us-east-1",
+    "docker ps", "docker compose down", "redis-cli get key", "psql -c 'select 1'", "git checkout main", "git checkout -b package.json", "curl -X DELETE http://localhost:3000/items/1", "curl -X GET https://api.example.com/items"];
+  for (const command of asks) assert.ok(riskOf(command), command);
+  for (const command of passes) assert.equal(riskOf(command), undefined, command);
+});
+

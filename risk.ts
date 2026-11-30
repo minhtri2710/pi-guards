@@ -21,13 +21,16 @@ const risky = (source: string) => new RegExp(source.replaceAll("<opts>", OPTS));
 const RISKY: readonly [RegExp, string][] = [
   [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, "privilege escalation"],
   [/^(?:mkfs\S*|shutdown|reboot|halt|poweroff|diskutil|fdisk|launchctl|systemctl)\b/, "disk or system command"],
-  [/^gh\s+(?:release|pr\s+merge|repo\s+delete|secret|workflow\s+run)\b/, "publishing or remote change"],
+  // Every pr, issue, repo, gist and label subcommand but the ones that only read or change the local checkout.
+  [/^gh\s+(?:release|secret|variable|workflow\s+run|run\s+(?:cancel|rerun|delete)|(?:pr|issue|repo|gist|label)\s+(?!(?:list|view|status|diff|checks|clone|checkout)(?:\s|$))\S)/, "publishing or remote change"],
   [risky(String.raw`^(?:cargo<opts>\s+(?:publish|yank|owner)|twine<opts>\s+upload|gem<opts>\s+push|(?:docker|podman)<opts>\s+(?:push|image\s+push|manifest\s+push)|(?:terraform|tofu)<opts>\s+(?:apply|destroy|import|taint|state\s+(?:rm|mv|push))|pulumi<opts>\s+(?:up|destroy)|vercel(?:<opts>\s+(?:deploy|--prod|rm|remove|promote|rollback|alias)|$)|(?:netlify|fly|flyctl|firebase|wrangler)<opts>\s+(?:deploy|publish|delete))\b`), "publishing or remote change"],
   [/^(?:crontab(?!\s+-l$)|defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)|nvram|csrutil|spctl|tccutil|pmset|networksetup|systemsetup|dscl|kextload|kextunload|sysctl\s+-w)\b/, "disk or system command"],
   [/^(?:(?:npm|pnpm|bun)\s+(?:i|install|add|uninstall|un|rm|remove|update|up|link)\b.*\s(?:-g|--global)\b|yarn\s+global\s|brew\s+(?:install|uninstall|remove|reinstall|upgrade|tap|untap|link|unlink|services)\b|port\s+(?:install|uninstall)\b|cargo\s+install\b|pipx\s+(?:install|uninstall|inject|upgrade)\b|uv\s+tool\s+(?:install|uninstall|upgrade)\b|gem\s+(?:install|uninstall)\b|go\s+install\s+\S*@|pip3?\s+install\b.*\s(?:--user|--break-system-packages)\b)/, "installing system-wide"],
   // Scripts named for a release, alone or as one `:` part (`deploy:prod`): a person decides whether this run may ship.
   // shortcut: `deploy-prod` and the like pass, so a misnamed deploy script still needs Jev or review; widen if one is seen.
   [risky(String.raw`^(?:(?:npm|pnpm|yarn|bun)<opts>\s+(?:run(?:-script)?<opts>\s+)?|make<opts>\s+)(?:\S+:)?(?:deploy|release|publish)(?::\S+)?(?:\s|$)`), "may deploy or publish"],
+  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:(?:system|volume|image|container|network|builder)\s+prune|volume\s+rm|compose<opts>\s+down\b.*\s(?:-v|--volumes)\b)`), "deleting data"],
+  [/^(?:dropdb|dropuser)\b|^redis-cli\b.*\s(?:flushall|flushdb)\b|^(?:psql|mysql|mariadb|sqlite3)\b.*\b(?:drop\s+(?:table|database|schema)|truncate\s|delete\s+from)\b/i, "deleting data"],
   [/^(?:kill|pkill|killall)\b/, "killing processes"],
   [/^alias\b/, "defining an alias"],
 ];
@@ -111,7 +114,10 @@ const KUBE_VERBS = new Set([...KUBE_CHANGE, "get", "describe", "logs", "top", "e
 const HELM_CHANGE = new Set(["install", "upgrade", "uninstall", "delete", "rollback", "push"]);
 const HELM_VERBS = new Set([...HELM_CHANGE, "list", "ls", "template", "status", "get", "show", "search", "repo", "lint", "version", "history", "dependency", "package", "pull", "env", "test", "plugin", "registry", "create", "verify", "completion"]);
 const GCLOUD_CHANGE = new Set(["delete", "deploy", "create", "update", "set-iam-policy", "add-iam-policy-binding", "remove-iam-policy-binding"]);
-const AWS_CHANGE = /^(?:delete|terminate|put|update|create|modify|remove|stop|reboot|deregister|detach|revoke|authorize|invoke|publish|send)-[a-z]/;
+/** kubectl and helm options whose next word is a value, so a namespace named like a subcommand (`-n test`) is not taken for one. */
+const KUBE_VALUED = /^(?:-n|--namespace|--context|--kube-context|--kubeconfig|--cluster|--user|--as|-s|--server)$/;
+/** An aws operation that changes something: the verb of a hyphenated one (`run-instances`), or `publish` and `invoke` whole. */
+const AWS_CHANGE = /^(?:(?:delete|terminate|put|update|create|modify|remove|stop|start|reboot|deregister|register|detach|attach|revoke|authorize|invoke|publish|send|run|purge|disable|enable|reset|restore|cancel|associate|disassociate|tag|untag|add|set|import|execute)-[a-z]|(?:publish|invoke)$)/;
 /** npm-style options before the subcommand that take the next word as their value. */
 /**
  * The directories a command may run in: one normally, more after a `cd` whose scope (a subshell) the text does not
@@ -596,6 +602,12 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   if (sub === "config" && !/^(?:get|list)$/.test(rest[0] ?? "") && !has(/^(?:--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|--name-only)$/) && rest.filter((arg) => !arg.startsWith("-")).length >= 2) return ["changing git config"];
   if ((sub === "checkout" && (has(/^(?:--|\.|-[a-zA-Z]*f)$/) || named("--force"))) || (sub === "switch" && (flags.includes("f") || named("--force", "--discard-changes")))
     || (sub === "restore" && !(has(/^(?:-S|--staged)$/) && !has(/^(?:-W|--worktree)$/))) || (sub === "stash" && /^(?:drop|clear)$/.test(rest[0] ?? ""))) return ["discarding uncommitted changes"];
+  // `checkout <tree-ish> <path>` and `checkout <path>` overwrite the path's uncommitted changes, as `restore` does.
+  // shortcut: a lone operand counts as a path only when one of that name exists where the command starts; `git -C dir` is not followed.
+  if (sub === "checkout" && !/[bBt]/.test(flags) && !named("--orphan", "--track", "--detach")) {
+    const paths = rest.filter((arg) => !arg.startsWith("-"));
+    if (paths.length > 1 || paths.some((path) => cwd.some((dir) => dir !== "" && existsSync(resolve(dir, path))))) return ["discarding uncommitted changes"];
+  }
   return [];
 }
 
@@ -687,10 +699,10 @@ function packageRisks(name: string, args: readonly string[], cwd: Cwd): string[]
 /** Cluster and cloud commands that change remote state, told by whole words so a quoted filter naming a verb passes. */
 function remoteChange(name: string, args: readonly string[]) {
   if (name === "kubectl" || name === "oc") {
-    const at = args.findIndex((arg) => KUBE_VERBS.has(arg));
+    const at = args.findIndex((arg, index) => KUBE_VERBS.has(arg) && !KUBE_VALUED.test(args[index - 1] ?? ""));
     return at >= 0 && KUBE_CHANGE.has(args[at]) && !(args[at] === "rollout" && /^(?:status|history)$/.test(args[at + 1] ?? ""));
   }
-  if (name === "helm") { const verb = args.find((arg) => HELM_VERBS.has(arg)); return verb !== undefined && HELM_CHANGE.has(verb); }
+  if (name === "helm") { const verb = args.find((arg, index) => HELM_VERBS.has(arg) && !KUBE_VALUED.test(args[index - 1] ?? "")); return verb !== undefined && HELM_CHANGE.has(verb); }
   if (name === "gcloud") return args.some((arg) => GCLOUD_CHANGE.has(arg));
   if (name === "aws") {
     const s3 = args.indexOf("s3"), verb = s3 < 0 ? undefined : args[s3 + 1];
@@ -982,6 +994,12 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   reasons.push(...packageRisks(name, args, cwd));
   if (/^(?:deploy|release|publish)\b/.test(name)) reasons.push("may deploy or publish");
   if (/^[gm]?awk$/.test(name) && args.some((arg) => /\bsystem\s*\(|\|\s*"|"\s*\|/.test(arg))) reasons.push("running inline code");
+  // A request that changes what it reaches (`curl -X DELETE`), unless it stays on this machine.
+  // shortcut: only a method given with -X counts; a POST implied by `-d` or `-F` passes, as API queries are routine. Count them if one is seen changing remote state.
+  if (name === "curl" && args.some((arg, index) => {
+    const method = /^(?:--request|-[a-zA-Z]*X)$/.test(arg) ? args[index + 1] ?? "" : arg.startsWith("--request=") ? arg.slice(10) : /^-[a-zA-Z]*?X./.test(arg) ? arg.replace(/^-[a-zA-Z]*?X/, "") : undefined;
+    return method !== undefined && !/^(?:get|head|options)$/i.test(method);
+  }) && fetchesRemote(words)) reasons.push("publishing or remote change");
   // `gh api` sends GET unless told otherwise; fields make it a POST.
   if (name === "gh" && args[0] === "api" && args.some((arg, index) => (/^(?:-X|--method)$/.test(arg) && !/^get$/i.test(args[index + 1] ?? "")) || /^(?:-X|--method=)(?!get$)/i.test(arg) && arg.length > 2 || /^(?:-[fF]|--field|--raw-field|--input)$/.test(arg))) reasons.push("publishing or remote change");
   if (name === "find") {
