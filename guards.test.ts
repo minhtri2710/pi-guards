@@ -10,7 +10,7 @@ import { createRegistry, defineExtension, defineSignal, defineTool, Harness, Mem
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { Type } from "typebox";
-import { ApprovalDecision, createApprovalExtension, decide, watchPending, type ApprovalRequest } from "./approval.ts";
+import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPending, type ApprovalRequest } from "./approval.ts";
 import { fileRisk, HARD_REASONS, riskOf } from "./risk.ts";
 import { guardInit, type GuardConfig } from "./config.ts";
 import { ALLOW_FLOOR, createJevJudge } from "./judge.ts";
@@ -323,6 +323,10 @@ test("the Pi extension confirms the main agent's risky bash and publishes worker
   assert.match((await call("git push")).reason, /rest of this session/);
   assert.equal(asked, 3);
   assert.equal((await call("git push origin x", false)).block, true);
+  // Every tool that runs a shell command is checked, not only bash.
+  for (const toolName of ["pi-background", "powershell"]) assert.equal((await handlers.tool_call({ toolName, input: { command: "git push origin x" } }, { hasUI: false, ui })).block, true, toolName);
+  assert.equal(flagged({ riskOf, fileRisk }, "pi-background", { command: "ls" }), undefined);
+  assert.equal(flagged({ riskOf, fileRisk }, "read", { command: "git push" }), undefined);
   // With Jev in the session, a routine command runs without the prompt; a push still blocks without a UI.
   handlers.session_start({}, { hasUI: false, sessionManager: { getEntries: () => [] }, modelRegistry: { findOfType: () => ({}), classify: async () => ({ stopReason: "stop", answers: { verdict: { type: "choice", choice: "allow", probabilities: { allow: 0.95 }, confidence: 1 } } }) } });
   assert.equal(await call("rm -rf dist", false), undefined);

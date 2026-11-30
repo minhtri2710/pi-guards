@@ -16,11 +16,15 @@ export type Rules = { riskOf(command: string, cwd?: string): string | undefined;
  */
 export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string } | undefined {
   const input = (args ?? {}) as { command?: unknown; path?: unknown };
-  const command = tool === "bash" ? String(input.command ?? "") : FILE_TOOLS.has(tool) ? `${tool} ${String(input.path ?? "")}` : undefined;
+  const shell = SHELL_TOOLS.has(tool);
+  const command = shell ? String(input.command ?? "") : FILE_TOOLS.has(tool) ? `${tool} ${String(input.path ?? "")}` : undefined;
   if (command === undefined) return undefined;
-  const reason = tool === "bash" ? rules.riskOf(command, cwd) : rules.fileRisk(tool, String(input.path ?? ""), cwd);
-  return reason ? { command, judged: tool === "bash" ? uncommented(command) : command, reason } : undefined;
+  const reason = shell ? rules.riskOf(command, cwd) : rules.fileRisk(tool, String(input.path ?? ""), cwd);
+  return reason ? { command, judged: shell ? uncommented(command) : command, reason } : undefined;
 }
+/** Tools that run their `command` in a shell: Pi's own and pi-background's. */
+// shortcut: PowerShell text is read by the bash rules, which know its programs (git, rm) but not its syntax; give it a reader of its own once Windows is supported.
+const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; until: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
@@ -46,7 +50,7 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call, api, context) => {
-          if (call.name !== "bash" && !FILE_TOOLS.has(call.name)) return undefined;
+          if (!SHELL_TOOLS.has(call.name) && !FILE_TOOLS.has(call.name)) return undefined;
           const current = rules();
           const { judge, agent } = current;
           // The worker's own directory: the packages a runner such as npx finds installed, its workspace, and what Jev is told.
