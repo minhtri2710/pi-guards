@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 
 /** One simple command: its words with quotes removed, the heredoc bodies it reads, whether `|` feeds it, and whether it runs inside a substitution, whose output another command reads. */
 type Command = { words: string[]; heredocs: string[]; piped: boolean; substituted?: true };
@@ -1152,7 +1153,7 @@ export function riskOf(command: string, directory?: string): string | undefined 
 /** Tools that change a file at `path`; `write` replaces it, `edit` replaces lines of it. */
 export const FILE_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
 /** Metadata whose files run code or steer later runs: VCS hooks and config, and Pi's project settings and MCP servers. */
-const METADATA = new Set([".git", ".jj", ".hg", ".pi"]);
+const METADATA = new Set([".git", ".jj", ".hg", CONFIG_DIR_NAME]);
 // /var/folders holds each user's temp and cache directories, not system files.
 const SYSTEM_DIR = /^\/(?:etc|bin|sbin|usr|opt|var(?!\/folders\/)|boot|lib\w*|System|Library|Applications|private\/(?:etc|var(?!\/folders\/)))(?:\/|$)/;
 
