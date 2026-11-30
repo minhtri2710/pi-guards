@@ -23,6 +23,8 @@ const RULES = Symbol.for("pi-guards.rules");
 const slot = globalThis as { [REGISTRY]?: ExtensionContext["modelRegistry"]; [RULES]?: Rules };
 /** A worker's command for the terminal: its lines kept, every escape sequence and other control character a space. */
 const shown = (command: string) => command.split("\n").map(replaceControlCharacters).join("\n");
+/** One line of a command for a notice or the widget, marked when cut so nobody takes it for the whole command. */
+const cut = (command: string) => { const flat = replaceControlCharacters(command).replace(/\s+/g, " "); return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat; };
 /** A model's text for the terminal, the guard model's reason or advice built from it: one line, no control characters. */
 const plain = (text: string) => replaceControlCharacters(text);
 type Pending = { host: string; harness: Harness; token: SignalToken<Decision>; request: ApprovalRequest };
@@ -54,7 +56,7 @@ export default function (pi: ExtensionAPI) {
   // A widget, not a one-off notice: a parked worker stays visible until someone answers it, it expires, or it is cancelled.
   const refresh = () => {
     const all = pending();
-    ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${replaceControlCharacters(item.request.command).replace(/\s+/g, " ").slice(0, 120)}`), "  /guards-approve host:task · /guards-deny [host:task] [reason]"] : undefined);
+    ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${cut(item.request.command)}`), "  /guards-approve host:task · /guards-deny [host:task] [reason]"] : undefined);
     for (const item of all) ask(item);
     // A prompt whose call left the list (answered elsewhere, cancelled, expired, its host closed) or whose host now
     // shows it itself closes.
@@ -236,7 +238,7 @@ export default function (pi: ExtensionAPI) {
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
     // A judge that throws leaves the command to the prompt below, never lets it run.
     const verdict = await judge({ command: text, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
-    const brief = replaceControlCharacters(command).replace(/\s+/g, " ").slice(0, 120);
+    const brief = cut(command);
     if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`Jev allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
     const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
     const second = await agent({ command: text, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
