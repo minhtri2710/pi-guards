@@ -1016,13 +1016,14 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   if (/^(?:deploy|release|publish)\b/.test(name)) reasons.push("may deploy or publish");
   if (/^[gm]?awk$/.test(name) && args.some((arg) => /\bsystem\s*\(|\|\s*"|"\s*\|/.test(arg))) reasons.push("running inline code");
   if (/^(?:bsd|g)?tar$/.test(name) && args.some((arg) => names(arg, "--checkpoint-action", "--to-command", "--rmt-command", "--rsh-command"))) reasons.push("running inline code");
-  if (/^g?make$/.test(name) && (heredocs.length > 0 || args.some((arg, index) => /^(?:-E|--eval(?:=|$))/.test(arg) || (/^(?:-f|--file|--makefile)$/.test(arg) && /^(?:-|\/dev\/stdin|\$\(\))$/.test(args[index + 1] ?? "")) || /^--(?:file|makefile)=(?:-|\/dev\/stdin|\$\(\))$/.test(arg) || /^-f(?:-|\/dev\/stdin)$/.test(arg)))) reasons.push("running inline code");
+  if (/^g?make$/.test(name) && (heredocs.length > 0 || args.some((arg, index) => /^(?:-E|--eval(?:=|$))/.test(arg) || (/^(?:-f|--file|--makefile)$/.test(arg) && /^(?:-|\/dev\/stdin|\$\(\))$/.test(args[index + 1] ?? "")) || /^--(?:file|makefile)=(?:-|\/dev\/stdin|\$\(\))$/.test(arg) || /^-f(?:-|\/dev\/stdin|\$\(\))$/.test(arg)))) reasons.push("running inline code");
   if (/^python[\d.]*$/.test(name)) {
     for (let index = 0; index < args.length; index++) {
       const arg = args[index];
       if (arg === "--" || (!arg.startsWith("-") && !arg.startsWith("+"))) break;
       if (valuedOption(name, arg)) { index++; continue; }
-      const match = /^-[a-zA-Z]*m(.*)$/.exec(arg);
+      if (/^-[a-ln-vyzA-VYZ]*[WX]/.test(arg)) continue;
+      const match = /^-[a-ln-vyzA-VYZ]*m(.*)$/.exec(arg);
       if (!match) continue;
       const mod = match[1] || args[index + 1] || "";
       const modArgs = args.slice(match[1] ? index + 1 : index + 2);
@@ -1219,10 +1220,12 @@ export function fileRisk(tool: string, path: string, directory?: string): string
 }
 
 /** True when a bash command writes, modifies, or deletes files (excluding pure `/dev/null` and fd-dup redirects such as `2>&1`). */
-export function bashWritesFiles(command: string): boolean {
-  let commands: Command[];
-  try { commands = lex(command, 0).commands; } catch { return true; }
-  return commands.some((item) => {
+export function bashWritesFiles(command: string, depth = 0): boolean {
+  if (depth > 8) return true;
+  let lexed: ReturnType<typeof lex>;
+  try { lexed = lex(command, 0); } catch { return true; }
+  if (!lexed.closed || lexed.complex) return true;
+  return lexed.commands.some((item) => {
     const peeled = peel(item.words);
     const words = peeled?.words ?? item.words;
     const name = programOf(words), args = unredirected(words.slice(start(words) + 1));
@@ -1237,8 +1240,15 @@ export function bashWritesFiles(command: string): boolean {
     const allFiles = [...redirectFiles, ...files, ...(peeled?.writes.map((write) => write.target) ?? [])];
     if (allFiles.some((target) => { const n = normalized(target); return !!n && !/^\/dev\/(?:null|stdout|stderr|tty)$/.test(n); })) return true;
     if (dirs.length > 0) return true;
+    if (peeled?.scripts.some((script) => bashWritesFiles(script, depth + 1))) return true;
+    const runner = codeRunner(item.words);
+    if (runner && scriptsOf(runner).some((script) => bashWritesFiles(script, depth + 1))) return true;
     if (/^(?:rm|touch|truncate|patch|dd)$/.test(name)) return true;
-    if (name === "git" && /^(?:apply|cherry-pick|revert|checkout|restore|mv|rm)$/.test(args.find((a) => !a.startsWith("-")) ?? "")) return true;
+    if (name === "git") {
+      let index = 0;
+      while (index < args.length && args[index].startsWith("-")) index += GIT_VALUED.has(args[index]) ? 2 : 1;
+      if (/^(?:apply|cherry-pick|revert|checkout|restore|mv|rm)$/.test(args[index] ?? "")) return true;
+    }
     if (/^(?:bsd|g)?tar$/.test(name) && args.some((a) => /^-?[a-zA-Z]*x/.test(a) || names(a, "--extract", "--get"))) return true;
     if (name === "unzip") return true;
     return false;

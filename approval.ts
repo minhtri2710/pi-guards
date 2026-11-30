@@ -52,6 +52,7 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
 /** Tools whose `testCommand` parameter runs directly in a worker's shell after edits. */
 const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow", "swarm"]);
+const isGuardedTool = (tool: string) => SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || tool === "generate_image";
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; until: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
@@ -77,7 +78,7 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call, api, context) => {
-          if (!SHELL_TOOLS.has(call.name) && !FILE_TOOLS.has(call.name)) return undefined;
+          if (!isGuardedTool(call.name)) return undefined;
           const current = rules();
           const { judge, agent } = current;
           // The worker's own directory: the packages a runner such as npx finds installed, its workspace, and what Jev is told.
