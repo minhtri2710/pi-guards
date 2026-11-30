@@ -15,15 +15,12 @@ const MESSAGE_TYPE = "guards-pending";
 const ALLOW = "Allow", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
 const DENY = "Deny", DENY_NOTE = "Deny with a reason", LATER = "Later (/guards-approve)";
 // The first option is preselected: a stray Enter never allows. A worker keeps waiting; the main agent's call is blocked.
-// A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the gate's
-// notices go to whichever instance is live now, through this process-wide slot.
-const LISTENER = Symbol.for("pi-guards.listener");
-// The same for the model registry Jev runs on, so a gate kept across /reload still asks it.
+// A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the model
+// registry Jev runs on lives in a process-wide slot, and a gate kept across /reload still asks it.
 const REGISTRY = Symbol.for("pi-guards.registry");
 // And for the risk rules and Jev: a kept gate checks with the code the live instance loaded, not its own.
 const RULES = Symbol.for("pi-guards.rules");
-type Listener = (host: string, request: ApprovalRequest) => void;
-const slot = globalThis as { [LISTENER]?: Listener; [REGISTRY]?: ExtensionContext["modelRegistry"]; [RULES]?: Rules };
+const slot = globalThis as { [REGISTRY]?: ExtensionContext["modelRegistry"]; [RULES]?: Rules };
 /** A worker's command for the terminal: its lines kept, every escape sequence and other control character a space. */
 const shown = (command: string) => command.split("\n").map(replaceControlCharacters).join("\n");
 /** A model's text for the terminal, the guard model's reason or advice built from it: one line, no control characters. */
@@ -77,8 +74,6 @@ export default function (pi: ExtensionAPI) {
   const watched = new Map<string, number>();
   // The open prompt of each call, closed when the call is answered or leaves the list.
   const prompting = new Map<string, AbortController>();
-  // Calls a notice was shown for, so the gate's notice and a newly attached watch's announcement do not both show it.
-  const noticed = new Set<string>();
   const keyOf = (item: Pending) => `${id(item)}:${item.request.key}`;
   // Every answer goes through here, so a prompt still queued for the same call is skipped.
   const answerCall = (item: Pending, allow: boolean, note?: string) => {
@@ -140,17 +135,6 @@ export default function (pi: ExtensionAPI) {
       }
     }).catch(() => {});
   }
-  // Notices for one host's calls, or every host's on a session start; refresh then asks for any not asked yet.
-  const notice = (item: Shown) => {
-    const key = `${id(item)}:${item.request.key}`;
-    if (!ui || noticed.has(key)) return;
-    noticed.add(key);
-    ui.notify(describe(item), "warning");
-  };
-  const announce = (host?: string) => { for (const item of pending()) if (!host || item.host === host) notice(item); refresh(); };
-  // The gate reports a call as it parks; the task graph lists it only after that commit, so the notice comes from here.
-  const listener: Listener = (host, request) => { if (started) notice({ host, request }); };
-  const notifier = (host: string) => (request: ApprovalRequest) => slot[LISTENER]?.(host, request);
   // True when this attached a new watch; reopening the same Harness, as each teamwork command does, changes nothing.
   const follow = async (host: string, harness: Harness, signals: typeof defineSignal) => {
     if (shut || hosts.get(host)?.harness === harness) return false;
@@ -179,9 +163,9 @@ export default function (pi: ExtensionAPI) {
 
   publishGuards({
     version: 1,
-    extensions: (host) => byHost.get(host) ?? byHost.set(host, [createApprovalExtension(notifier(host), () => slot[RULES] ?? { riskOf, fileRisk }), review, tests]).get(host)!,
+    extensions: (host) => byHost.get(host) ?? byHost.set(host, [createApprovalExtension(() => slot[RULES] ?? { riskOf, fileRisk }), review, tests]).get(host)!,
     init: (config) => config.review || config.testCommand?.trim() ? guardInit(config) : undefined,
-    opened: (host, harness, signals) => { void follow(host, harness, signals).then((attached) => { if (attached) announce(host); }).catch(() => {}); },
+    opened: (host, harness, signals) => { void follow(host, harness, signals).then((attached) => { if (attached && started) refresh(); }).catch(() => {}); },
     closed: (host) => { if (!hosts.has(host)) return; hosts.get(host)!.stop(); hosts.delete(host); if (started) refresh(); for (const subscriber of subscribers) subscriber(host); },
     // The command as hosts show it: a worker's text reaches their terminal output through here.
     pending: (host) => (hosts.get(host)?.parked ?? []).map((request): ParkedCall => ({ taskId: request.taskId, conversationId: request.conversationId, command: shown(request.command), reason: request.reason })),
@@ -210,7 +194,6 @@ export default function (pi: ExtensionAPI) {
     shut = false;
     startedAt = Date.now();
     life = new AbortController();
-    slot[LISTENER] = listener;
     slot[REGISTRY] = ctx.modelRegistry;
     try { agentModel = readAgentModel(); } catch (error) { agentModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the guard model is off.`, "warning"); }
     slot[RULES] = { riskOf, fileRisk, judge, agent };
@@ -219,19 +202,17 @@ export default function (pi: ExtensionAPI) {
     told.clear();
     asked.clear();
     answered.clear();
-    noticed.clear();
     // Notices this session already holds, from an earlier run or instance, are not sent again.
     for (const entry of ctx.sessionManager.getEntries()) if (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE) {
       const details = entry.details as Partial<ApprovalRequest> & { id?: string } | undefined;
       if (details?.id && details.key) told.add(`${details.id}:${details.key}`);
     }
-    announce();
+    refresh();
   });
   pi.on("session_shutdown", (event) => {
     started = false;
     shut = true;
     life.abort();
-    if (slot[LISTENER] === listener) slot[LISTENER] = undefined;
     for (const { stop } of hosts.values()) stop();
     hosts.clear();
     ui?.setWidget("guards-pending", undefined);

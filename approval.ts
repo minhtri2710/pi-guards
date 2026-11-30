@@ -37,10 +37,10 @@ export const WAIT_MS = 60 * 60 * 1000;
 /**
  * Parks a worker's risky bash call until a person allows or denies it, or an hour passes. The call holds no process
  * while it waits and survives a restart; the request lives in the call's own memo, so `watchPending()` finds it
- * after a restart too. `notify` hears about each request once per process that asks. A `judge` that finds the command
+ * after a restart too. A `judge` that finds the command
  * routine lets it run without a person; its verdict is memoized, so a wake or restart does not ask again.
  */
-export function createApprovalExtension(notify: (request: ApprovalRequest) => void, rules: () => Rules = () => ({ riskOf, fileRisk })): Extension {
+export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fileRisk })): Extension {
   return defineExtension({
     name: "guards.approval",
     hooks: [
@@ -79,7 +79,6 @@ export function createApprovalExtension(notify: (request: ApprovalRequest) => vo
           if (second?.verdict === "deny") return { block: `The guard model denied this command (${reason}): ${second.why} Find another way, or ask the user.` };
           const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `guard model: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
           const request = asked ?? await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, until: api.now() + WAIT_MS, ...(advice ? { advice } : {}) }, context);
-          if (!asked) notify(request);
           return { sleep: { signals: [ApprovalDecision.key(key)], until: request.until } };
         },
       }),
