@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { ALWAYS_ASK } from "./risk.ts";
+import { ALWAYS_ASK, heredocDelimiter } from "./risk.ts";
 
 /** The guard model's answer, kept as a memo for a worker's call. */
 export type AgentVerdict = { verdict: "allow" | "deny" | "ask"; why: string };
@@ -65,16 +65,22 @@ export function uncommented(command: string): string {
     const c = command[i];
     if (quote) {
       out += c;
-      if (c === "\\" && quote === '"' && i + 1 < command.length) out += command[++i];
-      else if (c === quote) quote = "";
+      if (c === "\\" && (quote === '"' || quote === "$'") && i + 1 < command.length) out += command[++i];
+      else if (c === (quote === "$'" ? "'" : quote)) quote = "";
       i++;
     } else if (c === "\\") { out += command.slice(i, i + 2); i += 2; }
+    else if (c === "$" && command[i + 1] === "'") { quote = "$'"; out += "$'"; i += 2; }
     else if (c === "'" || c === '"') { quote = c; out += c; i++; }
     else if (c === "<" && command.startsWith("<<", i) && command[i + 2] !== "<") {
-      const doc = /^<<(-?)[ \t]*(['"]?)([^\s'"<>|&;()]+)\2/.exec(command.slice(i));
-      if (doc) heredocs.push({ delimiter: doc[3], tabs: doc[1] === "-" });
-      const taken = doc?.[0] ?? "<<";
-      out += taken; i += taken.length;
+      const doc = heredocDelimiter(command, i + 2);
+      if (doc) {
+        heredocs.push({ delimiter: doc.delimiter, tabs: doc.strip });
+        out += command.slice(i, doc.end);
+        i = doc.end;
+      } else {
+        out += "<<";
+        i += 2;
+      }
     } else if (c === "\n") {
       out += c; i++;
       // Heredoc bodies are data a program reads, kept whole up to and including their closing line.
@@ -82,7 +88,7 @@ export function uncommented(command: string): string {
         while (i < command.length) {
           const end = command.indexOf("\n", i), line = command.slice(i, end < 0 ? command.length : end + 1);
           out += line; i += line.length;
-          if ((tabs ? line.replace(/^\t+/, "") : line).replace(/\n$/, "") === delimiter) break;
+          if ((tabs ? line.replace(/^\t+/, "") : line).replace(/\r?\n$/, "") === delimiter) break;
         }
       }
     } else if (c === "#" && (i === 0 || /[\s;&|()<>]/.test(command[i - 1]))) {

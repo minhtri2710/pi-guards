@@ -10,7 +10,7 @@ type Command = { words: string[]; heredocs: string[]; piped: boolean; substitute
 export const HARD_REASONS: ReadonlySet<string> = new Set(["pushing to a remote", "publishing or remote change", "privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "setting a variable that runs code", "changing a home config file", "piping text into a shell", "command hidden in an expansion", "command too complex to check", "changing VCS metadata or agent config", "writing a system or startup file", "may deploy or publish", "running a script the command wrote"]);
 /** Hard reasons no model may clear: a person always answers these. The guard model may clear or deny the other hard ones. */
 // Text this cannot read (budget spent, a program computed when it runs) may be anything, so no model clears it either.
-export const ALWAYS_ASK: ReadonlySet<string> = new Set(["privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "changing a home config file", "changing VCS metadata or agent config", "writing a system or startup file", "command too complex to check", "command hidden in an expansion"]);
+export const ALWAYS_ASK: ReadonlySet<string> = new Set(["privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "changing a home config file", "changing VCS metadata or agent config", "writing a system or startup file", "command too complex to check", "command hidden in an expansion", "piping text into a shell", "running a script the command wrote", "setting a variable that runs code"]);
 
 /**
  * Global options before a subcommand, each with an optional value word (`-chdir=infra`, `+nightly`, `-a app`), so
@@ -365,7 +365,7 @@ function lex(s: string, from: number, until?: ")"): { commands: Command[]; end: 
  * The heredoc delimiter word after `<<` at `at`, read as the shell reads a word: quotes and escapes removed, up to an
  * unquoted blank or operator. `simple` when it is a plain word, quoted or not; undefined when no word follows.
  */
-function heredocDelimiter(s: string, at: number): { delimiter: string; strip: boolean; quoted: boolean; simple: boolean; end: number } | undefined {
+export function heredocDelimiter(s: string, at: number): { delimiter: string; strip: boolean; quoted: boolean; simple: boolean; end: number } | undefined {
   const strip = s[at] === "-";
   let j = strip ? at + 1 : at, delimiter = "", quoted = false, simple = true;
   while (s[j] === " " || s[j] === "\t") j++;
@@ -1015,6 +1015,23 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   reasons.push(...packageRisks(name, args, cwd));
   if (/^(?:deploy|release|publish)\b/.test(name)) reasons.push("may deploy or publish");
   if (/^[gm]?awk$/.test(name) && args.some((arg) => /\bsystem\s*\(|\|\s*"|"\s*\|/.test(arg))) reasons.push("running inline code");
+  if (/^(?:bsd|g)?tar$/.test(name) && args.some((arg) => names(arg, "--checkpoint-action", "--to-command", "--rmt-command", "--rsh-command"))) reasons.push("running inline code");
+  if (/^g?make$/.test(name) && (heredocs.length > 0 || args.some((arg, index) => /^(?:-E|--eval(?:=|$))/.test(arg) || (/^(?:-f|--file|--makefile)$/.test(arg) && /^(?:-|\/dev\/stdin|\$\(\))$/.test(args[index + 1] ?? "")) || /^--(?:file|makefile)=(?:-|\/dev\/stdin|\$\(\))$/.test(arg) || /^-f(?:-|\/dev\/stdin)$/.test(arg)))) reasons.push("running inline code");
+  if (/^python[\d.]*$/.test(name)) {
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index];
+      if (arg === "--" || (!arg.startsWith("-") && !arg.startsWith("+"))) break;
+      if (valuedOption(name, arg)) { index++; continue; }
+      const match = /^-[a-zA-Z]*m(.*)$/.exec(arg);
+      if (!match) continue;
+      const mod = match[1] || args[index + 1] || "";
+      const modArgs = args.slice(match[1] ? index + 1 : index + 2);
+      if (computed(mod)) reasons.push("command hidden in an expansion");
+      else if (mod === "timeit" || mod === "code" || (mod === "pdb" && modArgs.some((item) => /^(?:-c|--command(?:=|$))/.test(item)))) reasons.push("running inline code");
+      else if (mod === "pip") reasons.push(...commandRisks(["pip", ...modArgs], [], piped, cwd));
+      break;
+    }
+  }
   // A request that changes what it reaches (`curl -X DELETE`), unless it stays on this machine.
   // shortcut: only a method given with -X counts; a POST implied by `-d` or `-F` passes, as API queries are routine. Count them if one is seen changing remote state.
   if (name === "curl" && args.some((arg, index) => {
@@ -1102,7 +1119,6 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
   // A script file the same text writes (`printf '...' > a.sh; sh a.sh`) runs code nobody reads here. Matched by name,
   // so a cd between them or another spelling of the path still counts.
   const writtenNames = new Set(commands.flatMap((item) => [...writtenBy(item.words).files, ...(peel(item.words)?.writes.map((write) => write.target) ?? [])]).map((file) => baseName(normalized(file))).filter(Boolean));
-  if (commands.some((item) => { const file = scriptFile(item.words); return file !== undefined && writtenNames.has(baseName(normalized(file))); })) reasons.push("running a script the command wrote");
   let pipeline: Command[] = [], here = cwd;
   for (const item of commands) {
     if (!item.piped) pipeline = [];
@@ -1129,6 +1145,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
     else if (name === "cd" || name === "pushd") here = [...new Set([...here, ...(target === undefined ? moved(here, "~") : target === "-" ? [""] : moved(here, target))])];
     else if (name === "popd") here = [...new Set([...here, ""])];
   }
+  if (commands.some((item) => { const file = scriptFile(item.words); return file !== undefined && writtenNames.has(baseName(normalized(file))); })) reasons.push("running a script the command wrote");
   return reasons;
 }
 
@@ -1184,9 +1201,10 @@ const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname
  * Symlinks are followed, so a link inside the workspace to a file outside it counts as outside.
  */
 export function fileRisk(tool: string, path: string, directory?: string): string | undefined {
-  if (!FILE_TOOLS.has(tool)) return undefined;
+  if (!FILE_TOOLS.has(tool) && tool !== "generate_image") return undefined;
   const cwd = real(resolve(directory ?? process.cwd()));
-  const file = toolPath(path, cwd);
+  let file: string;
+  try { file = toolPath(path, cwd); } catch { return "command too complex to check"; }
   const home = process.env.HOME ? real(process.env.HOME) : undefined;
   if (file.split(sep).some((part) => METADATA.has(part))) return "changing VCS metadata or agent config";
   if (home && within(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "")) return "changing a home config file";
@@ -1196,6 +1214,33 @@ export function fileRisk(tool: string, path: string, directory?: string): string
   const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
   if (temp.some((dir) => dir !== sep && within(dir, file)) || within(cwd, file)) return undefined;
   if (file.split(sep).some((part) => /^\.[^.]/.test(part))) return "editing a hidden file outside the workspace";
-  if (inRepo(file) || (tool === "write" && !existsSync(file))) return undefined;
-  return "editing a file outside the workspace";
+  if ((tool !== "generate_image" && inRepo(file)) || (tool === "write" && !existsSync(file))) return undefined;
+  return tool === "generate_image" ? "reading an image outside the workspace" : "editing a file outside the workspace";
+}
+
+/** True when a bash command writes, modifies, or deletes files (excluding pure `/dev/null` and fd-dup redirects such as `2>&1`). */
+export function bashWritesFiles(command: string): boolean {
+  let commands: Command[];
+  try { commands = lex(command, 0).commands; } catch { return true; }
+  return commands.some((item) => {
+    const peeled = peel(item.words);
+    const words = peeled?.words ?? item.words;
+    const name = programOf(words), args = unredirected(words.slice(start(words) + 1));
+    const redirectFiles = item.words.flatMap((word, index) => {
+      const output = OUTPUT.exec(word);
+      if (!output) return [];
+      const target = output[1] || (item.words[index + 1] ?? "");
+      if (/>&$/.test(word.slice(0, word.length - output[1].length)) && /^(?:\d+|-)$/.test(target)) return [];
+      return [target];
+    });
+    const { files, dirs } = writtenBy(peeled ? peeled.words : unredirected(item.words));
+    const allFiles = [...redirectFiles, ...files, ...(peeled?.writes.map((write) => write.target) ?? [])];
+    if (allFiles.some((target) => { const n = normalized(target); return !!n && !/^\/dev\/(?:null|stdout|stderr|tty)$/.test(n); })) return true;
+    if (dirs.length > 0) return true;
+    if (/^(?:rm|touch|truncate|patch|dd)$/.test(name)) return true;
+    if (name === "git" && /^(?:apply|cherry-pick|revert|checkout|restore|mv|rm)$/.test(args.find((a) => !a.startsWith("-")) ?? "")) return true;
+    if (/^(?:bsd|g)?tar$/.test(name) && args.some((a) => /^-?[a-zA-Z]*x/.test(a) || names(a, "--extract", "--get"))) return true;
+    if (name === "unzip") return true;
+    return false;
+  });
 }

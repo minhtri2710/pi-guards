@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, LiveDoc, ToolResultEntry, type ConversationId, type HookApi, type Tx } from "@earendil-works/pi-durable";
+import { bashWritesFiles } from "./risk.ts";
 
 export type GuardConfig = { review?: boolean; testCommand?: string };
 /** Per-conversation guard choices, written when the host creates the worker. */
@@ -36,15 +37,35 @@ export async function testsCheck(api: HookApi, context: Context) {
   return editedThisRun(api, context);
 }
 
-/** True when the running run, from its first entry, holds a successful edit or write: for `onYield`, before its answer. */
+/** True when the running run, from its first entry, holds a successful edit, write, or file-writing bash call: for `onYield`, before its answer. */
 export async function editedThisRun(api: HookApi, context: Context) {
   const first = await runOf(api, context);
   // A run records its first entry at its first tool-calling answer; without one it called no tool.
   if (first === undefined) return false;
+  const bashCommands = new Map<string, string>();
+  const okBashIds = new Set<string>();
   let cursor;
   do {
     const page = await api.entries({ minEntryId: first, order: "ascending" }, 500, cursor, context);
-    if (page.items.some((entry) => { const message = entry.model?.[0]; return ToolResultEntry.is(entry) && message?.role === "toolResult" && EDIT_TOOLS.has(message.toolName) && !message.isError; })) return true;
+    for (const entry of page.items) {
+      const message = entry.model?.[0];
+      if (ToolResultEntry.is(entry) && message?.role === "toolResult" && !message.isError) {
+        if (EDIT_TOOLS.has(message.toolName)) return true;
+        if (message.toolName === "bash" && typeof message.toolCallId === "string") {
+          const cmd = bashCommands.get(message.toolCallId);
+          if (cmd !== undefined) { if (bashWritesFiles(cmd)) return true; }
+          else okBashIds.add(message.toolCallId);
+        }
+      } else if (message?.role === "assistant" && Array.isArray(message.content)) {
+        for (const part of message.content) {
+          if (part.type === "toolCall" && part.name === "bash" && typeof part.id === "string") {
+            const cmd = String((part.arguments as { command?: unknown } | undefined)?.command ?? "");
+            if (okBashIds.has(part.id)) { if (bashWritesFiles(cmd)) return true; }
+            else bashCommands.set(part.id, cmd);
+          }
+        }
+      }
+    }
     cursor = page.next;
   } while (cursor);
   return false;

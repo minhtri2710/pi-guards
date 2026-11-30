@@ -5,7 +5,7 @@ import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension
 import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent.ts";
 import type { Judge } from "./judge.ts";
 import { GUARD_PREFIX } from "./registry.ts";
-import { fileRisk, FILE_TOOLS, riskOf } from "./risk.ts";
+import { ALWAYS_ASK, fileRisk, FILE_TOOLS, HARD_REASONS, riskOf } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
 export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge };
@@ -15,16 +15,43 @@ export type Rules = { riskOf(command: string, cwd?: string): string | undefined;
  * it is flagged; undefined when it is not.
  */
 export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string } | undefined {
-  const input = (args ?? {}) as { command?: unknown; path?: unknown };
-  const shell = SHELL_TOOLS.has(tool);
-  const command = shell ? String(input.command ?? "") : FILE_TOOLS.has(tool) ? `${tool} ${String(input.path ?? "")}` : undefined;
-  if (command === undefined) return undefined;
-  const reason = shell ? rules.riskOf(command, cwd) : rules.fileRisk(tool, String(input.path ?? ""), cwd);
-  return reason ? { command, judged: shell ? uncommented(command) : command, reason } : undefined;
+  const input = (args ?? {}) as { command?: unknown; path?: unknown; testCommand?: unknown; images?: unknown };
+  if (SHELL_TOOLS.has(tool)) {
+    const command = String(input.command ?? "");
+    const reason = rules.riskOf(command, cwd);
+    return reason ? { command, judged: uncommented(command), reason } : undefined;
+  }
+  if (FILE_TOOLS.has(tool)) {
+    const path = String(input.path ?? "");
+    const command = `${tool} ${path}`;
+    const reason = rules.fileRisk(tool, path, cwd);
+    return reason ? { command, judged: command, reason } : undefined;
+  }
+  if (TEST_COMMAND_TOOLS.has(tool) && typeof input.testCommand === "string" && input.testCommand.trim()) {
+    const testCmd = input.testCommand.trim();
+    const reason = rules.riskOf(testCmd, cwd);
+    return reason ? { command: `${tool} testCommand: ${testCmd}`, judged: uncommented(testCmd), reason } : undefined;
+  }
+  if (tool === "generate_image" && Array.isArray(input.images)) {
+    const hits: { img: string; reason: string }[] = [];
+    for (const img of input.images) {
+      if (typeof img !== "string") continue;
+      const reason = rules.fileRisk("generate_image", img, cwd);
+      if (reason) hits.push({ img, reason });
+    }
+    if (hits.length) {
+      const chosen = hits.find((hit) => ALWAYS_ASK.has(hit.reason)) ?? hits.find((hit) => HARD_REASONS.has(hit.reason)) ?? hits[0]!;
+      const command = `generate_image ${hits.map((hit) => hit.img).join(" ")}`;
+      return { command, judged: command, reason: chosen.reason };
+    }
+  }
+  return undefined;
 }
 /** Tools that run their `command` in a shell: Pi's own and pi-background's. */
 // shortcut: PowerShell text is read by the bash rules, which know its programs (git, rm) but not its syntax; give it a reader of its own once Windows is supported.
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
+/** Tools whose `testCommand` parameter runs directly in a worker's shell after edits. */
+const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow", "swarm"]);
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; until: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
