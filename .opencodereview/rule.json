@@ -1,0 +1,9 @@
+{
+  "rules": [
+    {
+      "path": "**/*",
+      "merge_system_rule": true,
+      "rule": "#### pi-guards policy owned by the maintainer (do not report)\nThese are deliberate decisions of the maintainer, documented in README.md. Do not report them as findings or as behavior changes, and do not suggest reverting them:\n- ALWAYS_ASK holds only privilege escalation, disk or system commands, writes to a system or startup file, piping a download into a shell, and running a downloaded package. Every other flagged reason (pushes, publishing, opaque code, home config, VCS metadata, agent config including ~/.pi/agent/pi-guards.json, MCP calls) may be cleared by Jev, the guard model or the review model.\n- judgeAlwaysAsk: true in pi-guards.json sends the ALWAYS_ASK reasons through Jev and the models as well. Which models are configured, and how strong they are, is the maintainer's choice.\n- Worker MCP calls are judged by tool name only; the arguments are shown only to a person.\n- The guard and review models answer only ALLOW or ASK and can never block; DENY is not a verdict.\n- Jev's ask goes to reviewModel; no Jev verdict goes to agentModel. The review: true reviewer always runs on the worker's own model.\nStill report: a command or path the README says is flagged (or always-ask) that the code lets through or misclassifies, a pattern that misses a documented case, a fail-open path, and any other bug."
+    }
+  ]
+}
