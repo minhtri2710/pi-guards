@@ -1,5 +1,5 @@
 import type { ClassifierApi, ClassifierContext, ClassifierModel, ClassifierResult } from "@earendil-works/pi-ai";
-import { HARD_REASONS } from "./risk.ts";
+import { ALWAYS_ASK } from "./risk.ts";
 
 /**
  * Jev's probability of `allow` needed to run without asking. Measured 2026-11-27: build and cache cleanups 0.65-0.75,
@@ -12,7 +12,7 @@ const MAX_COMMAND = 8_000;
 
 type Registry = { findOfType(type: "classifier", provider: string, id: string): ClassifierModel<ClassifierApi> | undefined; classify(model: ClassifierModel<ClassifierApi>, context: ClassifierContext, options?: { signal?: AbortSignal }): Promise<ClassifierResult> };
 export type Verdict = { allow: boolean; probability: number };
-/** Undefined when no model judged the command: a hard reason, no Jev credentials, or a failed request. */
+/** Undefined when Jev did not judge the command: an always-ask reason, no Jev credentials, a command over its limit, or a failed request. */
 export type Judge = (input: { command: string; reason: string; cwd?: string; signal?: AbortSignal }) => Promise<Verdict | undefined>;
 
 const QUESTION = {
@@ -25,9 +25,9 @@ const QUESTION = {
 } as const;
 
 /** Asks TypeSafe's Jev whether a flagged command is routine. Advisory: any failure leaves the decision to a person. */
-export function createJevJudge(registry: () => Registry | undefined): Judge {
+export function createJevJudge(registry: () => Registry | undefined, judgeAlwaysAsk: () => boolean = () => false): Judge {
   return async ({ command, reason, cwd, signal }) => {
-    if (HARD_REASONS.has(reason) || command.length > MAX_COMMAND) return undefined;
+    if ((ALWAYS_ASK.has(reason) && !judgeAlwaysAsk()) || command.length > MAX_COMMAND) return undefined;
     // Any throw, the registry's or a malformed answer's, leaves the command to a person, never lets it run.
     try {
       const models = registry();

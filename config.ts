@@ -37,6 +37,11 @@ export async function testsCheck(api: HookApi, context: Context) {
   return editedThisRun(api, context);
 }
 
+/** A script's bash row keeps its arguments as JSON cut at 200 characters: a cut one cannot be read, so it counts as writing. */
+function nestedBashWrites(args: unknown) {
+  try { return bashWritesFiles(String((JSON.parse(String(args)) as { command?: unknown }).command ?? "")); } catch { return true; }
+}
+
 /** True when the running run, from its first entry, holds a successful edit, write, or file-writing bash call: for `onYield`, before its answer. */
 export async function editedThisRun(api: HookApi, context: Context) {
   const first = await runOf(api, context);
@@ -49,7 +54,11 @@ export async function editedThisRun(api: HookApi, context: Context) {
     const page = await api.entries({ minEntryId: first, order: "ascending" }, 500, cursor, context);
     for (const entry of page.items) {
       const message = entry.model?.[0];
-      if (ToolResultEntry.is(entry) && message?.role === "toolResult" && !message.isError) {
+      if (ToolResultEntry.is(entry) && message?.role === "toolResult" && message.toolName === "codemode") {
+        // A script's nested calls leave no entries of their own, only rows in its result's details; a row that succeeded counts even when the script then failed.
+        const rows = (message.details as { calls?: { name?: unknown; args?: unknown; status?: unknown }[] } | undefined)?.calls;
+        if (rows?.some((row) => row.status === "ok" && (EDIT_TOOLS.has(String(row.name)) || (row.name === "bash" && nestedBashWrites(row.args))))) return true;
+      } else if (ToolResultEntry.is(entry) && message?.role === "toolResult" && !message.isError) {
         if (EDIT_TOOLS.has(message.toolName)) return true;
         if (message.toolName === "bash" && typeof message.toolCallId === "string") {
           const cmd = bashCommands.get(message.toolCallId);

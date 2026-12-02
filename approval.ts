@@ -8,7 +8,7 @@ import { GUARD_PREFIX } from "./registry.ts";
 import { ALWAYS_ASK, fileRisk, FILE_TOOLS, HARD_REASONS, MCP_REASON, riskOf } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
-export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; off?: () => boolean };
+export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; reviewer?: AgentJudge; off?: () => boolean };
 
 /**
  * What a call does, as a person reads it and as the models do (`judged`, without the agent's shell comments), and why
@@ -86,10 +86,10 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
         beforeTool: async (call, api, context) => {
           if (!isGuardedTool(call.name) || isReadOnlyMcp(call.name)) return undefined;
           const current = rules();
-          const { judge, agent } = current;
+          const { judge, agent, reviewer } = current;
           // The worker's own directory: the packages a runner such as npx finds installed, its workspace, and what Jev is told.
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
-          // Every call but a read-only one, whatever its arguments: nothing here can read what an MCP tool will do, and no model clears it.
+          // Every call but a read-only one, whatever its arguments: nothing here can read what an MCP tool will do, so Jev and the models that judge it see the tool name only; the person sees the arguments.
           // Never cut: the command is the approval key, so a cut one would let an approval cover calls differing past the cut.
           const found = isMcpTool(call.name) ? { command: `${call.name} ${JSON.stringify(call.arguments)}`, judged: call.name, reason: MCP_REASON } : flagged(current, call.name, call.arguments, cwd);
           if (!found) return undefined;
@@ -108,19 +108,19 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
             if (judged) verdict = await api.memo(`${VERDICT_MEMO}${key}`, judged, context);
           }
           if (verdict?.allow) return undefined;
-          // The guard model reads what the worker was asked to do, not the guards' own feedback (test output, a reviewer's
-          // notes), which agents wrote; its verdict is memoized like Jev's.
+          // A model reads what the worker was asked to do, not the guards' own feedback (test output, a reviewer's notes),
+          // which agents wrote; its verdict is memoized like Jev's. Jev's ask goes to the review model; with no Jev verdict the
+          // guard model judges. Neither blocks: what it does not allow goes to a person.
+          const model = verdict ? reviewer : agent;
           let second = asked ? undefined : await api.memo<AgentVerdict>(`${AGENT_MEMO}${key}`, context);
-          // Only when Jev did not judge: a Jev `ask` goes to a person, as the configured model is the fallback for no Jev.
-          if (!asked && !second && !verdict && agent) {
+          if (!asked && !second && model) {
             const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
               .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !text.startsWith(GUARD_PREFIX)).reverse();
-            const judged = await agent({ command: text, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }).catch(() => undefined);
+            const judged = await model({ command: text, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }).catch(() => undefined);
             if (judged) second = await api.memo(`${AGENT_MEMO}${key}`, judged, context);
           }
           if (second?.verdict === "allow") return undefined;
-          if (second?.verdict === "deny") return { block: `The guard model denied this command (${reason}): ${second.why}. Find another way, or ask the user.` };
-          const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `guard model: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
+          const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${verdict ? "review model" : "guard model"}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
           const request = asked ?? await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, until: api.now() + WAIT_MS, ...(advice ? { advice } : {}) }, context);
           return { sleep: { signals: [ApprovalDecision.key(key)], until: request.until } };
         },

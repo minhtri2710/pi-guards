@@ -1,8 +1,6 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Message } from "@earendil-works/pi-ai";
-import { readReviewModel, textOf } from "./agent.ts";
-/** The configured reviewer model; a broken pi-guards.json (reported at session start) leaves the worker's own model. */
-const reviewModel = () => { try { return readReviewModel(); } catch { return undefined; } };
+import { textOf } from "./agent.ts";
 import { countIn, Guards, runOf, testsCheck } from "./config.ts";
 import { GUARD_PREFIX, noteOn } from "./registry.ts";
 import { configure, defineDoc, defineExtension, defineTask, GenerationTask, hook, hookTask, LiveDoc, SubmissionSettled, type ConversationId, type EntryId, type Extension, type ToolRegistration, type YieldDecision } from "@earendil-works/pi-durable";
@@ -46,10 +44,8 @@ export const Review = defineTask<null, ReviewState, YieldDecision>({
         }
         await runtime.commit(async (tx) => {
           const reviewer = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
-          // A child starts as a copy of this agent; the reviewer gets only read-only tools and none of these guards, so it is not reviewed or gated itself.
-          const model = reviewModel();
-          const slash = model?.indexOf("/") ?? -1;
-          await configure(tx, reviewer.id, { extensions: REVIEW_EXTENSIONS, tools: REVIEW_TOOLS, maxTurns: MAX_REVIEW_TURNS, instructions: INSTRUCTIONS, ...(model ? { model: { provider: model.slice(0, slash), modelId: model.slice(slash + 1) } } : {}) });
+          // A child starts as a copy of this agent, so the reviewer runs on the worker's own model; it gets only read-only tools and none of these guards, so it is not reviewed or gated itself.
+          await configure(tx, reviewer.id, { extensions: REVIEW_EXTENSIONS, tools: REVIEW_TOOLS, maxTurns: MAX_REVIEW_TURNS, instructions: INSTRUCTIONS });
           return { status: "running", checkpoint: { phase: "submit", reviewer: reviewer.id } };
         }, context);
       },
@@ -85,7 +81,7 @@ export const Review = defineTask<null, ReviewState, YieldDecision>({
           if (run === undefined) delete state.run; else state.run = run;
           // Only an approval stands as a pass; a failed reviewer or one without a verdict leaves a note.
           const result: YieldDecision = feedback ? { continue: `${GUARD_PREFIX}A reviewer asked for changes (round ${state.rounds} of ${MAX_ROUNDS}):\n${feedback}` }
-            : approved ? {} : await noteOn(tx, runtime.conversationId, `Not reviewed: the reviewer ${view ? "gave no verdict" : `failed${reviewModel() ? " (check reviewModel in pi-guards.json)" : ""}`}; the answer stands.`);
+            : approved ? {} : await noteOn(tx, runtime.conversationId, `Not reviewed: the reviewer ${view ? "gave no verdict" : "failed"}; the answer stands.`);
           return { status: "terminal", outcome: { status: "completed", result } };
         }, context);
       },
