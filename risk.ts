@@ -18,7 +18,9 @@ export const ALWAYS_ASK: ReadonlySet<string> = new Set(["privilege escalation", 
  * `terraform -chdir=x destroy` reads as `terraform destroy`. A value taken for the subcommand only makes more match.
  */
 const OPTS = String.raw`(?:\s+[-+]\S+(?:\s+(?![-+])\S+)?)*`;
-const risky = (source: string) => new RegExp(source.replaceAll("<opts>", OPTS));
+const risky = (source: string, flags?: string) => new RegExp(source.replaceAll("<opts>", OPTS), flags);
+/** The home directory as a mount source names it: `~`, `$HOME`, `${HOME}` or its absolute path, read once at load. */
+const HOME_SOURCE = String.raw`~|\$HOME|\$\{HOME\}` + (process.env.HOME?.replace(/\/*$/, "") ? `|${process.env.HOME.replace(/\/*$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : "");
 /** Tested on one simple command, from its program on. git, rm and the programs below have their own checks. */
 const RISKY: readonly [RegExp, string][] = [
   [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, "privilege escalation"],
@@ -33,8 +35,9 @@ const RISKY: readonly [RegExp, string][] = [
   [risky(String.raw`^(?:(?:npm|pnpm|yarn|bun)<opts>\s+(?:run(?:-script)?<opts>\s+)?|make<opts>\s+)(?:\S+:)?(?:deploy|release|publish)(?::\S+)?(?:\s|$)`), "may deploy or publish"],
   // A container with the host's privileges or its root directory mounted reaches everything the host does.
   [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s--privileged\b|\s(?:-v|--volume)(?:\s+|=)/(?::|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=/(?:,|\s|$))`), "privilege escalation"],
-  // The Docker socket, /etc or the home directory mounted, or the host's process namespace or all capabilities, hand the container the host.
-  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v|--volume)(?:\s+|=)(?:/var/run/docker\.sock|/etc|~|\$HOME|\$\{HOME\})(?::|/|\s|$)|\s--pid(?:\s+|=)host\b|\s--cap-add(?:\s+|=)(?:SYS_ADMIN|ALL)\b)`), "privilege escalation"],
+  // The Docker socket, /etc or the home directory mounted (by -v or --mount), the host's process or network namespace, or all capabilities, hand the container the host.
+  // Case-insensitive: Docker takes `cap_sys_admin` and `CAP_SYS_ADMIN` alike, and macOS paths ignore case.
+  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v|--volume)(?:\s+|=)(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`, "i"), "privilege escalation"],
   [risky(String.raw`^(?:docker|podman)<opts>\s+(?:(?:system|volume|image|container|network|builder)\s+prune|volume\s+rm|compose<opts>\s+down\b.*\s(?:-v|--volumes)\b)`), "deleting data"],
   [/^(?:dropdb|dropuser)\b|^redis-cli\b.*\s(?:flushall|flushdb)\b|^(?:psql|mysql|mariadb|sqlite3)\b.*\b(?:drop\s+(?:table|database|schema)|truncate\s|delete\s+from)\b/i, "deleting data"],
   [/^(?:kill|pkill|killall)\b/, "killing processes"],
