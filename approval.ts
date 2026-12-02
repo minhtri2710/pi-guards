@@ -8,7 +8,7 @@ import { GUARD_PREFIX } from "./registry.ts";
 import { ALWAYS_ASK, fileRisk, FILE_TOOLS, HARD_REASONS, MCP_REASON, riskOf } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
-export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge };
+export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; off?: () => boolean };
 
 /**
  * What a call does, as a person reads it and as the models do (`judged`, without the agent's shell comments), and why
@@ -98,6 +98,8 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           const decision = await api.readSignal(ApprovalDecision, key, context);
           if (decision?.kind === "value") return decision.value.allow ? undefined : { block: `A person denied this command${decision.value.note ? `: ${decision.value.note}` : "."} Do not run it again unchanged.` };
           if (decision?.kind === "expired") return { block: "No approval within an hour." };
+          // The session switched the guards off: an unanswered call runs, as it does without pi-guards; a person's answer above still stands.
+          if (current.off?.()) return undefined;
           const asked = await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, context);
           let verdict = asked ? undefined : await api.memo<{ allow: boolean; probability: number }>(`${VERDICT_MEMO}${key}`, context);
           if (!asked && !verdict && judge) {

@@ -316,10 +316,10 @@ test("with tests and review a failing answer is not reviewed: the reviewer's rou
 test("the Pi extension confirms the main agent's risky bash and publishes worker guards per host", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {}, commands: Record<string, any> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const answers = ["Allow", "Deny this time", "Deny for this session"];
   let asked = 0;
-  const ui = { select: async (_title: string, options: string[]) => { asked++; assert.equal(options[0], "Deny this time"); return answers.shift(); }, notify: () => {}, setWidget: () => {} };
+  const ui = { select: async (_title: string, options: string[]) => { asked++; assert.equal(options[0], "Deny this time"); return answers.shift(); }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   const call = (command: string, hasUI = true) => handlers.tool_call({ toolName: "bash", input: { command } }, { hasUI, ui });
   assert.equal(await call("ls -la"), undefined);
   assert.equal(await call("rm -rf build"), undefined);
@@ -333,7 +333,7 @@ test("the Pi extension confirms the main agent's risky bash and publishes worker
   assert.equal(flagged({ riskOf, fileRisk }, "pi-background", { command: "ls" }), undefined);
   assert.equal(flagged({ riskOf, fileRisk }, "read", { command: "git push" }), undefined);
   // With Jev in the session, a routine command runs without the prompt; a push still blocks without a UI.
-  handlers.session_start({}, { hasUI: false, sessionManager: { getEntries: () => [] }, modelRegistry: { findOfType: () => ({}), classify: async () => ({ stopReason: "stop", answers: { verdict: { type: "choice", choice: "allow", probabilities: { allow: 0.95 }, confidence: 1 } } }) } });
+  handlers.session_start({}, { hasUI: false, sessionManager: { getEntries: () => [], getBranch: () => [] }, modelRegistry: { findOfType: () => ({}), classify: async () => ({ stopReason: "stop", answers: { verdict: { type: "choice", choice: "allow", probabilities: { allow: 0.95 }, confidence: 1 } } }) } });
   assert.equal(await call("rm -rf dist", false), undefined);
   assert.equal((await call("git push", false)).block, true);
   assert.deepEqual(Object.keys(commands).sort(), ["guards", "guards-approve", "guards-deny"]);
@@ -428,7 +428,7 @@ test("the guard model is configured in pi-guards.json: a model, or off when null
 test("/guards sets the guard and review models in pi-guards.json, keeps the other key, and never overwrites a bad file", async () => {
   const { default: guards } = await import("./index.ts");
   const commands: Record<string, any> = {};
-  guards({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {} } as any);
+  guards({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const file = join(AGENT_DIR, "pi-guards.json");
   const before = await readFile(file, "utf8");
   const notes: string[] = [];
@@ -479,7 +479,7 @@ test("Jev's ask goes to a person without the guard model; the guard model judges
   try {
     const asked: string[] = [], notices: string[] = [];
     const complete = async (_model: unknown, context: any) => { asked.push(JSON.parse(context.messages[0].content).command); return { role: "assistant", content: [{ type: "text", text: "ALLOW: ok" }], stopReason: "stop" }; };
-    const ui = { select: async () => "Deny this time", notify: (text: string) => notices.push(text), setWidget: () => {} };
+    const ui = { select: async () => "Deny this time", notify: (text: string) => notices.push(text), setWidget: () => {}, setStatus: () => {} };
     // Jev answers ask: the guard model is not consulted.
     const jevAsks = await mainAgent({ findOfType: () => ({}), classify: async () => ({ stopReason: "stop", answers: { verdict: { type: "choice", choice: "ask", probabilities: { allow: 0.1 } } } }), find: () => ({}), complete }, ui);
     assert.match((await jevAsks.call("rm -rf dist")).reason, /did not allow/);
@@ -515,7 +515,7 @@ test("a worker's command the guard model allows runs, one it denies is blocked w
 test("allowing a command for the session runs that exact command again without asking; another command asks; a new session forgets it", async () => {
   const titles: string[] = [];
   let choice = "Allow this exact command for this session";
-  const ui = { select: async (title: string, options: string[]) => { titles.push(options.join("|")); return choice; }, notify: () => {}, setWidget: () => {} };
+  const ui = { select: async (title: string, options: string[]) => { titles.push(options.join("|")); return choice; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   const main = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
   assert.equal(await main.call("rm -rf dist"), undefined);
   assert.equal(titles.length, 1);
@@ -525,16 +525,16 @@ test("allowing a command for the session runs that exact command again without a
   choice = "Deny this time";
   assert.match((await main.call("rm -rf build")).reason, /did not allow/);
   assert.equal(titles.length, 2);
-  main.handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined, find: () => undefined }, sessionManager: { getEntries: () => [] } });
+  main.handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined, find: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   assert.match((await main.call("rm -rf dist")).reason, /did not allow/);
 });
 
 test("a file tool's call is allowed once or denied for the session, never allowed for the session: its key holds only the path", async () => {
   const offered: string[][] = [];
-  const ui = { select: async (_title: string, options: string[]) => { offered.push(options); return "Allow"; }, notify: () => {}, setWidget: () => {} };
+  const ui = { select: async (_title: string, options: string[]) => { offered.push(options); return "Allow"; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const sessionManager = { getEntries: () => [], getBranch: () => [] };
   handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined, find: () => undefined }, sessionManager });
   const ctx = { hasUI: true, ui, cwd: "/w", sessionManager };
@@ -550,7 +550,7 @@ test("session start warns when reviewModel names a model the registry does not h
   const notices: string[] = [];
   await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ reviewModel: "p/missing" }));
   try {
-    await mainAgent({ findOfType: () => undefined, find: () => undefined }, { notify: (text: string) => notices.push(text), setWidget: () => {} });
+    await mainAgent({ findOfType: () => undefined, find: () => undefined }, { notify: (text: string) => notices.push(text), setWidget: () => {}, setStatus: () => {} });
     assert.ok(notices.some((text) => /review model p\/missing is not available; fix reviewModel in pi-guards\.json/.test(text)));
   } finally {
     await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: null }));
@@ -685,7 +685,7 @@ test("the main agent's flagged command goes to the guard model after Jev, with t
   try {
     const { default: guards } = await import("./index.ts");
     const handlers: Record<string, Function> = {};
-    guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+    guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
     let reply = "ALLOW: the user asked to push";
     const sent: any[] = [];
     const modelRegistry = { findOfType: () => undefined, find: () => ({ provider: "p", id: "m" }), complete: async (_model: unknown, context: any) => { sent.push(JSON.parse(context.messages[0].content)); return { role: "assistant", content: [{ type: "text", text: reply }], stopReason: "stop" }; } };
@@ -734,11 +734,11 @@ test("Jev judges a worker's command in the worker's own directory", async () => 
 test("a parked worker command is asked in the outer UI once, and the answer reaches the worker", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const prompts: string[] = [];
   let answer = "Allow";
-  const ui = { select: async (title: string, options: string[]) => { prompts.push(title); assert.equal(options[0], "Later (/guards-approve)"); return answer; }, input: async () => "after review", notify: () => {}, setWidget: () => {} };
-  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  const ui = { select: async (title: string, options: string[]) => { prompts.push(title); assert.equal(options[0], "Later (/guards-approve)"); return answer; }, input: async () => "after review", notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { harness, worker } = await setup(host.extensions("ask-test")[0], [call("bash", { command: "rm -rf build" }), fauxAssistantMessage("removed"), call("bash", { command: "git push" }), fauxAssistantMessage("not pushed")]);
   host.opened("ask-test", harness, defineSignal);
@@ -760,8 +760,8 @@ test("a parked worker command is asked in the outer UI once, and the answer reac
 test("without a UI a parked worker command is told to the main agent once, and host.decide answers it", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {}, sent: any[] = [], commands: Record<string, any> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, sendMessage: (message: unknown, options: unknown) => sent.push({ message, options }) } as any);
-  handlers.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {}, sendMessage: (message: unknown, options: unknown) => sent.push({ message, options }) } as any);
+  handlers.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { harness, worker } = await setup(host.extensions("headless")[0], [call("bash", { command: "rm -rf build" }), fauxAssistantMessage("removed")]);
   host.opened("headless", harness, defineSignal);
@@ -777,8 +777,8 @@ test("without a UI a parked worker command is told to the main agent once, and h
   // turn; one the session already holds a notice for is not told again.
   const restart = (entries: unknown[]) => {
     const next: Record<string, Function> = {};
-    guards({ on: (name: string, fn: Function) => { next[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, sendMessage: (message: unknown, options: unknown) => sent.push({ message, options }) } as any);
-    next.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => entries } });
+    guards({ on: (name: string, fn: Function) => { next[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {}, sendMessage: (message: unknown, options: unknown) => sent.push({ message, options }) } as any);
+    next.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => entries, getBranch: () => [] } });
     const host = (globalThis as any)[Symbol.for("pi-guards.host")];
     host.opened("headless", harness, defineSignal);
     return { next, host };
@@ -815,11 +815,11 @@ test("after a reload the new instance asks for a call parked by the old instance
   const { default: guards } = await import("./index.ts");
   const start = () => {
     const handlers: Record<string, Function> = {};
-    guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+    guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
     return handlers;
   };
   const old = start();
-  old.session_start({}, { hasUI: true, ui: { select: async () => assert.fail("the old instance must not ask"), notify: () => {}, setWidget: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  old.session_start({}, { hasUI: true, ui: { select: async () => assert.fail("the old instance must not ask"), notify: () => {}, setWidget: () => {}, setStatus: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   // The host's Harness keeps the gate made by the old instance, as pi-teamwork's runtime does across /reload.
   const gate = (globalThis as any)[Symbol.for("pi-guards.host")].extensions("reload-test")[0];
   const { harness, worker } = await setup(gate, [call("bash", { command: "rm -rf build" }), fauxAssistantMessage("removed")]);
@@ -827,7 +827,7 @@ test("after a reload the new instance asks for a call parked by the old instance
   const fresh = start();
   let open = 0, overlapped = false;
   const select = async (title: string) => { if (open++) overlapped = true; await new Promise((resolve) => setTimeout(resolve, 20)); open--; return title.startsWith("Allow") ? "Deny this time" : "Allow"; };
-  fresh.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  fresh.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   host.opened("reload-test", harness, defineSignal);
   const submission = await (await worker()).submit({ type: "input", content: "clean" }, C);
@@ -846,12 +846,12 @@ test("after a reload the new instance asks for a call parked by the old instance
 test("a queued prompt is dropped when its turn was aborted or its call was answered another way", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const titles: string[] = [];
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   const select = async (title: string) => { titles.push(title); if (titles.length === 1) await held; return "Allow"; };
-  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { harness, worker } = await setup(host.extensions("queue-test")[0], [call("bash", { command: "rm -rf a" }), fauxAssistantMessage("a"), call("bash", { command: "rm -rf b" }), fauxAssistantMessage("b")]);
   host.opened("queue-test", harness, defineSignal);
@@ -881,7 +881,7 @@ test("a queued prompt is dropped when its turn was aborted or its call was answe
 test("a shut-down instance's host starts no watch", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (n: string, f: Function) => { handlers[n] = f; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (n: string, f: Function) => { handlers[n] = f; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   let watches = 0;
   const harness = { watchTaskGraph: async () => { watches++; return { value: { tasks: [] }, start: () => {}, stop: async () => {} }; } };
@@ -897,7 +897,7 @@ test("a shut-down instance's host starts no watch", async () => {
 test("an open worker prompt closes when its call is answered elsewhere, shows no escape sequences, and a session switch asks again", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const titles: string[] = [];
   let closedBySignal = 0;
   // Stays open until its signal aborts, as a person who has not answered.
@@ -905,7 +905,7 @@ test("an open worker prompt closes when its call is answered elsewhere, shows no
     titles.push(title);
     options.signal.addEventListener("abort", () => { closedBySignal++; resolve(undefined); }, { once: true });
   });
-  const start = () => handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  const start = () => handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   start();
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { harness, worker } = await setup(host.extensions("open-test")[0], [call("bash", { command: "rm -rf build \u001b[2K\u001b[1Aecho hi" }), fauxAssistantMessage("removed")]);
@@ -936,8 +936,8 @@ test("a host running its own pi-durable copy is answered through its own signal 
   assert.notEqual(other.defineSignal, defineSignal);
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
-  handlers.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
+  handlers.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const faux = fauxProvider(), models = createModels();
   models.setProvider(faux.provider);
@@ -967,8 +967,8 @@ test("after a reload a worker's gate kept by the harness checks commands with th
   const { default: guards } = await import("./index.ts");
   const start = (factory: typeof guards) => {
     const handlers: Record<string, Function> = {};
-    factory({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
-    handlers.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+    factory({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
+    handlers.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
     return handlers;
   };
   const old = start(guards);
@@ -1004,13 +1004,13 @@ test("after a reload a worker's gate kept by the harness checks commands with th
 test("a worker prompt closed by a brief wake of its call is shown again once the call parks again", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const titles: string[] = [];
   const select = (title: string, _options: string[], options: { signal: AbortSignal }) => new Promise<undefined>((resolve) => {
     titles.push(title);
     options.signal.addEventListener("abort", () => resolve(undefined), { once: true });
   });
-  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const gate = host.extensions("wake-test")[0];
   const registry = createRegistry();
@@ -1061,14 +1061,14 @@ test("a fix count left by a run whose continuation was dropped does not carry in
 test("while a host watches its own calls no worker prompt opens for them, and releasing asks again", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const titles: string[] = [];
   let closedBySignal = 0;
   const select = (title: string, _options: string[], options: { signal: AbortSignal }) => new Promise<undefined>((resolve) => {
     titles.push(title);
     options.signal.addEventListener("abort", () => { closedBySignal++; resolve(undefined); }, { once: true });
   });
-  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { harness, worker } = await setup(host.extensions("watch-test")[0], [call("bash", { command: "rm -rf build" }), fauxAssistantMessage("removed")]);
   host.opened("watch-test", harness, defineSignal);
@@ -1110,13 +1110,13 @@ test("with tests and review an answer still failing after the last fix is not re
 test("a worker prompt queued behind another while a host watches is asked once the watch ends", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const titles: string[] = [];
   const select = (title: string, _options: string[], options: { signal: AbortSignal }) => new Promise<undefined>((resolve) => {
     titles.push(title);
     options.signal.addEventListener("abort", () => resolve(undefined), { once: true });
   });
-  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { harness, worker } = await setup(host.extensions("queue-watch")[0], [call("bash", { command: "rm -rf a" }), call("bash", { command: "rm -rf b" }), fauxAssistantMessage("done"), fauxAssistantMessage("done")]);
   host.opened("queue-watch", harness, defineSignal);
@@ -1150,7 +1150,7 @@ test("a worker prompt queued behind another while a host watches is asked once t
 test("a queued worker prompt whose call woke briefly when its turn came is asked once the call parks again", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const titles: string[] = [];
   let answerFirst!: () => void;
   const select = (title: string, _options: string[], options: { signal: AbortSignal }) => new Promise<undefined>((resolve) => {
@@ -1158,7 +1158,7 @@ test("a queued worker prompt whose call woke briefly when its turn came is asked
     if (titles.length === 1) answerFirst = () => resolve(undefined);
     options.signal.addEventListener("abort", () => resolve(undefined), { once: true });
   });
-  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const gate = host.extensions("wake-queue")[0];
   const registry = createRegistry();
@@ -1222,9 +1222,9 @@ test("an edit or write asks outside the workspace unless a repository or a new f
     // The main agent is asked about a flagged file change; one inside the workspace runs.
     const { default: guards } = await import("./index.ts");
     const handlers: Record<string, Function> = {};
-    guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+    guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
     const titles: string[] = [];
-    const ui = { select: async (title: string) => { titles.push(title); return "Deny this time"; }, notify: () => {}, setWidget: () => {} };
+    const ui = { select: async (title: string) => { titles.push(title); return "Deny this time"; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
     assert.equal(await handlers.tool_call({ toolName: "write", input: { path: "a.txt", content: "" } }, { hasUI: true, ui, cwd: work }), undefined);
     assert.match((await handlers.tool_call({ toolName: "edit", input: { path: "~/.zshrc", edits: [] } }, { hasUI: true, ui, cwd: work })).reason, /changing a home config file/);
     assert.match(titles[0], /edit ~\/\.zshrc/);
@@ -1250,7 +1250,7 @@ const notesOf = async (harness: Harness, id: number) => (await (await harness.co
 const mainAgent = async (modelRegistry: unknown, ui?: unknown) => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const sessionManager = { getEntries: () => [], getBranch: () => [{ type: "message", message: { role: "user", content: "push it" } }] };
   handlers.session_start({}, { hasUI: !!ui, ui, modelRegistry, sessionManager });
   return { handlers, call: (command: string) => handlers.tool_call({ toolName: "bash", input: { command } }, { hasUI: !!ui, ui, cwd: "/w", sessionManager }) };
@@ -1293,7 +1293,7 @@ test("judge fixes: the guard model's reason and Jev's advice reach the UI withou
   try {
     let reply = "ASK: \u001b]0;pwned\u0007\u001b[2Jsafe";
     const titles: string[] = [], notices: string[] = [];
-    const ui = { select: async (title: string) => { titles.push(title); return "Deny this time"; }, notify: (text: string) => notices.push(text), setWidget: () => {} };
+    const ui = { select: async (title: string) => { titles.push(title); return "Deny this time"; }, notify: (text: string) => notices.push(text), setWidget: () => {}, setStatus: () => {} };
     const { call } = await mainAgent({ findOfType: () => undefined, find: () => ({}), complete: async () => ({ role: "assistant", content: [{ type: "text", text: reply }], stopReason: "stop" }) }, ui);
     await call("git push");
     reply = "ALLOW: \u001b[31mred";
@@ -1307,10 +1307,10 @@ test("judge fixes: the guard model's reason and Jev's advice reach the UI withou
   // A worker's advice, from the same reason, is shown the same way.
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
   const shownText: string[] = [];
-  const ui = { select: async (title: string) => { shownText.push(title); return "Deny"; }, input: async () => undefined, notify: (text: string) => shownText.push(text), setWidget: () => {} };
-  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  const ui = { select: async (title: string) => { shownText.push(title); return "Deny"; }, input: async () => undefined, notify: (text: string) => shownText.push(text), setWidget: () => {}, setStatus: () => {} };
+  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { agent } = fakeAgent("ASK: \u001b[2Jwipe");
   const gate = createApprovalExtension(() => ({ riskOf, fileRisk, agent }));
@@ -1330,7 +1330,7 @@ test("judge fixes: a Jev that throws or answers without probabilities falls back
   assert.equal(await createJevJudge(() => ({ findOfType: () => { throw new Error("no registry"); } }) as any)({ command: "rm -rf dist", reason: "recursive or forced rm" }), undefined);
   for (const modelRegistry of [{ findOfType: () => { throw new Error("no registry"); } }, missing]) {
     let asked = 0;
-    const ui = { select: async () => { asked++; return "Deny this time"; }, notify: () => {}, setWidget: () => {} };
+    const ui = { select: async () => { asked++; return "Deny this time"; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
     const { call } = await mainAgent(modelRegistry, ui);
     assert.match((await call("rm -rf dist")).reason, /did not allow this command now/);
     assert.equal(asked, 1);
@@ -1340,9 +1340,9 @@ test("judge fixes: a Jev that throws or answers without probabilities falls back
 test("judge fixes: /guards-approve needs the call's id; /guards-deny may still leave the only one out", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {}, commands: Record<string, any> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {} } as any);
-  const ui = { select: async () => "Later (/guards-approve)", input: async () => undefined, notify: () => {}, setWidget: () => {} };
-  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [] } });
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
+  const ui = { select: async () => "Later (/guards-approve)", input: async () => undefined, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { harness, worker } = await setup(host.extensions("approve-id")[0], [call("bash", { command: "rm -rf build" }), fauxAssistantMessage("removed")]);
   host.opened("approve-id", harness, defineSignal);
@@ -1669,4 +1669,66 @@ test("security audit fixes: testCommand, generate_image, opaque-code ALWAYS_ASK,
     stopWatch();
     await harness.close(C);
   }
+});
+
+// The session switch: /guards off, --guards-off, and the entry that keeps it across a resume.
+const switchable = async (options: { flag?: boolean; branch?: unknown[] } = {}) => {
+  const { default: guards } = await import("./index.ts");
+  const handlers: Record<string, Function> = {}, commands: Record<string, any> = {}, entries: { type: string; data: any }[] = [], status: (string | undefined)[] = [], asked: string[] = [];
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => options.flag, appendEntry: (type: string, data: unknown) => entries.push({ type, data: data as any }) } as any);
+  const ui = { select: async (title: string) => { asked.push(title); return "Deny for this session"; }, notify: () => {}, setWidget: () => {}, setStatus: (_key: string, text?: string) => status.push(text) };
+  const sessionManager = { getEntries: () => [], getBranch: () => options.branch ?? [] };
+  const ctx = { hasUI: true, ui, cwd: "/w", modelRegistry: { findOfType: () => undefined, find: () => undefined }, sessionManager };
+  handlers.session_start({}, ctx);
+  return { entries, status, asked, command: (text: string) => commands.guards.handler(text, ctx), call: (command: string) => handlers.tool_call({ toolName: "bash", input: { command } }, ctx) };
+};
+
+test("/guards off lets the main agent's flagged calls run unasked, keeps a session deny, and /guards on asks again", async () => {
+  const main = await switchable();
+  assert.match((await main.call("rm -rf dist")).reason, /denied this command for the rest of this session/);
+  await main.command("off");
+  assert.equal(await main.call("rm -rf build"), undefined);
+  assert.match((await main.call("rm -rf dist")).reason, /denied this exact command/, "a deny the user gave stays");
+  assert.equal(main.asked.length, 1, "nothing asked while off");
+  await main.command("on");
+  assert.match((await main.call("rm -rf build")).reason, /denied this command for the rest of this session/);
+  assert.equal(main.asked.length, 2);
+  assert.deepEqual(main.entries, [{ type: "pi-guards-state", data: { off: true } }, { type: "pi-guards-state", data: { off: false } }]);
+  assert.deepEqual(main.status, [undefined, "guards off", undefined]);
+});
+
+test("--guards-off starts a session off and records it; a recorded off entry restores it on a resume", async () => {
+  const flagged = await switchable({ flag: true });
+  assert.equal(await flagged.call("rm -rf dist"), undefined);
+  assert.deepEqual(flagged.entries, [{ type: "pi-guards-state", data: { off: true } }]);
+  assert.deepEqual(flagged.status, ["guards off"]);
+  const resumed = await switchable({ branch: [{ type: "custom", customType: "pi-guards-state", data: { off: true } }] });
+  assert.equal(await resumed.call("rm -rf dist"), undefined);
+  assert.deepEqual(resumed.entries, [], "nothing new to record");
+  const turnedOn = await switchable({ branch: [{ type: "custom", customType: "pi-guards-state", data: { off: true } }, { type: "custom", customType: "pi-guards-state", data: { off: false } }] });
+  assert.match((await turnedOn.call("rm -rf dist")).reason, /denied this command/);
+});
+
+test("with the guards off a worker's unanswered flagged call runs, but a person's deny still blocks it", async () => {
+  let off = true;
+  const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk, off: () => off })), [call("bash", { command: "rm -rf off-runs" }), fauxAssistantMessage("done")]);
+  void (await worker()).submit({ type: "input", content: "clean" }, C);
+  while (!ran.includes("rm -rf off-runs")) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(await parkedIn(harness), [], "nothing parks while off");
+  await harness.close(C);
+
+  off = false;
+  const second = await setup(createApprovalExtension(() => ({ riskOf, fileRisk, off: () => off })), [call("bash", { command: "rm -rf deny-wins" }), fauxAssistantMessage("done")]);
+  const conversation = await second.worker();
+  void conversation.submit({ type: "input", content: "clean" }, C);
+  let parked;
+  while (!(parked = (await parkedIn(second.harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
+  off = true;
+  assert.equal(await decide(second.harness, ApprovalDecision, parked, false, "no"), "delivered");
+  // Ends at the denial or at the command running, so a regression fails here instead of waiting forever.
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && !ran.includes("rm -rf deny-wins") && !(await answerOf(second.harness, conversation.id)).includes("A person denied this command")) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(!ran.includes("rm -rf deny-wins"), "the denied command never ran");
+  assert.match(await answerOf(second.harness, conversation.id), /A person denied this command/);
+  await second.harness.close(C);
 });

@@ -56,6 +56,11 @@ export default function (pi: ExtensionAPI) {
   let agentModel: string | undefined;
   // The guard model's failure is told to the user once per session; each failed call still shows it as advice.
   let failureTold = false;
+  // The session switch (/guards off, --guards-off): kept in the session, so a resume keeps it. Opt-in review and tests stay.
+  let off = false;
+  const STATE = "pi-guards-state";
+  const show = (ctx: ExtensionContext) => { if (ctx.hasUI) ctx.ui.setStatus("pi-guards", off ? "guards off" : undefined); };
+  pi.registerFlag("guards-off", { description: "Start this session with the guards off", type: "boolean", default: false });
   const agent = createAgentJudge(() => slot[REGISTRY], () => agentModel);
   type Shown = Pick<Pending, "host" | "request">;
   const id = ({ host, request }: Shown) => `${host}:${request.taskId}`;
@@ -214,7 +219,12 @@ export default function (pi: ExtensionAPI) {
     let reviewModel: string | undefined;
     try { reviewModel = readReviewModel(); } catch (error) { ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; reviewers use the worker's own model.`, "warning"); }
     if (reviewModel && !ctx.modelRegistry.find(reviewModel.slice(0, reviewModel.indexOf("/")), reviewModel.slice(reviewModel.indexOf("/") + 1))) ctx.ui?.notify?.(`pi-guards: review model ${reviewModel} is not available; fix reviewModel in pi-guards.json.`, "error");
-    slot[RULES] = { riskOf, fileRisk, judge, agent };
+    slot[RULES] = { riskOf, fileRisk, judge, agent, off: () => off };
+    const saved = ctx.sessionManager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === STATE).at(-1);
+    const wasOff = (saved as { data?: { off?: boolean } } | undefined)?.data?.off === true;
+    off = pi.getFlag("guards-off") === true || wasOff;
+    if (off && !wasOff) pi.appendEntry(STATE, { off });
+    show(ctx);
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
     allowedForSession.clear();
@@ -253,7 +263,7 @@ export default function (pi: ExtensionAPI) {
     if (!found) return undefined;
     const { command, judged: text, reason } = found;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
-    if (allowedForSession.has(command)) return undefined;
+    if (allowedForSession.has(command) || off) return undefined;
     // A judge that throws leaves the command to the prompt below, never lets it run.
     const verdict = await judge({ command: text, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
     const brief = cut(command);
@@ -293,12 +303,20 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.notify(`${allow ? "Allowed" : "Denied"} ${id(chosen)}: ${result}.`, result === "delivered" ? "info" : "warning");
   };
   pi.registerCommand("guards", {
-    description: "Show or set the guard model and the review model: [agent|review provider/id|off]",
+    description: "Turn the guards off or on for this session, or show or set the guard and review models: [off|on|agent|review provider/id|off]",
     handler: async (args, ctx) => {
+      const word = args.trim();
+      if (word === "off" || word === "on") {
+        off = word === "off";
+        pi.appendEntry(STATE, { off });
+        show(ctx);
+        ctx.ui.notify(off ? "pi-guards: off for this session. Calls run unasked, workers included; a worker call already waiting still needs /guards-approve or /guards-deny. /guards on restores the guards." : "pi-guards: on.", off ? "warning" : "info");
+        return;
+      }
       const file = join(getAgentDir(), CONFIG_FILE);
       let current: { agent?: string; review?: string };
       try { current = { agent: readAgentModel(file), review: readReviewModel(file) }; } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
-      const summary = `Guard model: ${current.agent ?? "off"}\nReview model: ${current.review ?? "the worker's own"}\nSaved to ${file}. Set with /guards agent|review provider/id|off.`;
+      const summary = `Guard model: ${current.agent ?? "off"}\nReview model: ${current.review ?? "the worker's own"}\nSaved to ${file}. Set with /guards agent|review provider/id|off. /guards off|on switches every guard for this session.`;
       const [first, second] = args.trim().split(/\s+/);
       let which: string | undefined = first, value: string | undefined = second;
       if (!which) {
@@ -311,7 +329,7 @@ export default function (pi: ExtensionAPI) {
         value = await ctx.ui.select(`${pick}:`, [...(now ? [now] : []), "off", ...models]);
         if (!value) return;
       }
-      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [agent|review provider/id|off]", "warning"); return; }
+      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off]", "warning"); return; }
       const slash = value.indexOf("/");
       if (value !== "off" && (slash < 1 || !ctx.modelRegistry.find(value.slice(0, slash), value.slice(slash + 1)))) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
       try { writeModel(which === "agent" ? "agentModel" : "reviewModel", value === "off" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
