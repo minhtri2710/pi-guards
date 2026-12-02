@@ -1003,6 +1003,8 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   reasons.push(...dirs.flatMap((dir) => writesProtected(dir, cwd)));
   // Removing ssh keys or a shell's startup file changes what later programs do as much as writing one.
   if (FILE_CHANGERS.test(name) && operands.some((target) => writesHome(target, cwd))) reasons.push("changing a home config file");
+  // chmod, chown and chgrp name their mode or owner first; the rest are the files they change, protected ones included.
+  if (FILE_CHANGERS.test(name)) reasons.push(...(/^(?:chmod|chown|chgrp)$/.test(name) ? operands.slice(1) : operands).flatMap((target) => writesProtected(target, cwd)));
   // What `rm` removes and `mv` takes away is gone from where it was, as a write over it would be.
   if ((name === "mv" ? operands.slice(0, -1) : /^(?:rm|rmdir|unlink|truncate|shred)$/.test(name) ? operands : []).some((target) => writesOutside(target, cwd))) reasons.push(OUTSIDE);
   if (!name) return reasons;
@@ -1077,7 +1079,11 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
     for (const body of heredocs) reasons.push(...risks(body, cwd));
     // What ssh runs happens on another machine, past anything checked here: a risky remote command is a remote change.
     if (name === "ssh") {
-      const remote = args.filter((arg, index) => !arg.startsWith("-") && !SSH_VALUED.test(args[index - 1] ?? "")).slice(1).join(" ");
+      // Everything after the host, flags included: options come first, and `--` ends them.
+      let host = 0;
+      while (host < args.length && args[host] !== "--" && args[host].startsWith("-")) host += SSH_VALUED.test(args[host]) ? 2 : 1;
+      if (args[host] === "--") host++;
+      const remote = args.slice(host + 1).join(" ");
       if (remote && risks(remote, cwd).length) reasons.push("publishing or remote change");
     }
   }

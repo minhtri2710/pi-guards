@@ -226,8 +226,9 @@ export default function (pi: ExtensionAPI) {
     slot[RULES] = { riskOf, fileRisk, judge, agent, reviewer, off: () => off };
     const saved = ctx.sessionManager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === STATE).at(-1);
     const wasOff = (saved as { data?: { off?: boolean } } | undefined)?.data?.off === true;
-    off = pi.getFlag("guards-off") === true || wasOff;
-    if (off && !wasOff) pi.appendEntry(STATE, { off });
+    // A recorded choice wins over the flag, so /guards on survives a /reload or a resume of a session that started with --guards-off.
+    off = saved ? wasOff : pi.getFlag("guards-off") === true;
+    if (off && !saved) pi.appendEntry(STATE, { off });
     show(ctx);
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
