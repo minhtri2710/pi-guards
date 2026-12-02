@@ -1,8 +1,9 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableForSession, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
-import { createAgentJudge, readAgentModel, readReviewModel, textOf } from "./agent.ts";
+import { CONFIG_FILE, createAgentJudge, readAgentModel, readReviewModel, textOf, writeModel } from "./agent.ts";
 import { guardInit } from "./config.ts";
 import { createJevJudge } from "./judge.ts";
 import { publishGuards, type ParkedCall } from "./registry.ts";
@@ -288,6 +289,34 @@ export default function (pi: ExtensionAPI) {
     const result = await answerCall(chosen, allow, allow ? undefined : note || undefined);
     ctx.ui.notify(`${allow ? "Allowed" : "Denied"} ${id(chosen)}: ${result}.`, result === "delivered" ? "info" : "warning");
   };
+  pi.registerCommand("guards", {
+    description: "Show or set the guard model and the review model: [agent|review provider/id|off]",
+    handler: async (args, ctx) => {
+      const file = join(getAgentDir(), CONFIG_FILE);
+      let current: { agent?: string; review?: string };
+      try { current = { agent: readAgentModel(file), review: readReviewModel(file) }; } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
+      const summary = `Guard model: ${current.agent ?? "off"}\nReview model: ${current.review ?? "the worker's own"}\nSaved to ${file}. Set with /guards agent|review provider/id|off.`;
+      const [first, second] = args.trim().split(/\s+/);
+      let which: string | undefined = first, value: string | undefined = second;
+      if (!which) {
+        if (ctx.mode !== "tui") { ctx.ui.notify(summary, "info"); return; }
+        const pick = await ctx.ui.select(summary, ["Guard model", "Review model"]);
+        if (!pick) return;
+        which = pick === "Guard model" ? "agent" : "review";
+        const now = which === "agent" ? current.agent : current.review;
+        const models = ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`).filter((name) => name !== now);
+        value = await ctx.ui.select(`${pick}:`, [...(now ? [now] : []), "off", ...models]);
+        if (!value) return;
+      }
+      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [agent|review provider/id|off]", "warning"); return; }
+      const slash = value.indexOf("/");
+      if (value !== "off" && (slash < 1 || !ctx.modelRegistry.find(value.slice(0, slash), value.slice(slash + 1)))) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
+      try { writeModel(which === "agent" ? "agentModel" : "reviewModel", value === "off" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
+      // The guard model is read once at session start; a review reads its model at each review.
+      if (which === "agent") { agentModel = value === "off" ? undefined : value; failureTold = false; }
+      ctx.ui.notify(`pi-guards: ${which === "agent" ? "guard" : "review"} model ${value === "off" ? "off" : value}.`, "info");
+    },
+  });
   pi.registerCommand("guards-approve", { description: "Allow a worker's parked command: host:task", handler: answer(true) });
   pi.registerCommand("guards-deny", { description: "Deny a worker's parked command, telling it why: [host:task] [reason]", handler: answer(false) });
 }

@@ -15,7 +15,7 @@ import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPendin
 import { bashWritesFiles, fileRisk, ALWAYS_ASK, HARD_REASONS, riskOf } from "./risk.ts";
 import { guardInit, type GuardConfig } from "./config.ts";
 import { ALLOW_FLOOR, createJevJudge } from "./judge.ts";
-import { createAgentJudge, parseVerdict, readAgentModel, readReviewModel } from "./agent.ts";
+import { createAgentJudge, parseVerdict, readAgentModel, readReviewModel, writeModel } from "./agent.ts";
 import { createReviewExtension, revision } from "./review.ts";
 import { createTestsExtension } from "./tests.ts";
 
@@ -336,7 +336,7 @@ test("the Pi extension confirms the main agent's risky bash and publishes worker
   handlers.session_start({}, { hasUI: false, sessionManager: { getEntries: () => [] }, modelRegistry: { findOfType: () => ({}), classify: async () => ({ stopReason: "stop", answers: { verdict: { type: "choice", choice: "allow", probabilities: { allow: 0.95 }, confidence: 1 } } }) } });
   assert.equal(await call("rm -rf dist", false), undefined);
   assert.equal((await call("git push", false)).block, true);
-  assert.deepEqual(Object.keys(commands).sort(), ["guards-approve", "guards-deny"]);
+  assert.deepEqual(Object.keys(commands).sort(), ["guards", "guards-approve", "guards-deny"]);
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   assert.equal(host.version, 1);
   assert.deepEqual(host.extensions("teamwork").map((extension: Extension) => extension.name), ["guards.approval", "guards.review", "guards.tests"]);
@@ -423,6 +423,34 @@ test("the guard model is configured in pi-guards.json: a model, or off when null
   await writeFile(file, JSON.stringify({ agentModel: "no-slash" }));
   assert.throws(() => readAgentModel(file), /provider\/id/);
   await rm(dir, { recursive: true, force: true });
+});
+
+test("/guards sets the guard and review models in pi-guards.json, keeps the other key, and never overwrites a bad file", async () => {
+  const { default: guards } = await import("./index.ts");
+  const commands: Record<string, any> = {};
+  guards({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {} } as any);
+  const file = join(AGENT_DIR, "pi-guards.json");
+  const before = await readFile(file, "utf8");
+  const notes: string[] = [];
+  const ctx = { mode: "rpc", ui: { notify: (text: string) => notes.push(text) }, modelRegistry: { find: (provider: string, id: string) => provider === "zai" && id === "glm" ? {} : undefined } };
+  try {
+    await commands.guards.handler("agent zai/glm", ctx);
+    assert.equal(readAgentModel(file), "zai/glm");
+    await commands.guards.handler("review zai/glm", ctx);
+    assert.equal(readReviewModel(file), "zai/glm");
+    await commands.guards.handler("agent off", ctx);
+    assert.equal(readAgentModel(file), undefined);
+    assert.equal(readReviewModel(file), "zai/glm");
+    const saved = await readFile(file, "utf8");
+    await commands.guards.handler("agent nope/none", ctx);
+    assert.match(notes.at(-1)!, /not an available model/);
+    assert.equal(await readFile(file, "utf8"), saved);
+    await writeFile(file, "{ broken");
+    await commands.guards.handler("agent zai/glm", ctx);
+    assert.match(notes.at(-1)!, /fix .* first/);
+    assert.equal(await readFile(file, "utf8"), "{ broken");
+    assert.throws(() => writeModel("agentModel", "zai/glm", file));
+  } finally { await writeFile(file, before); }
 });
 
 test("a configured guard model that is missing or fails answers ask with a reason naming the config; no configured model asks nothing", async () => {

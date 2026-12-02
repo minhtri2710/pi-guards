@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { ALWAYS_ASK, heredocDelimiter } from "./risk.ts";
@@ -39,6 +40,20 @@ function readModel(key: "agentModel" | "reviewModel", file: string): string | un
   if (value === null || value === undefined) return undefined;
   if (typeof value !== "string" || !/^[^/\s]+\/\S+$/.test(value)) throw new Error(`${key} in ${file} must be "provider/id" or null`);
   return value;
+}
+
+/** Sets `key` to `provider/id`, or null for off, keeping the other key. An unreadable or invalid file throws and is never overwritten. */
+export function writeModel(key: "agentModel" | "reviewModel", value: string | undefined, file = join(getAgentDir(), CONFIG_FILE)) {
+  readModel("agentModel", file); readModel("reviewModel", file);
+  let config: Record<string, unknown> = {};
+  try { config = JSON.parse(readFileSync(file, "utf8")); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  config[key] = value ?? null;
+  mkdirSync(dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(temporary, file);
+  } catch (error) { rmSync(temporary, { force: true }); throw error; }
 }
 
 /** `agentModel`: the guard model; undefined (none) when absent or null. */
