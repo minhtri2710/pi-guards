@@ -438,6 +438,12 @@ test("a configured guard model that is missing or fails answers ask with a reaso
   assert.match(thrown!.why, /failed \(401\)/);
   // An answer without a verdict is not a failure of the model.
   assert.equal(await fakeAgent("Looks fine").agent(input), undefined);
+  // A cancelled turn aborts the request: no failure and no notice. An abort nobody asked for still is one.
+  const aborting = createAgentJudge(() => ({ find: () => ({}), complete: async () => ({ role: "assistant", content: [], stopReason: "aborted" }) }) as any, () => "p/m");
+  const cancelled = new AbortController();
+  cancelled.abort();
+  assert.equal(await aborting({ ...input, signal: cancelled.signal }), undefined);
+  assert.equal((await aborting(input))?.failed, true);
 });
 
 test("Jev's ask goes to a person without the guard model; the guard model judges only when Jev did not", async () => {
@@ -493,6 +499,23 @@ test("allowing a command for the session runs that exact command again without a
   assert.equal(titles.length, 2);
   main.handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined, find: () => undefined }, sessionManager: { getEntries: () => [] } });
   assert.match((await main.call("rm -rf dist")).reason, /did not allow/);
+});
+
+test("a file tool's call is allowed once or denied for the session, never allowed for the session: its key holds only the path", async () => {
+  const offered: string[][] = [];
+  const ui = { select: async (_title: string, options: string[]) => { offered.push(options); return "Allow"; }, notify: () => {}, setWidget: () => {} };
+  const { default: guards } = await import("./index.ts");
+  const handlers: Record<string, Function> = {};
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {} } as any);
+  const sessionManager = { getEntries: () => [], getBranch: () => [] };
+  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined, find: () => undefined }, sessionManager });
+  const ctx = { hasUI: true, ui, cwd: "/w", sessionManager };
+  assert.equal(await handlers.tool_call({ toolName: "write", input: { path: "/etc/hosts", content: "a" } }, ctx), undefined);
+  assert.equal(await handlers.tool_call({ toolName: "write", input: { path: "/etc/hosts", content: "b" } }, ctx), undefined);
+  assert.equal(offered.length, 2, "the second write to the same path asks again");
+  assert.deepEqual(offered[0], ["Deny this time", "Allow", "Deny for this session"]);
+  await handlers.tool_call({ toolName: "bash", input: { command: "rm -rf dist" } }, ctx);
+  assert.ok(offered[2].includes("Allow this exact command for this session"), "a shell command still offers it");
 });
 
 test("session start warns when reviewModel names a model the registry does not have", async () => {

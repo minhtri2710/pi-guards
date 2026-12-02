@@ -139,6 +139,8 @@ export function createAgentJudge(registry: () => Registry | undefined, spec: () 
       const content = JSON.stringify({ command, flag: reason, ...(cwd ? { cwd } : {}), userMessages: fit(await intent()) });
       try {
         const answer = await models.complete(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, maxTokens: MAX_TOKENS });
+        // A turn the user cancelled aborts the request: that is not the model failing.
+        if (answer.stopReason === "aborted" && signal?.aborted) return undefined;
         if (answer.stopReason !== "stop") return failure(name, `did not answer (${answer.errorMessage ?? answer.stopReason})`);
         return parseVerdict(textOf(answer));
       } catch (error) {

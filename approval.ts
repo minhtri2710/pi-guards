@@ -52,6 +52,8 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
 /** Tools whose `testCommand` parameter runs directly in a worker's shell after edits. */
 const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow", "swarm"]);
+/** Only a shell or test command is its whole text, so only its approval may repeat: a file tool's key holds the path, not what is written. */
+export const repeatableForSession = (tool: string) => SHELL_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool);
 /** Pi names a server's tool `mcp__<server>__<tool>`; workers reach them only through pi-swarm and pi-teamwork's own connections. */
 const isMcpTool = (tool: string) => tool.startsWith("mcp__");
 /** A worker MCP tool its server marks `readOnlyHint`, as pi-swarm and pi-teamwork's connections publish them (mcp-tools.ts). */
