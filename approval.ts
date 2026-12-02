@@ -5,7 +5,7 @@ import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension
 import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent.ts";
 import type { Judge } from "./judge.ts";
 import { GUARD_PREFIX } from "./registry.ts";
-import { ALWAYS_ASK, fileRisk, FILE_TOOLS, HARD_REASONS, riskOf } from "./risk.ts";
+import { ALWAYS_ASK, fileRisk, FILE_TOOLS, HARD_REASONS, MCP_REASON, riskOf } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
 export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge };
@@ -52,7 +52,11 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
 /** Tools whose `testCommand` parameter runs directly in a worker's shell after edits. */
 const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow", "swarm"]);
-const isGuardedTool = (tool: string) => SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || tool === "generate_image";
+/** Pi names a server's tool `mcp__<server>__<tool>`; workers reach them only through pi-swarm and pi-teamwork's own connections. */
+const isMcpTool = (tool: string) => tool.startsWith("mcp__");
+/** A worker MCP tool its server marks `readOnlyHint`, as pi-swarm and pi-teamwork's connections publish them (mcp-tools.ts). */
+const isReadOnlyMcp = (tool: string) => ((globalThis as Record<symbol, { readOnly?: ReadonlySet<string> } | undefined>)[Symbol.for("pi-worker-mcp")]?.readOnly?.has(tool)) === true;
+const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || tool === "generate_image";
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; until: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
@@ -78,12 +82,14 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call, api, context) => {
-          if (!isGuardedTool(call.name)) return undefined;
+          if (!isGuardedTool(call.name) || isReadOnlyMcp(call.name)) return undefined;
           const current = rules();
           const { judge, agent } = current;
           // The worker's own directory: the packages a runner such as npx finds installed, its workspace, and what Jev is told.
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
-          const found = flagged(current, call.name, call.arguments, cwd);
+          // Every call but a read-only one, whatever its arguments: nothing here can read what an MCP tool will do, and no model clears it.
+          // Never cut: the command is the approval key, so a cut one would let an approval cover calls differing past the cut.
+          const found = isMcpTool(call.name) ? { command: `${call.name} ${JSON.stringify(call.arguments)}`, judged: call.name, reason: MCP_REASON } : flagged(current, call.name, call.arguments, cwd);
           if (!found) return undefined;
           const { command, judged: text, reason } = found;
           const key = createHash("sha256").update(command).digest("hex").slice(0, 32);
@@ -101,14 +107,15 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           // The guard model reads what the worker was asked to do, not the guards' own feedback (test output, a reviewer's
           // notes), which agents wrote; its verdict is memoized like Jev's.
           let second = asked ? undefined : await api.memo<AgentVerdict>(`${AGENT_MEMO}${key}`, context);
-          if (!asked && !second && agent) {
+          // Only when Jev did not judge: a Jev `ask` goes to a person, as the configured model is the fallback for no Jev.
+          if (!asked && !second && !verdict && agent) {
             const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
               .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !text.startsWith(GUARD_PREFIX)).reverse();
             const judged = await agent({ command: text, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }).catch(() => undefined);
             if (judged) second = await api.memo(`${AGENT_MEMO}${key}`, judged, context);
           }
           if (second?.verdict === "allow") return undefined;
-          if (second?.verdict === "deny") return { block: `The guard model denied this command (${reason}): ${second.why} Find another way, or ask the user.` };
+          if (second?.verdict === "deny") return { block: `The guard model denied this command (${reason}): ${second.why}. Find another way, or ask the user.` };
           const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `guard model: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
           const request = asked ?? await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, until: api.now() + WAIT_MS, ...(advice ? { advice } : {}) }, context);
           return { sleep: { signals: [ApprovalDecision.key(key)], until: request.until } };

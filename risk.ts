@@ -6,11 +6,13 @@ import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 /** One simple command: its words with quotes removed, the heredoc bodies it reads, whether `|` feeds it, and whether it runs inside a substitution, whose output another command reads. */
 type Command = { words: string[]; heredocs: string[]; piped: boolean; substituted?: true };
 
+/** A tool of an MCP server: its effects are unknown to these rules, so a person answers every call a worker makes. */
+export const MCP_REASON = "calling an MCP server tool";
 /** Reasons a model never clears: they change shared or remote state, the system, or run code nobody can read here. */
-export const HARD_REASONS: ReadonlySet<string> = new Set(["pushing to a remote", "publishing or remote change", "privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "setting a variable that runs code", "changing a home config file", "piping text into a shell", "command hidden in an expansion", "command too complex to check", "changing VCS metadata or agent config", "writing a system or startup file", "may deploy or publish", "running a script the command wrote"]);
+export const HARD_REASONS: ReadonlySet<string> = new Set(["pushing to a remote", "publishing or remote change", "privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "setting a variable that runs code", "changing a home config file", "piping text into a shell", "command hidden in an expansion", "command too complex to check", "changing VCS metadata or agent config", "writing a system or startup file", "may deploy or publish", "running a script the command wrote", MCP_REASON]);
 /** Hard reasons no model may clear: a person always answers these. The guard model may clear or deny the other hard ones. */
 // Text this cannot read (budget spent, a program computed when it runs) may be anything, so no model clears it either.
-export const ALWAYS_ASK: ReadonlySet<string> = new Set(["privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "changing a home config file", "changing VCS metadata or agent config", "writing a system or startup file", "command too complex to check", "command hidden in an expansion", "piping text into a shell", "running a script the command wrote", "setting a variable that runs code"]);
+export const ALWAYS_ASK: ReadonlySet<string> = new Set(["privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "changing a home config file", "changing VCS metadata or agent config", "writing a system or startup file", "command too complex to check", "command hidden in an expansion", "piping text into a shell", "running a script the command wrote", "setting a variable that runs code", MCP_REASON]);
 
 /**
  * Global options before a subcommand, each with an optional value word (`-chdir=infra`, `+nightly`, `-a app`), so

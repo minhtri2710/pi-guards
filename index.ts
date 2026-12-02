@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
-import { createAgentJudge, readAgentModel, textOf } from "./agent.ts";
+import { createAgentJudge, readAgentModel, readReviewModel, textOf } from "./agent.ts";
 import { guardInit } from "./config.ts";
 import { createJevJudge } from "./judge.ts";
 import { publishGuards, type ParkedCall } from "./registry.ts";
@@ -12,7 +12,7 @@ import { createTestsExtension } from "./tests.ts";
 
 const CONFIRM_MS = 5 * 60 * 1000;
 const MESSAGE_TYPE = "guards-pending";
-const ALLOW = "Allow", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
+const ALLOW = "Allow", ALLOW_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
 const DENY = "Deny", DENY_NOTE = "Deny with a reason", LATER = "Later (/guards-approve)";
 // The first option is preselected: a stray Enter never allows. A worker keeps waiting; the main agent's call is blocked.
 // A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the model
@@ -43,11 +43,15 @@ export default function (pi: ExtensionAPI) {
   const subscribers = new Set<(host: string) => void>();
   // Exact commands the user denied for the rest of this session; the main agent is told not to retry them.
   const deniedForSession = new Set<string>();
+  // Exact commands the user allowed for the rest of this session; never a prefix, so a changed argument asks again.
+  const allowedForSession = new Set<string>();
   let ui: ExtensionContext["ui"] | undefined;
   // Jev clears routine flagged commands, as an auto mode does; hard reasons and any Jev failure still ask a person.
   const judge = createJevJudge(() => slot[REGISTRY]);
   // Then the guard model, which reads what the user asked for: allow, deny with a reason for the agent, or ask.
   let agentModel: string | undefined;
+  // The guard model's failure is told to the user once per session; each failed call still shows it as advice.
+  let failureTold = false;
   const agent = createAgentJudge(() => slot[REGISTRY], () => agentModel);
   type Shown = Pick<Pending, "host" | "request">;
   const id = ({ host, request }: Shown) => `${host}:${request.taskId}`;
@@ -197,10 +201,19 @@ export default function (pi: ExtensionAPI) {
     startedAt = Date.now();
     life = new AbortController();
     slot[REGISTRY] = ctx.modelRegistry;
+    failureTold = false;
     try { agentModel = readAgentModel(); } catch (error) { agentModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the guard model is off.`, "warning"); }
+    if (agentModel) {
+      const slash = agentModel.indexOf("/");
+      if (!ctx.modelRegistry.find(agentModel.slice(0, slash), agentModel.slice(slash + 1))) { failureTold = true; ctx.ui?.notify?.(`pi-guards: guard model ${agentModel} is not available; fix agentModel in pi-guards.json.`, "error"); }
+    }
+    let reviewModel: string | undefined;
+    try { reviewModel = readReviewModel(); } catch (error) { ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; reviewers use the worker's own model.`, "warning"); }
+    if (reviewModel && !ctx.modelRegistry.find(reviewModel.slice(0, reviewModel.indexOf("/")), reviewModel.slice(reviewModel.indexOf("/") + 1))) ctx.ui?.notify?.(`pi-guards: review model ${reviewModel} is not available; fix reviewModel in pi-guards.json.`, "error");
     slot[RULES] = { riskOf, fileRisk, judge, agent };
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
+    allowedForSession.clear();
     told.clear();
     asked.clear();
     answered.clear();
@@ -236,19 +249,23 @@ export default function (pi: ExtensionAPI) {
     if (!found) return undefined;
     const { command, judged: text, reason } = found;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
+    if (allowedForSession.has(command)) return undefined;
     // A judge that throws leaves the command to the prompt below, never lets it run.
     const verdict = await judge({ command: text, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
     const brief = cut(command);
     if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`Jev allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
     const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
-    const second = await agent({ command: text, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
+    // The configured model is the fallback for a missing Jev: a Jev that answered ask goes to the person.
+    const second = verdict ? undefined : await agent({ command: text, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
+    if (second?.failed && !failureTold && ctx.hasUI) { failureTold = true; ctx.ui.notify(`pi-guards: ${plain(second.why)}.`, "error"); }
     if (second?.verdict === "allow") { if (ctx.hasUI) ctx.ui.notify(`Guard model allowed ${reason}: ${plain(second.why)}: ${brief}`, "info"); return undefined; }
-    if (second?.verdict === "deny") return { block: true, reason: `The guard model denied this command (${reason}): ${second.why} Find another way, or ask the user.` };
+    if (second?.verdict === "deny") return { block: true, reason: `The guard model denied this command (${reason}): ${second.why}. Find another way, or ask the user.` };
     if (!ctx.hasUI) return { block: true, reason: `Blocked without a UI to confirm (${reason}).` };
     const advice = (verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\nGuard model: ${plain(second.why)}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
-    const choice = await queue(async (signal) => ctx.signal?.aborted ? undefined : ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }));
+    const choice = await queue(async (signal) => ctx.signal?.aborted ? undefined : ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ALLOW_SESSION, DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }));
     if (choice === ALLOW) return undefined;
+    if (choice === ALLOW_SESSION) { allowedForSession.add(command); return undefined; }
     if (choice === DENY_SESSION) {
       deniedForSession.add(command);
       return { block: true, reason: `The user denied this command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };

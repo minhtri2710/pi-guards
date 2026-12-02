@@ -5,12 +5,11 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { ALWAYS_ASK, heredocDelimiter } from "./risk.ts";
 
 /** The guard model's answer, kept as a memo for a worker's call. */
-export type AgentVerdict = { verdict: "allow" | "deny" | "ask"; why: string };
-/** Undefined when no model judged: an always-ask reason, no model configured or found, a failed or cut-off answer. */
+export type AgentVerdict = { verdict: "allow" | "deny" | "ask"; why: string; failed?: true };
+/** Undefined when no model judged: an always-ask reason, the guard model turned off, or an answer without a verdict. A configured model that is missing or whose request fails answers `ask` with `failed`, telling the user to fix the config. */
 export type AgentJudge = (input: { command: string; reason: string; cwd?: string; intent: () => readonly string[] | Promise<readonly string[]>; signal?: AbortSignal }) => Promise<AgentVerdict | undefined>;
 type Registry = { find(provider: string, id: string): Model<Api> | undefined; complete(model: Model<Api>, context: Context, options?: { signal?: AbortSignal; maxTokens?: number }): Promise<AssistantMessage> };
 
-export const DEFAULT_AGENT_MODEL = "cliproxyapi/gpt-6-luna";
 export const CONFIG_FILE = "pi-guards.json";
 const TIMEOUT_MS = 30_000;
 /** Like Jev, the model reads the whole command or none of it. */
@@ -27,19 +26,26 @@ const SYSTEM = [
   "Reply with one line: ALLOW, DENY or ASK, a colon, then a short reason.",
 ].join("\n");
 
-/** `agentModel` from `<agent dir>/pi-guards.json`: `provider/id`, null to turn the guard model off, or the default when absent. */
-export function readAgentModel(file = join(getAgentDir(), CONFIG_FILE)): string | undefined {
+/** A model named under `key` in `<agent dir>/pi-guards.json`: `provider/id`; undefined when the file or key is absent or null. */
+function readModel(key: "agentModel" | "reviewModel", file: string): string | undefined {
   let text: string;
   try { text = readFileSync(file, "utf8"); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return DEFAULT_AGENT_MODEL;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
-  const config = JSON.parse(text) as { agentModel?: unknown };
-  if (config.agentModel === null) return undefined;
-  if (config.agentModel === undefined) return DEFAULT_AGENT_MODEL;
-  if (typeof config.agentModel !== "string" || !/^[^/\s]+\/\S+$/.test(config.agentModel)) throw new Error(`agentModel in ${file} must be "provider/id" or null`);
-  return config.agentModel;
+  const config: unknown = JSON.parse(text);
+  if (config === null || typeof config !== "object" || Array.isArray(config)) throw new Error(`${file} must hold a JSON object`);
+  const value = (config as Record<string, unknown>)[key];
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== "string" || !/^[^/\s]+\/\S+$/.test(value)) throw new Error(`${key} in ${file} must be "provider/id" or null`);
+  return value;
 }
+
+/** `agentModel`: the guard model; undefined (none) when absent or null. */
+export const readAgentModel = (file = join(getAgentDir(), CONFIG_FILE)) => readModel("agentModel", file);
+
+/** `reviewModel`: the model of a worker's reviewer; undefined (the worker's own) when absent or null. */
+export const readReviewModel = (file = join(getAgentDir(), CONFIG_FILE)) => readModel("reviewModel", file);
 
 export function textOf(message: Message | undefined): string {
   if (!message) return "";
@@ -51,7 +57,7 @@ export function textOf(message: Message | undefined): string {
 export function parseVerdict(text: string): AgentVerdict | undefined {
   const match = /^(ALLOW|DENY|ASK):(.*)$/.exec(text.trim().split("\n")[0] ?? "");
   if (!match) return undefined;
-  return { verdict: match[1].toLowerCase() as AgentVerdict["verdict"], why: match[2].trim().slice(0, 300) || "no reason given" };
+  return { verdict: match[1].toLowerCase() as AgentVerdict["verdict"], why: match[2].trim().replace(/\.+$/, "").slice(0, 300) || "no reason given" };
 }
 
 /**
@@ -112,10 +118,12 @@ const fit = (intent: readonly string[]) => {
   return kept;
 };
 
+const failure = (name: string, problem: string): AgentVerdict => ({ verdict: "ask", why: `guard model ${name} ${problem}; fix agentModel in pi-guards.json`, failed: true });
+
 /**
  * Asks a chat model whether a flagged command may run, given what the user asked for. Advisory and fail-closed: an
- * always-ask reason, a missing model, an error, a timeout, a cut-off answer or one without a verdict leaves the
- * command to a person.
+ * always-ask reason, no configured model, or an answer without a verdict leaves the command to a person. A configured
+ * model that is missing, errors, times out or is cut off also leaves it to a person, with a `failed` verdict that says so.
  */
 export function createAgentJudge(registry: () => Registry | undefined, spec: () => string | undefined): AgentJudge {
   return async ({ command, reason, cwd, intent, signal }) => {
@@ -126,11 +134,18 @@ export function createAgentJudge(registry: () => Registry | undefined, spec: () 
       if (!name || !models) return undefined;
       const slash = name.indexOf("/");
       const model = models.find(name.slice(0, slash), name.slice(slash + 1));
-      if (!model) return undefined;
+      if (!model) return failure(name, "is not available");
       const timeout = AbortSignal.timeout(TIMEOUT_MS);
       const content = JSON.stringify({ command, flag: reason, ...(cwd ? { cwd } : {}), userMessages: fit(await intent()) });
-      const answer = await models.complete(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, maxTokens: MAX_TOKENS });
-      return answer.stopReason === "stop" ? parseVerdict(textOf(answer)) : undefined;
+      try {
+        const answer = await models.complete(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, maxTokens: MAX_TOKENS });
+        if (answer.stopReason !== "stop") return failure(name, `did not answer (${answer.errorMessage ?? answer.stopReason})`);
+        return parseVerdict(textOf(answer));
+      } catch (error) {
+        // A cancelled worker is not the model's fault.
+        if (signal?.aborted) return undefined;
+        return failure(name, `failed (${error instanceof Error ? error.message : String(error)})`);
+      }
     } catch {
       return undefined;
     }

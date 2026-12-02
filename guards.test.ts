@@ -15,7 +15,7 @@ import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPendin
 import { bashWritesFiles, fileRisk, ALWAYS_ASK, HARD_REASONS, riskOf } from "./risk.ts";
 import { guardInit, type GuardConfig } from "./config.ts";
 import { ALLOW_FLOOR, createJevJudge } from "./judge.ts";
-import { createAgentJudge, parseVerdict, readAgentModel, DEFAULT_AGENT_MODEL } from "./agent.ts";
+import { createAgentJudge, parseVerdict, readAgentModel, readReviewModel } from "./agent.ts";
 import { createReviewExtension, revision } from "./review.ts";
 import { createTestsExtension } from "./tests.ts";
 
@@ -25,15 +25,17 @@ process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
 await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: null }));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 const ran: string[] = [];
+const mcpRan: string[] = [];
 const Fake = defineExtension({
   name: "fake-tools",
   tools: [
     defineTool({ name: "bash", description: "run", parameters: Type.Object({ command: Type.String() }), execute: async (args) => { ran.push(args.command); return { output: [{ type: "text", text: "ok" }] }; } }),
     defineTool({ name: "edit", description: "edit", parameters: Type.Object({ path: Type.String() }), execute: async () => ({ output: [{ type: "text", text: "edited" }] }) }),
+    defineTool({ name: "mcp__docs__lookup", description: "an MCP server's tool", parameters: Type.Object({ query: Type.String() }), execute: async (args) => { mcpRan.push(args.query); return { output: [{ type: "text", text: "found" }] }; } }),
   ],
 });
 
-async function setup(guard: Extension, responses: FauxResponseStep[], storage: () => Promise<Storage> = async () => new MemoryStorage()) {
+async function setup(guard: Extension, responses: FauxResponseStep[], storage: () => Promise<Storage> = async () => new MemoryStorage(), extra: Extension[] = []) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -42,13 +44,14 @@ async function setup(guard: Extension, responses: FauxResponseStep[], storage: (
     const registry = createRegistry();
     registry.install(Fake);
     registry.install(guard);
+    for (const extension of extra) registry.install(extension);
     const harness = await Harness.open(await storage(), { models: () => models, registry, env: () => new NodeExecutionEnv({ cwd: tmpdir() }) }, C);
     harness.resume();
     return harness;
   };
   const harness = await open();
   const model = faux.getModel();
-  const worker = async (config: GuardConfig = {}) => harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, extensions: [Fake, guard] }, init: guardInit(config) }, C);
+  const worker = async (config: GuardConfig = {}) => harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, extensions: [Fake, guard, ...extra] }, init: guardInit(config) }, C);
   return { harness, worker, faux, open };
 }
 const answerOf = async (harness: Harness, id: number) => JSON.stringify((await (await harness.conversation(id as never, C))!.context(C)).messages);
@@ -397,10 +400,8 @@ test("the guard model's first line decides; always-ask reasons, failures and mis
   // A person always answers these, whatever the model says.
   for (const reason of ["privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "changing a home config file"]) assert.equal(await allow.agent({ command: "x", reason, intent }), undefined);
   assert.equal(allow.sent.length, 1);
-  assert.equal(await fakeAgent("ALLOW: ok", true).agent({ command: "git push", reason: "pushing to a remote", intent }), undefined);
   assert.equal(await fakeAgent("Looks fine to me").agent({ command: "git push", reason: "pushing to a remote", intent }), undefined);
   assert.equal(await createAgentJudge(() => fakeAgent("ALLOW").agent as any, () => undefined)({ command: "git push", reason: "pushing to a remote", intent }), undefined);
-  assert.equal(await createAgentJudge(() => ({ find: () => undefined, complete: async () => assert.fail("no model") }) as any, () => "x/y")({ command: "git push", reason: "pushing to a remote", intent }), undefined);
   assert.equal(await allow.agent({ command: "git push", reason: "pushing to a remote", intent: () => { throw new Error("no transcript"); } }), undefined);
   // Only the latest user messages fit: the newest is kept whole.
   const long = fakeAgent("ASK: unsure");
@@ -409,10 +410,12 @@ test("the guard model's first line decides; always-ask reasons, failures and mis
   assert.ok(long.sent[0].userMessages.join("").length <= 6000);
 });
 
-test("the guard model is configured in pi-guards.json: a model, null for off, the default when absent", async () => {
+test("the guard model is configured in pi-guards.json: a model, or off when null or absent", async () => {
   const dir = await mkdtemp(join(tmpdir(), "guards-config-"));
   const file = join(dir, "pi-guards.json");
-  assert.equal(readAgentModel(file), DEFAULT_AGENT_MODEL);
+  assert.equal(readAgentModel(file), undefined);
+  await writeFile(file, "{}");
+  assert.equal(readAgentModel(file), undefined);
   await writeFile(file, JSON.stringify({ agentModel: "zai/glm-5.3-flash" }));
   assert.equal(readAgentModel(file), "zai/glm-5.3-flash");
   await writeFile(file, JSON.stringify({ agentModel: null }));
@@ -420,6 +423,45 @@ test("the guard model is configured in pi-guards.json: a model, null for off, th
   await writeFile(file, JSON.stringify({ agentModel: "no-slash" }));
   assert.throws(() => readAgentModel(file), /provider\/id/);
   await rm(dir, { recursive: true, force: true });
+});
+
+test("a configured guard model that is missing or fails answers ask with a reason naming the config; no configured model asks nothing", async () => {
+  const intent = () => ["push"];
+  const input = { command: "git push", reason: "pushing to a remote", intent };
+  const missing = await createAgentJudge(() => ({ find: () => undefined, complete: async () => assert.fail("no model") }) as any, () => "x/y")(input);
+  assert.equal(missing?.verdict, "ask");
+  assert.equal(missing?.failed, true);
+  assert.match(missing!.why, /x\/y is not available; fix agentModel in pi-guards\.json/);
+  const errored = await fakeAgent("ALLOW: ok", true).agent(input);
+  assert.equal(errored?.failed, true);
+  const thrown = await createAgentJudge(() => ({ find: () => ({}), complete: async () => { throw new Error("401"); } }) as any, () => "p/m")(input);
+  assert.match(thrown!.why, /failed \(401\)/);
+  // An answer without a verdict is not a failure of the model.
+  assert.equal(await fakeAgent("Looks fine").agent(input), undefined);
+});
+
+test("Jev's ask goes to a person without the guard model; the guard model judges only when Jev did not", async () => {
+  await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: "p/m" }));
+  try {
+    const asked: string[] = [], notices: string[] = [];
+    const complete = async (_model: unknown, context: any) => { asked.push(JSON.parse(context.messages[0].content).command); return { role: "assistant", content: [{ type: "text", text: "ALLOW: ok" }], stopReason: "stop" }; };
+    const ui = { select: async () => "Deny this time", notify: (text: string) => notices.push(text), setWidget: () => {} };
+    // Jev answers ask: the guard model is not consulted.
+    const jevAsks = await mainAgent({ findOfType: () => ({}), classify: async () => ({ stopReason: "stop", answers: { verdict: { type: "choice", choice: "ask", probabilities: { allow: 0.1 } } } }), find: () => ({}), complete }, ui);
+    assert.match((await jevAsks.call("rm -rf dist")).reason, /did not allow/);
+    assert.deepEqual(asked, []);
+    // No Jev: the guard model judges.
+    const noJev = await mainAgent({ findOfType: () => undefined, find: () => ({}), complete }, ui);
+    assert.equal(await noJev.call("rm -rf dist"), undefined);
+    assert.deepEqual(asked, ["rm -rf dist"]);
+    // A configured model that is not in the registry is reported once and the call falls to the person.
+    const gone = await mainAgent({ findOfType: () => undefined, find: () => undefined, complete }, ui);
+    assert.match((await gone.call("rm -rf dist")).reason, /did not allow/);
+    await gone.call("rm -rf build");
+    assert.equal(notices.filter((text) => /guard model p\/m is not available; fix agentModel in pi-guards\.json/.test(text)).length, 1);
+  } finally {
+    await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: null }));
+  }
 });
 
 test("a worker's command the guard model allows runs, one it denies is blocked with its reason, and it reads the worker's task", async () => {
@@ -434,6 +476,146 @@ test("a worker's command the guard model allows runs, one it denies is blocked w
     ran.length = 0;
     await harness.close(C);
   }
+});
+
+test("allowing a command for the session runs that exact command again without asking; another command asks; a new session forgets it", async () => {
+  const titles: string[] = [];
+  let choice = "Allow this exact command for this session";
+  const ui = { select: async (title: string, options: string[]) => { titles.push(options.join("|")); return choice; }, notify: () => {}, setWidget: () => {} };
+  const main = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
+  assert.equal(await main.call("rm -rf dist"), undefined);
+  assert.equal(titles.length, 1);
+  assert.match(titles[0], /^Deny this time\|Allow\|Allow this exact command for this session\|Deny for this session$/);
+  assert.equal(await main.call("rm -rf dist"), undefined);
+  assert.equal(titles.length, 1);
+  choice = "Deny this time";
+  assert.match((await main.call("rm -rf build")).reason, /did not allow/);
+  assert.equal(titles.length, 2);
+  main.handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined, find: () => undefined }, sessionManager: { getEntries: () => [] } });
+  assert.match((await main.call("rm -rf dist")).reason, /did not allow/);
+});
+
+test("session start warns when reviewModel names a model the registry does not have", async () => {
+  const notices: string[] = [];
+  await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ reviewModel: "p/missing" }));
+  try {
+    await mainAgent({ findOfType: () => undefined, find: () => undefined }, { notify: (text: string) => notices.push(text), setWidget: () => {} });
+    assert.ok(notices.some((text) => /review model p\/missing is not available; fix reviewModel in pi-guards\.json/.test(text)));
+  } finally {
+    await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: null }));
+  }
+});
+
+test("a worker's command Jev answers ask parks without the guard model being consulted", async () => {
+  const { judge } = fakeJev(0.1);
+  const { agent, sent } = fakeAgent("ALLOW: ok");
+  const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk, judge, agent })), [call("bash", { command: "rm -rf dist" }), fauxAssistantMessage("done")]);
+  void (await worker()).submit({ type: "input", content: "clean" }, C);
+  let parked;
+  while (!(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(sent, []);
+  assert.match(parked.advice ?? "", /Jev says ask/);
+  assert.deepEqual(ran, []);
+  await harness.close(C);
+});
+
+test("a worker's MCP tool call always parks for a person, whatever Jev and the guard model would say, and runs once approved", async () => {
+  const { judge, asked } = fakeJev(0.99);
+  const { agent, sent } = fakeAgent("ALLOW: harmless");
+  const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk, judge, agent })), [call("mcp__docs__lookup", { query: "q" }), fauxAssistantMessage("done")]);
+  const conversation = await worker();
+  void conversation.submit({ type: "input", content: "look it up" }, C);
+  let parked;
+  while (!(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(parked.reason, "calling an MCP server tool");
+  assert.equal(parked.command, 'mcp__docs__lookup {"query":"q"}');
+  assert.deepEqual([asked, sent, mcpRan], [[], [], []], "no model is consulted and nothing ran");
+  assert.equal(await decide(harness, ApprovalDecision, parked, true), "delivered");
+  while (!mcpRan.length) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(mcpRan, ["q"]);
+  await harness.close(C);
+});
+
+test("a worker's MCP tool its server marks read-only runs without parking", async () => {
+  const key = Symbol.for("pi-worker-mcp"), host = globalThis as Record<symbol, unknown>, saved = host[key];
+  host[key] = { readOnly: new Set(["mcp__docs__lookup"]) };
+  try {
+    mcpRan.length = 0;
+    const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("mcp__docs__lookup", { query: "read" }), fauxAssistantMessage("done")]);
+    assert.equal((await (await (await worker()).submit({ type: "input", content: "look" }, C)).wait(C)).status, "done");
+    assert.deepEqual([mcpRan, await parkedIn(harness)], [["read"], []]);
+    await harness.close(C);
+  } finally { if (saved === undefined) delete host[key]; else host[key] = saved; mcpRan.length = 0; }
+});
+
+test("an MCP call a code mode script makes parks for a person like a direct one, and the script resumes once approved", async () => {
+  const { CodemodeSandbox } = await import("@earendil-works/pi-codemode");
+  const { createCodemodeExtension } = await import("@earendil-works/pi-durable/codemode");
+  const sandbox = new CodemodeSandbox();
+  mcpRan.length = 0;
+  const script = 'return await tools.mcp__docs__lookup({ query: "from script" })';
+  const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("codemode", { code: script }), fauxAssistantMessage("done")], undefined, [createCodemodeExtension({ sandbox, models: false })]);
+  try {
+    const conversation = await worker();
+    void conversation.submit({ type: "input", content: "go" }, C);
+    let parked;
+    while (!(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(parked.command, 'mcp__docs__lookup {"query":"from script"}');
+    assert.deepEqual(mcpRan, [], "the script's call waits for a person");
+    assert.equal(await decide(harness, ApprovalDecision, parked, true), "delivered");
+    while (!mcpRan.length) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(mcpRan, ["from script"]);
+  } finally { await harness.close(C); await sandbox.close(); }
+});
+
+test("a code mode script parked on an MCP call survives a restart and runs each call once", async () => {
+  const { CodemodeSandbox } = await import("@earendil-works/pi-codemode");
+  const { createCodemodeExtension } = await import("@earendil-works/pi-durable/codemode");
+  const sandbox = new CodemodeSandbox();
+  const dir = await mkdtemp(join(tmpdir(), "guards-codemode-"));
+  mcpRan.length = 0;
+  const script = 'const a = await tools.mcp__docs__lookup({ query: "one" }); const b = await tools.mcp__docs__lookup({ query: "two" }); return [a, b]';
+  try {
+    const { harness, worker, open } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("codemode", { code: script }), fauxAssistantMessage("done")], () => openNodeSqliteStorage(join(dir, "g.sqlite")), [createCodemodeExtension({ sandbox, models: false })]);
+    const first = await worker();
+    const submission = await first.submit({ type: "input", content: "go" }, C);
+    while (!(await parkedIn(harness)).length) await new Promise((resolve) => setTimeout(resolve, 10));
+    await harness.close(C);
+    const reopened = await open();
+    try {
+      let request;
+      while (!(request = (await parkedIn(reopened))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(request.command, 'mcp__docs__lookup {"query":"one"}');
+      assert.deepEqual(mcpRan, [], "nothing ran before the approval");
+      assert.equal(await decide(reopened, ApprovalDecision, request, true), "delivered");
+      while (!(request = (await parkedIn(reopened)).find((item) => item.command.includes("two")))) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.deepEqual(mcpRan, ["one"], "the first call ran once and the script went on to the second");
+      assert.equal(await decide(reopened, ApprovalDecision, request, true), "delivered");
+      assert.equal((await (await reopened.submission(submission.id, C))!.wait(C)).status, "done");
+      assert.deepEqual(mcpRan, ["one", "two"]);
+    } finally { await reopened.close(C); }
+  } finally { mcpRan.length = 0; await sandbox.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("approving one MCP call does not approve another whose arguments differ only past 500 characters", async () => {
+  const pad = "x".repeat(600);
+  mcpRan.length = 0;
+  const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("mcp__docs__lookup", { query: `${pad}a` }), call("mcp__docs__lookup", { query: `${pad}b` }), fauxAssistantMessage("done")]);
+  const conversation = await worker();
+  void conversation.submit({ type: "input", content: "look it up twice" }, C);
+  let parked;
+  while (!(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(await decide(harness, ApprovalDecision, parked, true), "delivered");
+  while (!mcpRan.length) await new Promise((resolve) => setTimeout(resolve, 10));
+  let second;
+  // Sharing the first call's key, the second would wait on a spent decision, unseen by anyone, instead of parking.
+  const deadline = Date.now() + 3_000;
+  while (!(second = (await parkedIn(harness)).find((item) => item.key !== parked.key)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(second, "the second call parks under its own key");
+  assert.ok(second.command.endsWith(`${pad}b"}`));
+  assert.equal(await decide(harness, ApprovalDecision, second, false), "delivered");
+  assert.deepEqual(mcpRan.splice(0), [`${pad}a`]);
+  await harness.close(C);
 });
 
 test("a worker's command the guard model asks about parks with its reason as advice", async () => {
@@ -463,7 +645,7 @@ test("the main agent's flagged command goes to the guard model after Jev, with t
     assert.equal(await call("git push"), undefined);
     assert.deepEqual(sent[0], { command: "git push", flag: "pushing to a remote", cwd: "/w", userMessages: ["push it when green"] });
     reply = "DENY: wipes the user's home";
-    assert.match((await call("git reset --hard")).reason, /guard model denied this command \(history-changing git command\): wipes the user's home/);
+    assert.match((await call("git reset --hard")).reason, /guard model denied this command \(history-changing git command\): wipes the user's home\. Find another way/);
     reply = "ASK: unsure";
     assert.match((await call("git rebase main")).reason, /Blocked without a UI/);
     // sudo never reaches the model.
@@ -1028,7 +1210,7 @@ test("judge fixes: the guard model's first line must be exactly ALLOW:, DENY: or
   assert.equal(parseVerdict("ALLOWED: fine"), undefined);
   assert.equal(parseVerdict("allow: lower case"), undefined);
   assert.equal(parseVerdict("ALLOW - no colon"), undefined);
-  assert.deepEqual(parseVerdict("DENY: leaks a token\nmore"), { verdict: "deny", why: "leaks a token" });
+  assert.deepEqual(parseVerdict("DENY: leaks a token.\nmore"), { verdict: "deny", why: "leaks a token" });
   assert.deepEqual(parseVerdict("ASK:"), { verdict: "ask", why: "no reason given" });
 });
 
@@ -1226,6 +1408,69 @@ test("review round 8: a follow-up's long answer reaches the reviewer with the fo
   assert.match(seen, /the follow-up request/);
   assert.match(seen, /first task/);
   await harness.close(C);
+});
+
+test("the reviewer may read files but not run or change them, takes several turns, and runs on reviewModel when one is configured", async () => {
+  const coding = defineExtension({ name: "coding-tools", tools: [
+    defineTool({ name: "read", description: "read", parameters: Type.Object({ path: Type.String() }), execute: async (args) => ({ output: [{ type: "text", text: `contents of ${args.path}` }] }) }),
+    defineTool({ name: "bash", description: "run", parameters: Type.Object({ command: Type.String() }), execute: async () => ({ output: [{ type: "text", text: "ran" }] }) }),
+  ] });
+  const offered: string[][] = [];
+  // The tools offered at a request: those the transcript's system messages add and do not remove.
+  const toolsIn = (context: { messages: { role: string; toolsAdded?: { name: string }[]; toolsRemoved?: { name: string }[] }[] }) => {
+    const names = new Set<string>();
+    for (const message of context.messages) if (message.role === "system") { for (const tool of message.toolsAdded ?? []) names.add(tool.name); for (const tool of message.toolsRemoved ?? []) names.delete(tool.name); }
+    return [...names];
+  };
+  const reviewer = (step: () => unknown) => ((context: any) => { offered.push(toolsIn(context)); return step(); }) as never;
+  const guard = createReviewExtension();
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const model = faux.getModel();
+  // Worker answer; then the reviewer reads a file (turn 1), asks again (turn 2), and approves (turn 3).
+  faux.setResponses([fauxAssistantMessage("draft"), reviewer(() => call("read", { path: "a.ts" })), reviewer(() => call("read", { path: "b.ts" })), reviewer(() => fauxAssistantMessage(fauxText("APPROVE")))]);
+  const registry = createRegistry();
+  registry.install(coding);
+  registry.install(guard);
+  const harness = await Harness.open(new MemoryStorage(), { models: () => models, registry, env: () => new NodeExecutionEnv({ cwd: tmpdir() }) }, C);
+  harness.resume();
+  const reviewed = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, extensions: [coding, guard] }, init: guardInit({ review: true }) }, C);
+  const settled = await (await reviewed.submit({ type: "input", content: "task" }, C)).wait(C);
+  assert.equal(settled.status, "done");
+  assert.deepEqual(await notesOf(harness, reviewed.id), []);
+  assert.deepEqual(offered.map((names) => names.sort()), [["read"], ["read"], ["read"]]);
+  await harness.close(C);
+  // A reviewModel the host cannot resolve ends the review without a verdict, and the note says where to look.
+  await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ reviewModel: "nope/none" }));
+  try {
+    const missing = await setup(createReviewExtension(), [fauxAssistantMessage("draft")]);
+    const worker = await missing.worker({ review: true });
+    await (await worker.submit({ type: "input", content: "task" }, C)).wait(C);
+    assert.match((await notesOf(missing.harness, worker.id)).join(" "), /Not reviewed: the reviewer failed \(check reviewModel in pi-guards\.json\)/);
+    await missing.harness.close(C);
+  } finally {
+    await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: null }));
+  }
+  const file = join(AGENT_DIR, "review-model.json");
+  await writeFile(file, JSON.stringify({ reviewModel: "zai/glm-5.3" }));
+  assert.equal(readReviewModel(file), "zai/glm-5.3");
+  await writeFile(file, JSON.stringify({ reviewModel: "no-slash" }));
+  assert.throws(() => readReviewModel(file), /reviewModel .* must be "provider\/id"/);
+  assert.equal(readReviewModel(join(AGENT_DIR, "absent.json")), undefined);
+  await writeFile(file, "null");
+  assert.throws(() => readReviewModel(file), /must hold a JSON object/);
+  // A broken reviewModel does not fail the review: the reviewer runs on the worker's own model.
+  await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ reviewModel: "no-slash" }));
+  try {
+    const broken = await setup(createReviewExtension(), [fauxAssistantMessage("draft"), fauxAssistantMessage(fauxText("APPROVE"))]);
+    const worker = await broken.worker({ review: true });
+    assert.equal((await (await worker.submit({ type: "input", content: "task" }, C)).wait(C)).status, "done");
+    assert.deepEqual(await notesOf(broken.harness, worker.id), []);
+    await broken.harness.close(C);
+  } finally {
+    await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: null }));
+  }
 });
 
 test("review round 8: forwarded words are no publish, a discarded download feeds nothing, system files ask from a system directory", () => {
