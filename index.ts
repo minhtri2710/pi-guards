@@ -38,6 +38,9 @@ type Pending = { host: string; harness: Harness; token: SignalToken<Decision>; r
  * them until they are answered. Parked calls are followed from each Harness's task graph, not polled.
  */
 export default function (pi: ExtensionAPI) {
+  // BB's pi provider sets this on every session it runs. The user keeps the guards off there: BB's worktrees live under
+  // ~/.bb, so every write in one read as a home config change.
+  if (process.env.BB_PI_BRIDGE_CHANNEL) return;
   // Each open host's Harness, the calls parked in it as its task graph last showed them, and the watch keeping them.
   // `token` answers through the host's own pi-durable copy.
   const hosts = new Map<string, { harness: Harness; token: SignalToken<Decision>; parked: readonly ApprovalRequest[]; stop: () => void }>();
