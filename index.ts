@@ -3,7 +3,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableForSession, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
-import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
+import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readDecisionModel, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { guardInit } from "./config.ts";
 import { createJevJudge } from "./judge.ts";
 import { publishGuards, type ParkedCall } from "./registry.ts";
@@ -54,9 +54,10 @@ export default function (pi: ExtensionAPI) {
   // `judgeAlwaysAsk` (pi-guards.json): the always-ask reasons go through Jev and the models as well, not straight to a person.
   let judgeAlwaysAsk = false;
   const judging = () => judgeAlwaysAsk;
+  let decisionModel: string | undefined;
   // Calls made outside the session's own turns are not in its messages; record them so the footer and /session count them.
   const spent = (kind: string): RecordUsage => (call) => pi.appendUsage({ kind, ...call });
-  const judge = createJevJudge(() => slot[REGISTRY], judging, spent("jev"));
+  const judge = createJevJudge(() => slot[REGISTRY], judging, spent("jev"), () => decisionModel);
   // Then a model that reads what the user asked for: the review model when Jev said ask, the guard model when Jev gave no verdict. Each allows or leaves it to a person; none blocks.
   let agentModel: string | undefined, reviewModel: string | undefined;
   // A model's failure is told to the user once per session, the guard model's and the review model's each; each failed call still shows it as advice.
@@ -229,6 +230,8 @@ export default function (pi: ExtensionAPI) {
     try { reviewModel = readReviewModel(); } catch (error) { reviewModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the review model is off.`, "warning"); }
     if (reviewModel && !ctx.modelRegistry.find(reviewModel.slice(0, reviewModel.indexOf("/")), reviewModel.slice(reviewModel.indexOf("/") + 1))) { reviewTold = true; ctx.ui?.notify?.(`pi-guards: review model ${reviewModel} is not available; fix reviewModel in pi-guards.json.`, "error"); }
     try { judgeAlwaysAsk = readJudgeAlwaysAsk(); } catch (error) { judgeAlwaysAsk = false; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the always-ask reasons go to a person.`, "warning"); }
+    try { decisionModel = readDecisionModel(); } catch (error) { decisionModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; Jev judges.`, "warning"); }
+    if (decisionModel && !ctx.modelRegistry.findOfType("classifier", decisionModel.slice(0, decisionModel.indexOf("/")), decisionModel.slice(decisionModel.indexOf("/") + 1))) { ctx.ui?.notify?.(`pi-guards: decision model ${decisionModel} is not an available classifier; no classifier judges, so flagged commands go to the models or a person. Fix decisionModel in pi-guards.json.`, "warning"); }
     slot[RULES] = { riskOf, fileRisk, judge, agent, reviewer, off: () => off };
     const saved = ctx.sessionManager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === STATE).at(-1);
     const wasOff = (saved as { data?: { off?: boolean } } | undefined)?.data?.off === true;
@@ -318,7 +321,7 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.notify(`${allow ? "Allowed" : "Denied"} ${id(chosen)}: ${result}.`, result === "delivered" ? "info" : "warning");
   };
   pi.registerCommand("guards", {
-    description: "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge the always-ask reasons: [off|on|agent|review provider/id|off|always-ask person|models]",
+    description: "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge the always-ask reasons: [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models]",
     handler: async (args, ctx) => {
       const word = args.trim();
       if (word === "off" || word === "on") {
@@ -329,9 +332,9 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       const file = join(getAgentDir(), CONFIG_FILE);
-      let current: { agent?: string; review?: string; alwaysAsk: boolean };
-      try { current = { agent: readAgentModel(file), review: readReviewModel(file), alwaysAsk: readJudgeAlwaysAsk(file) }; } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
-      const summary = `Guard model (judges a flagged command when Jev gave no verdict): ${current.agent ?? "off"}\nReview model (rechecks a command Jev said ask about): ${current.review ?? "off"}\nAlways-ask reasons (privilege escalation, system commands, downloads run as code) answered by: ${current.alwaysAsk ? "Jev and the models (a person answers what they do not allow)" : "a person"}\nSaved to ${file}. Set with /guards agent|review provider/id|off and /guards always-ask person|models. /guards off|on switches every guard for this session.`;
+      let current: { agent?: string; review?: string; decision?: string; alwaysAsk: boolean };
+      try { current = { agent: readAgentModel(file), review: readReviewModel(file), decision: readDecisionModel(file), alwaysAsk: readJudgeAlwaysAsk(file) }; } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
+      const summary = `Guard model (judges a flagged command when Jev gave no verdict): ${current.agent ?? "off"}\nReview model (rechecks a command Jev said ask about): ${current.review ?? "off"}\nDecision model (the classifier that judges first): ${current.decision ?? "default, typesafe/jev-latest"}\nAlways-ask reasons (privilege escalation, system commands, downloads run as code) answered by: ${current.alwaysAsk ? "Jev and the models (a person answers what they do not allow)" : "a person"}\nSaved to ${file}. Set with /guards agent|review provider/id|off and /guards decision provider/id|default and /guards always-ask person|models. /guards off|on switches every guard for this session.`;
       const [first, second] = args.trim().split(/\s+/);
       let which: string | undefined = first, value: string | undefined = second;
       if (!which) {
@@ -350,6 +353,14 @@ export default function (pi: ExtensionAPI) {
           if (!value) return;
         }
       }
+      if (which === "decision") {
+        const slash = (value ?? "").indexOf("/");
+        if (!value || (value !== "default" && (slash < 1 || !ctx.modelRegistry.findOfType("classifier", value.slice(0, slash), value.slice(slash + 1))))) { ctx.ui.notify(value ? `pi-guards: ${value} is not an available classifier.` : "Usage: /guards decision provider/id|default", value ? "error" : "warning"); return; }
+        try { writeSetting("decisionModel", value === "default" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
+        decisionModel = value === "default" ? undefined : value;
+        ctx.ui.notify(`pi-guards: decision model ${value === "default" ? "default (typesafe/jev-latest)" : value}.`, "info");
+        return;
+      }
       if (which === "always-ask") {
         if (value !== "person" && value !== "models") { ctx.ui.notify("Usage: /guards always-ask person|models", "warning"); return; }
         try { writeSetting("judgeAlwaysAsk", value === "models", file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
@@ -357,7 +368,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`pi-guards: always-ask reasons: ${judgeAlwaysAsk ? "Jev and the models judge them; a person answers what they do not allow" : "a person answers them"}.`, judgeAlwaysAsk ? "warning" : "info");
         return;
       }
-      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off|always-ask person|models]", "warning"); return; }
+      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models]", "warning"); return; }
       const slash = value.indexOf("/");
       if (value !== "off" && (slash < 1 || !ctx.modelRegistry.find(value.slice(0, slash), value.slice(slash + 1)))) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
       try { writeSetting(which === "agent" ? "agentModel" : "reviewModel", value === "off" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }

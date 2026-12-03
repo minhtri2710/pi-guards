@@ -15,7 +15,9 @@ export const CONFIG_FILE = "pi-guards.json";
 /** The two models of pi-guards.json: `agentModel` judges when Jev gave no verdict, `reviewModel` when Jev said ask. */
 export type ModelKey = "agentModel" | "reviewModel";
 /** `judgeAlwaysAsk`: true sends the always-ask reasons through Jev and the models too, instead of straight to a person. */
-export type SettingKey = ModelKey | "judgeAlwaysAsk";
+/** Keys holding a provider/id: the two chat models, and the classifier that judges first. */
+export type ModelSetting = ModelKey | "decisionModel";
+export type SettingKey = ModelSetting | "judgeAlwaysAsk";
 const TIMEOUT_MS = 30_000;
 /** Like Jev, the model reads the whole command or none of it. */
 const MAX_COMMAND = 8_000;
@@ -44,7 +46,7 @@ function readValue(key: SettingKey, file: string): unknown {
 }
 
 /** A model named under `key`: `provider/id`; undefined when the file or key is absent or null. */
-function readModel(key: ModelKey, file: string): string | undefined {
+function readModel(key: ModelSetting, file: string): string | undefined {
   const value = readValue(key, file);
   if (value === null || value === undefined) return undefined;
   if (typeof value !== "string" || !/^[^/\s]+\/\S+$/.test(value)) throw new Error(`${key} in ${file} must be "provider/id" or null`);
@@ -53,7 +55,7 @@ function readModel(key: ModelKey, file: string): string | undefined {
 
 /** Sets `key` to a `provider/id` (models) or a boolean (`judgeAlwaysAsk`), or null for undefined, keeping the other keys. An unreadable or invalid file throws and is never overwritten. */
 export function writeSetting(key: SettingKey, value: string | boolean | undefined, file = join(getAgentDir(), CONFIG_FILE)) {
-  readAgentModel(file); readReviewModel(file); readJudgeAlwaysAsk(file);
+  readAgentModel(file); readReviewModel(file); readDecisionModel(file); readJudgeAlwaysAsk(file);
   if (key === "judgeAlwaysAsk" ? value !== undefined && typeof value !== "boolean" : value !== undefined && (typeof value !== "string" || !/^[^/\s]+\/\S+$/.test(value))) throw new Error(`${key} must be ${key === "judgeAlwaysAsk" ? "true or false" : '"provider/id"'} or null`);
   let config: Record<string, unknown> = {};
   try { config = JSON.parse(readFileSync(file, "utf8")); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -71,6 +73,9 @@ export const readAgentModel = (file = join(getAgentDir(), CONFIG_FILE)) => readM
 
 /** `reviewModel`: the model that rechecks a command Jev said ask about; undefined (off) when absent or null. */
 export const readReviewModel = (file = join(getAgentDir(), CONFIG_FILE)) => readModel("reviewModel", file);
+
+/** `decisionModel`: the classifier that judges a flagged command first; undefined (Jev, typesafe/jev-latest) when absent or null. */
+export const readDecisionModel = (file = join(getAgentDir(), CONFIG_FILE)) => readModel("decisionModel", file);
 
 /** `judgeAlwaysAsk`: whether the always-ask reasons are judged by Jev and the models; false when absent or null. */
 export function readJudgeAlwaysAsk(file = join(getAgentDir(), CONFIG_FILE)): boolean {

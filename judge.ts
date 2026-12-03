@@ -25,14 +25,18 @@ const QUESTION = {
   },
 } as const;
 
-/** Asks TypeSafe's Jev whether a flagged command is routine. Advisory: any failure leaves the decision to a person. */
-export function createJevJudge(registry: () => Registry | undefined, judgeAlwaysAsk: () => boolean = () => false, record?: RecordUsage): Judge {
+/** The classifier used when pi-guards.json names none. */
+export const DEFAULT_DECISION = "typesafe/jev-latest";
+
+/** Asks a classifier (TypeSafe's Jev unless decisionModel names another) whether a flagged command is routine. Advisory: any failure leaves the decision to a person. */
+export function createJevJudge(registry: () => Registry | undefined, judgeAlwaysAsk: () => boolean = () => false, record?: RecordUsage, decision: () => string | undefined = () => undefined): Judge {
   return async ({ command, reason, cwd, signal }) => {
     if ((ALWAYS_ASK.has(reason) && !judgeAlwaysAsk()) || command.length > MAX_COMMAND) return undefined;
     // Any throw, the registry's or a malformed answer's, leaves the command to a person, never lets it run.
     try {
       const models = registry();
-      const model = models?.findOfType("classifier", "typesafe", "jev-latest");
+      const name = decision() ?? DEFAULT_DECISION, slash = name.indexOf("/");
+      const model = models?.findOfType("classifier", name.slice(0, slash), name.slice(slash + 1));
       if (!model) return undefined;
       const result = await models!.classify(model, { state: { command, flag: reason, ...(cwd ? { cwd } : {}) }, questions: { verdict: QUESTION } }, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS) });
       if (result?.usage) record?.({ provider: result.provider, model: result.model, usage: result.usage });

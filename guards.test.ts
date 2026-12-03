@@ -15,7 +15,7 @@ import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPendin
 import { bashWritesFiles, fileRisk, ALWAYS_ASK, HARD_REASONS, riskOf } from "./risk.ts";
 import { guardInit, type GuardConfig } from "./config.ts";
 import { ALLOW_FLOOR, createJevJudge } from "./judge.ts";
-import { createAgentJudge, parseVerdict, readAgentModel, readJudgeAlwaysAsk, readReviewModel, writeSetting } from "./agent.ts";
+import { createAgentJudge, parseVerdict, readAgentModel, readDecisionModel, readJudgeAlwaysAsk, readReviewModel, writeSetting } from "./agent.ts";
 import { createReviewExtension, revision } from "./review.ts";
 import { createTestsExtension } from "./tests.ts";
 
@@ -2222,4 +2222,38 @@ test("Jev and the guard model report their call's usage for the session to count
   const bare = { ...jev, classify: async () => ({ provider: "typesafe", model: "jev-latest", stopReason: "stop", answers: {} }) as any };
   await createJevJudge(() => bare, () => false, (call) => seen.push(call))({ command: "git push", reason: "pushing to a remote" });
   assert.equal(seen.length, 2);
+});
+
+test("decisionModel picks the classifier that judges; with none set it is typesafe/jev-latest, and an unknown one leaves the command to a person", async () => {
+  const asked: string[] = [];
+  const registry = { findOfType: (_type: string, provider: string, id: string) => { asked.push(provider + "/" + id); return provider === "acme" && id === "judge-1" ? ({ id }) as any : undefined; }, classify: async () => ({ provider: "acme", model: "judge-1", stopReason: "stop", answers: { verdict: { type: "choice", choice: "allow", probabilities: { allow: 0.9, ask: 0.1 }, confidence: 1 } } }) as any };
+  const input = { command: "git push", reason: "pushing to a remote" };
+  assert.equal((await createJevJudge(() => registry, () => false, undefined, () => "acme/judge-1")(input))?.allow, true);
+  assert.equal(await createJevJudge(() => registry)(input), undefined);
+  assert.equal(await createJevJudge(() => registry, () => false, undefined, () => "acme/missing")(input), undefined);
+  assert.deepEqual(asked, ["acme/judge-1", "typesafe/jev-latest", "acme/missing"]);
+});
+
+test("/guards decision saves a registered classifier, accepts default, rejects an unknown one and keeps the other keys", async () => {
+  const { default: guards } = await import("./index.ts");
+  const commands: Record<string, any> = {};
+  guards({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
+  const file = join(AGENT_DIR, "pi-guards.json");
+  const before = await readFile(file, "utf8");
+  const notes: string[] = [];
+  const ctx = { mode: "rpc", ui: { notify: (text: string) => notes.push(text) }, modelRegistry: { find: () => undefined, findOfType: (_t: string, provider: string, id: string) => provider === "acme" && id === "judge-1" ? {} : undefined } };
+  try {
+    const agent = readAgentModel(file);
+    await commands.guards.handler("decision acme/judge-1", ctx);
+    assert.equal(readDecisionModel(file), "acme/judge-1");
+    assert.equal(readAgentModel(file), agent);
+    const saved = await readFile(file, "utf8");
+    await commands.guards.handler("decision acme/nope", ctx);
+    assert.match(notes.at(-1)!, /not an available classifier/);
+    assert.equal(await readFile(file, "utf8"), saved);
+    await commands.guards.handler("decision default", ctx);
+    assert.equal(readDecisionModel(file), undefined);
+    await commands.guards.handler("decision", ctx);
+    assert.match(notes.at(-1)!, /Usage: \/guards decision/);
+  } finally { await writeFile(file, before); }
 });
