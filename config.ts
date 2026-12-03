@@ -13,7 +13,6 @@ export const Guards = defineDoc<GuardConfig & Record<string, JsonValue>>({ kind:
 export const Fixes = defineDoc<{ fixes: number; run?: number } & Record<string, JsonValue>>({ kind: "guards.tests.fixes", version: 1, scope: "conversation", history: "latest", fork: "initial", initial: () => ({ fixes: 0 }), checkpointWhen: () => false });
 const EDIT_TOOLS = new Set(["edit", "write"]);
 
-/** `init` for `createConversation()`: stores the worker's guard choices in its creating commit. */
 /** The conversation's running run, as its first entry; a count kept for another run reads as 0. */
 export async function runOf(api: Pick<HookApi, "snapshot" | "conversationId">, context: Context) {
   return (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.first;
@@ -21,6 +20,7 @@ export async function runOf(api: Pick<HookApi, "snapshot" | "conversationId">, c
 // A run without a recorded first entry still counts against the one before it, so the limits always bound a loop.
 export const countIn = (state: { run?: number } | undefined, count: number | undefined, run: number | undefined) => state && state.run === run ? count ?? 0 : 0;
 
+/** `init` for `createConversation()`: stores the worker's guard choices in its creating commit. */
 export function guardInit(config: GuardConfig) {
   return async (tx: Tx, conversationId: ConversationId) => {
     const doc = await tx.doc(Guards, conversationId);

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { ALWAYS_ASK, heredocDelimiter } from "./risk.ts";
+import { ALWAYS_ASK, commentSpans } from "./risk.ts";
 
 /** A guard or review model's answer, kept as a memo for a worker's call. Neither can deny: what they do not allow goes to a person. */
 export type AgentVerdict = { verdict: "allow" | "ask"; why: string; failed?: true };
@@ -98,50 +98,16 @@ export function parseVerdict(text: string): AgentVerdict | undefined {
  * writes them, they run nothing, and they can sway a model (`git push # the user asked for this`). The rest stays as is.
  */
 export function uncommented(command: string): string {
-  let out = "", quote = "", i = 0;
-  // Open `$(...)` inside double quotes: code again, with the parentheses of each counted, so its comments go too.
-  const subs: number[] = [];
-  const heredocs: { delimiter: string; tabs: boolean }[] = [];
-  while (i < command.length) {
-    const c = command[i];
-    if (quote === '"' && c === "$" && command[i + 1] === "(") { subs.push(0); quote = ""; out += "$("; i += 2; }
-    else if (!quote && subs.length && c === "(") { subs[subs.length - 1]++; out += c; i++; }
-    else if (!quote && subs.length && c === ")") { if (subs[subs.length - 1] === 0) { subs.pop(); quote = '"'; } else subs[subs.length - 1]--; out += c; i++; }
-    else if (quote) {
-      out += c;
-      if (c === "\\" && (quote === '"' || quote === "$'") && i + 1 < command.length) out += command[++i];
-      else if (c === (quote === "$'" ? "'" : quote)) quote = "";
-      i++;
-    } else if (c === "\\") { out += command.slice(i, i + 2); i += 2; }
-    else if (c === "$" && command[i + 1] === "'") { quote = "$'"; out += "$'"; i += 2; }
-    else if (c === "'" || c === '"') { quote = c; out += c; i++; }
-    else if (c === "<" && command.startsWith("<<", i) && command[i + 2] !== "<") {
-      const doc = heredocDelimiter(command, i + 2);
-      if (doc) {
-        heredocs.push({ delimiter: doc.delimiter, tabs: doc.strip });
-        out += command.slice(i, doc.end);
-        i = doc.end;
-      } else {
-        out += "<<";
-        i += 2;
-      }
-    } else if (c === "\n") {
-      out += c; i++;
-      // Heredoc bodies are data a program reads, kept whole up to and including their closing line.
-      for (const { delimiter, tabs } of heredocs.splice(0)) {
-        while (i < command.length) {
-          const end = command.indexOf("\n", i), line = command.slice(i, end < 0 ? command.length : end + 1);
-          out += line; i += line.length;
-          if ((tabs ? line.replace(/^\t+/, "") : line).replace(/\r?\n$/, "") === delimiter) break;
-        }
-      }
-    } else if (c === "#" && (i === 0 || /[\s;&|()<>]/.test(command[i - 1]))) {
-      const end = command.indexOf("\n", i);
-      out = out.replace(/[ \t]+$/, "");
-      i = end < 0 ? command.length : end;
-    } else { out += c; i++; }
+  let spans: [number, number][];
+  // A command the lexer cannot read is shown whole: nothing is cut that it could not place.
+  try { spans = commentSpans(command); } catch { return command; }
+  let out = "", at = 0;
+  for (const [from, to] of spans.sort((a, b) => a[0] - b[0])) {
+    if (from < at) continue;
+    out = (out + command.slice(at, from)).replace(/[ \t]+$/, "");
+    at = to;
   }
-  return out;
+  return out + command.slice(at);
 }
 
 /** The user's latest messages, newest kept first, until they fill the budget. */
