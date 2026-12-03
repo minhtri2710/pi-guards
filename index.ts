@@ -212,6 +212,8 @@ export default function (pi: ExtensionAPI) {
     started = true;
     shut = false;
     startedAt = Date.now();
+    // A start with no shutdown before it must not leave the last life's queued prompts running.
+    life.abort();
     life = new AbortController();
     slot[REGISTRY] = ctx.modelRegistry;
     guardTold = reviewTold = false;
@@ -281,7 +283,9 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.hasUI) return { block: true, reason: `Blocked without a UI to confirm (${reason}).` };
     const advice = (verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\n${speaker}: ${plain(second.why)}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
-    const choice = await queue(async (signal) => ctx.signal?.aborted ? undefined : ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [ALLOW_SESSION] : []), DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }));
+    const turn = queue(async (signal) => ctx.signal?.aborted ? undefined : ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [ALLOW_SESSION] : []), DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }));
+    // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
+    const choice = await (ctx.signal ? Promise.race([turn, new Promise<undefined>((done) => { if (ctx.signal!.aborted) done(undefined); else ctx.signal!.addEventListener("abort", () => done(undefined), { once: true }); })]) : turn);
     if (choice === ALLOW) return undefined;
     if (choice === ALLOW_SESSION) { allowedForSession.add(command); return undefined; }
     if (choice === DENY_SESSION) {

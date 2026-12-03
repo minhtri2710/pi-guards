@@ -20,7 +20,8 @@ const INSTRUCTIONS = "You review another agent's final answer to its task. Reply
 /** The reviewer's feedback when it asked for a revision; undefined when it approved or gave no verdict. */
 export function revision(verdict: string): string | undefined {
   const [first, ...rest] = verdict.trim().split("\n");
-  return /^\W*REVISE\b/i.test(first ?? "") ? rest.join("\n").trim() || "The reviewer asked for a revision." : undefined;
+  // Feedback may follow REVISE on the same line (`REVISE: missing tests`) or on the lines after it.
+  return /^\W*REVISE\b/i.test(first ?? "") ? [(first ?? "").replace(/^\W*REVISE\b[\s:.,;-]*/i, ""), ...rest].join("\n").trim() || "The reviewer asked for a revision." : undefined;
 }
 
 /**

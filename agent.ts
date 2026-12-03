@@ -99,10 +99,15 @@ export function parseVerdict(text: string): AgentVerdict | undefined {
  */
 export function uncommented(command: string): string {
   let out = "", quote = "", i = 0;
+  // Open `$(...)` inside double quotes: code again, with the parentheses of each counted, so its comments go too.
+  const subs: number[] = [];
   const heredocs: { delimiter: string; tabs: boolean }[] = [];
   while (i < command.length) {
     const c = command[i];
-    if (quote) {
+    if (quote === '"' && c === "$" && command[i + 1] === "(") { subs.push(0); quote = ""; out += "$("; i += 2; }
+    else if (!quote && subs.length && c === "(") { subs[subs.length - 1]++; out += c; i++; }
+    else if (!quote && subs.length && c === ")") { if (subs[subs.length - 1] === 0) { subs.pop(); quote = '"'; } else subs[subs.length - 1]--; out += c; i++; }
+    else if (quote) {
       out += c;
       if (c === "\\" && (quote === '"' || quote === "$'") && i + 1 < command.length) out += command[++i];
       else if (c === (quote === "$'" ? "'" : quote)) quote = "";

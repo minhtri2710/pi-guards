@@ -24,8 +24,9 @@ export const countIn = (state: { run?: number } | undefined, count: number | und
 export function guardInit(config: GuardConfig) {
   return async (tx: Tx, conversationId: ConversationId) => {
     const doc = await tx.doc(Guards, conversationId);
-    if (config.review) doc.review = true;
-    if (config.testCommand?.trim()) doc.testCommand = config.testCommand.trim();
+    // Both fields are set, so a fork given only one does not keep the other from its parent.
+    if (config.review) doc.review = true; else delete doc.review;
+    if (config.testCommand?.trim()) doc.testCommand = config.testCommand.trim(); else delete doc.testCommand;
   };
 }
 
