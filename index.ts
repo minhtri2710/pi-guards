@@ -3,7 +3,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableForSession, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
-import { CONFIG_FILE, createAgentJudge, readAgentModel, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
+import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { guardInit } from "./config.ts";
 import { createJevJudge } from "./judge.ts";
 import { publishGuards, type ParkedCall } from "./registry.ts";
@@ -54,7 +54,9 @@ export default function (pi: ExtensionAPI) {
   // `judgeAlwaysAsk` (pi-guards.json): the always-ask reasons go through Jev and the models as well, not straight to a person.
   let judgeAlwaysAsk = false;
   const judging = () => judgeAlwaysAsk;
-  const judge = createJevJudge(() => slot[REGISTRY], judging);
+  // Calls made outside the session's own turns are not in its messages; record them so the footer and /session count them.
+  const spent = (kind: string): RecordUsage => (call) => pi.appendUsage({ kind, ...call });
+  const judge = createJevJudge(() => slot[REGISTRY], judging, spent("jev"));
   // Then a model that reads what the user asked for: the review model when Jev said ask, the guard model when Jev gave no verdict. Each allows or leaves it to a person; none blocks.
   let agentModel: string | undefined, reviewModel: string | undefined;
   // A model's failure is told to the user once per session, the guard model's and the review model's each; each failed call still shows it as advice.
@@ -64,8 +66,8 @@ export default function (pi: ExtensionAPI) {
   const STATE = "pi-guards-state";
   const show = (ctx: ExtensionContext) => { if (ctx.hasUI) ctx.ui.setStatus("pi-guards", off ? "guards off" : undefined); };
   pi.registerFlag("guards-off", { description: "Start this session with the guards off", type: "boolean", default: false });
-  const agent = createAgentJudge(() => slot[REGISTRY], () => agentModel, "agentModel", judging);
-  const reviewer = createAgentJudge(() => slot[REGISTRY], () => reviewModel, "reviewModel", judging);
+  const agent = createAgentJudge(() => slot[REGISTRY], () => agentModel, "agentModel", judging, spent("guard"));
+  const reviewer = createAgentJudge(() => slot[REGISTRY], () => reviewModel, "reviewModel", judging, spent("review"));
   type Shown = Pick<Pending, "host" | "request">;
   const id = ({ host, request }: Shown) => `${host}:${request.taskId}`;
   const describe = (item: Shown) => `${item.host} worker waits for approval (${item.request.reason}${item.request.advice ? `; ${plain(item.request.advice)}` : ""}): ${shown(item.request.command)}\n/guards-approve ${id(item)} or /guards-deny ${id(item)} [reason]`;

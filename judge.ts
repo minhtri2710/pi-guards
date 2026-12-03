@@ -1,4 +1,5 @@
 import type { ClassifierApi, ClassifierContext, ClassifierModel, ClassifierResult } from "@earendil-works/pi-ai";
+import type { RecordUsage } from "./agent.ts";
 import { ALWAYS_ASK } from "./risk.ts";
 
 /**
@@ -25,7 +26,7 @@ const QUESTION = {
 } as const;
 
 /** Asks TypeSafe's Jev whether a flagged command is routine. Advisory: any failure leaves the decision to a person. */
-export function createJevJudge(registry: () => Registry | undefined, judgeAlwaysAsk: () => boolean = () => false): Judge {
+export function createJevJudge(registry: () => Registry | undefined, judgeAlwaysAsk: () => boolean = () => false, record?: RecordUsage): Judge {
   return async ({ command, reason, cwd, signal }) => {
     if ((ALWAYS_ASK.has(reason) && !judgeAlwaysAsk()) || command.length > MAX_COMMAND) return undefined;
     // Any throw, the registry's or a malformed answer's, leaves the command to a person, never lets it run.
@@ -34,6 +35,7 @@ export function createJevJudge(registry: () => Registry | undefined, judgeAlways
       const model = models?.findOfType("classifier", "typesafe", "jev-latest");
       if (!model) return undefined;
       const result = await models!.classify(model, { state: { command, flag: reason, ...(cwd ? { cwd } : {}) }, questions: { verdict: QUESTION } }, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS) });
+      if (result?.usage) record?.({ provider: result.provider, model: result.model, usage: result.usage });
       const answer = result?.stopReason === "stop" ? result.answers?.verdict : undefined;
       if (answer?.type !== "choice") return undefined;
       const probability = answer.probabilities?.allow;

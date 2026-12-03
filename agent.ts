@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, Message, Model, Usage } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { ALWAYS_ASK, commentSpans } from "./risk.ts";
 
@@ -124,12 +124,15 @@ const fit = (intent: readonly string[]) => {
 
 const failure = (key: ModelKey, name: string, problem: string): AgentVerdict => ({ verdict: "ask", why: `${key === "agentModel" ? "guard model" : "review model"} ${name} ${problem}; fix ${key} in pi-guards.json`, failed: true });
 
+/** Where a judge reports what its model call cost, so the session counts it. */
+export type RecordUsage = (call: { provider: string; model: string; usage: Usage }) => void;
+
 /**
  * Asks a chat model whether a flagged command may run, given what the user asked for. Advisory and fail-closed: an
  * always-ask reason, no configured model, or an answer without a verdict leaves the command to a person. A configured
  * model that is missing, errors, times out or is cut off also leaves it to a person, with a `failed` verdict that says so.
  */
-export function createAgentJudge(registry: () => Registry | undefined, spec: () => string | undefined, key: ModelKey, judgeAlwaysAsk: () => boolean = () => false): AgentJudge {
+export function createAgentJudge(registry: () => Registry | undefined, spec: () => string | undefined, key: ModelKey, judgeAlwaysAsk: () => boolean = () => false, record?: RecordUsage): AgentJudge {
   return async ({ command, reason, cwd, intent, signal }) => {
     if ((ALWAYS_ASK.has(reason) && !judgeAlwaysAsk()) || command.length > MAX_COMMAND) return undefined;
     // Any failure, reading the config, the registry or the transcript included, leaves the command to a person.
@@ -143,6 +146,7 @@ export function createAgentJudge(registry: () => Registry | undefined, spec: () 
       const content = JSON.stringify({ command, flag: reason, ...(cwd ? { cwd } : {}), userMessages: fit(await intent()) });
       try {
         const answer = await models.complete(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, maxTokens: MAX_TOKENS });
+        record?.({ provider: answer.provider, model: answer.model, usage: answer.usage });
         // A turn the user cancelled aborts the request: that is not the model failing.
         if (answer.stopReason === "aborted" && signal?.aborted) return undefined;
         if (answer.stopReason !== "stop") return failure(key, name, `did not answer (${answer.errorMessage ?? answer.stopReason})`);
