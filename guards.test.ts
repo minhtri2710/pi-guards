@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { BACKGROUND_CONTEXT as C } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-durable";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai";
@@ -2178,4 +2178,35 @@ test("nested codemode-style writes under one parent need separate approvals even
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(wrote, ["first"]);
   } finally { await harness.close(C); }
+});
+
+test("a prompt nobody answers within the wait blocks as a timeout; Esc or Deny blocks as not allowed", async () => {
+  mock.timers.enable({ apis: ["Date"] });
+  try {
+    const timedOut = await mainAgent({ findOfType: () => undefined }, { select: async () => { mock.timers.tick(5 * 60 * 1000); return undefined; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} });
+    assert.match((await timedOut.call("rm -rf dist")).reason, /Nobody answered within 5 minutes.*not a denial/);
+    const escaped = await mainAgent({ findOfType: () => undefined }, { select: async () => undefined, notify: () => {}, setWidget: () => {}, setStatus: () => {} });
+    assert.match((await escaped.call("rm -rf dist")).reason, /did not allow this command now/);
+  } finally { mock.timers.reset(); }
+});
+
+test("/guards always-ask takes person or models, writes judgeAlwaysAsk, and rejects on and off", async () => {
+  const { default: guards } = await import("./index.ts");
+  const commands: Record<string, any> = {};
+  guards({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendEntry: () => {} } as any);
+  const file = join(AGENT_DIR, "pi-guards.json");
+  const before = await readFile(file, "utf8");
+  const notes: string[] = [];
+  const ctx = { mode: "rpc", ui: { notify: (text: string) => notes.push(text) }, modelRegistry: { find: () => undefined } };
+  try {
+    await commands.guards.handler("always-ask models", ctx);
+    assert.equal(readJudgeAlwaysAsk(file), true);
+    await commands.guards.handler("always-ask person", ctx);
+    assert.equal(readJudgeAlwaysAsk(file), false);
+    for (const old of ["on", "off"]) {
+      await commands.guards.handler("always-ask " + old, ctx);
+      assert.match(notes.at(-1)!, /Usage: \/guards always-ask person\|models/);
+    }
+    assert.equal(readJudgeAlwaysAsk(file), false);
+  } finally { await writeFile(file, before); }
 });

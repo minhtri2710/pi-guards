@@ -141,7 +141,9 @@ export default function (pi: ExtensionAPI) {
       const own = new AbortController(), signal = AbortSignal.any([life, own.signal]);
       prompting.set(key, own);
       try {
+        const began = Date.now();
         const choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${plain(item.request.advice)})` : ""}\n${shown(item.request.command)}`, [LATER, ALLOW, DENY, DENY_NOTE], { timeout: CONFIRM_MS, blockedKind: "permission", signal });
+        if (choice === undefined && !signal.aborted && Date.now() - began >= CONFIRM_MS) prompts.notify(`Timed out waiting for an answer on ${id(item)}; not denied, it stays parked. /guards-approve ${id(item)} or /guards-deny ${id(item)} [reason].`, "warning");
         if (choice !== ALLOW && choice !== DENY && choice !== DENY_NOTE) return;
         // Bounded like the choice, so an abandoned reason cannot hold every later prompt.
         const note = choice === DENY_NOTE ? (await prompts.input("Reason for the worker:", undefined, { timeout: CONFIRM_MS, blockedKind: "permission", signal }))?.trim() : undefined;
@@ -283,7 +285,8 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.hasUI) return { block: true, reason: `Blocked without a UI to confirm (${reason}).` };
     const advice = (verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\n${speaker}: ${plain(second.why)}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
-    const turn = queue(async (signal) => ctx.signal?.aborted ? undefined : ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [ALLOW_SESSION] : []), DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }));
+    let waited = 0;
+    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; const began = Date.now(); const picked = await ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [ALLOW_SESSION] : []), DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); waited = Date.now() - began; return picked; });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await (ctx.signal ? Promise.race([turn, new Promise<undefined>((done) => { if (ctx.signal!.aborted) done(undefined); else ctx.signal!.addEventListener("abort", () => done(undefined), { once: true }); })]) : turn);
     if (choice === ALLOW) return undefined;
@@ -292,6 +295,8 @@ export default function (pi: ExtensionAPI) {
       deniedForSession.add(command);
       return { block: true, reason: `The user denied this command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
     }
+    // ui.select reports expiry and Esc alike as undefined, so only the wait tells them apart.
+    if (choice === undefined && waited >= CONFIRM_MS) return { block: true, reason: `Nobody answered within ${CONFIRM_MS / 60000} minutes, so this command (${reason}) did not run. This is a timeout, not a denial by the user; ask the user before retrying it.` };
     return { block: true, reason: `The user did not allow this command now (${reason}). It may be allowed later; ask before retrying it.` };
   });
 
@@ -311,7 +316,7 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.notify(`${allow ? "Allowed" : "Denied"} ${id(chosen)}: ${result}.`, result === "delivered" ? "info" : "warning");
   };
   pi.registerCommand("guards", {
-    description: "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge the always-ask reasons: [off|on|agent|review provider/id|off|always-ask on|off]",
+    description: "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge the always-ask reasons: [off|on|agent|review provider/id|off|always-ask person|models]",
     handler: async (args, ctx) => {
       const word = args.trim();
       if (word === "off" || word === "on") {
@@ -324,7 +329,7 @@ export default function (pi: ExtensionAPI) {
       const file = join(getAgentDir(), CONFIG_FILE);
       let current: { agent?: string; review?: string; alwaysAsk: boolean };
       try { current = { agent: readAgentModel(file), review: readReviewModel(file), alwaysAsk: readJudgeAlwaysAsk(file) }; } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
-      const summary = `Guard model (judges a flagged command when Jev gave no verdict): ${current.agent ?? "off"}\nReview model (rechecks a command Jev said ask about): ${current.review ?? "off"}\nAlways-ask reasons (privilege escalation, system commands, downloads run as code) judged by Jev and the models: ${current.alwaysAsk ? "on" : "off, a person always answers"}\nSaved to ${file}. Set with /guards agent|review provider/id|off and /guards always-ask on|off. /guards off|on switches every guard for this session.`;
+      const summary = `Guard model (judges a flagged command when Jev gave no verdict): ${current.agent ?? "off"}\nReview model (rechecks a command Jev said ask about): ${current.review ?? "off"}\nAlways-ask reasons (privilege escalation, system commands, downloads run as code) answered by: ${current.alwaysAsk ? "Jev and the models (a person answers what they do not allow)" : "a person"}\nSaved to ${file}. Set with /guards agent|review provider/id|off and /guards always-ask person|models. /guards off|on switches every guard for this session.`;
       const [first, second] = args.trim().split(/\s+/);
       let which: string | undefined = first, value: string | undefined = second;
       if (!which) {
@@ -332,7 +337,7 @@ export default function (pi: ExtensionAPI) {
         const pick = await ctx.ui.select(summary, ["Guard model", "Review model", "Always-ask reasons"]);
         if (!pick) return;
         if (pick === "Always-ask reasons") {
-          const choice = await ctx.ui.select("Judge the always-ask reasons with Jev and the models?", [current.alwaysAsk ? "on" : "off", current.alwaysAsk ? "off" : "on"]);
+          const choice = await ctx.ui.select("Who answers the always-ask reasons?", current.alwaysAsk ? ["models", "person"] : ["person", "models"]);
           if (!choice) return;
           which = "always-ask"; value = choice;
         } else {
@@ -344,13 +349,13 @@ export default function (pi: ExtensionAPI) {
         }
       }
       if (which === "always-ask") {
-        if (value !== "on" && value !== "off") { ctx.ui.notify("Usage: /guards always-ask on|off", "warning"); return; }
-        try { writeSetting("judgeAlwaysAsk", value === "on", file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
-        judgeAlwaysAsk = value === "on";
-        ctx.ui.notify(`pi-guards: always-ask reasons ${judgeAlwaysAsk ? "judged by Jev and the models; a person answers what they do not allow" : "go straight to a person"}.`, judgeAlwaysAsk ? "warning" : "info");
+        if (value !== "person" && value !== "models") { ctx.ui.notify("Usage: /guards always-ask person|models", "warning"); return; }
+        try { writeSetting("judgeAlwaysAsk", value === "models", file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
+        judgeAlwaysAsk = value === "models";
+        ctx.ui.notify(`pi-guards: always-ask reasons: ${judgeAlwaysAsk ? "Jev and the models judge them; a person answers what they do not allow" : "a person answers them"}.`, judgeAlwaysAsk ? "warning" : "info");
         return;
       }
-      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off|always-ask on|off]", "warning"); return; }
+      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off|always-ask person|models]", "warning"); return; }
       const slash = value.indexOf("/");
       if (value !== "off" && (slash < 1 || !ctx.modelRegistry.find(value.slice(0, slash), value.slice(slash + 1)))) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
       try { writeSetting(which === "agent" ? "agentModel" : "reviewModel", value === "off" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
