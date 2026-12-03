@@ -1366,6 +1366,33 @@ export function riskOf(command: string, directory?: string): string | undefined 
   return reasons.find((reason) => ALWAYS_ASK.has(reason)) ?? reasons.find((reason) => HARD_REASONS.has(reason)) ?? reasons[0];
 }
 
+/** Programs whose first word after the name picks what they do (`git push`, `npm publish`): that word belongs to the key. */
+const SUBCOMMANDS = new Set(["git", "gh", "glab", "npm", "pnpm", "yarn", "bun", "npx", "cargo", "go", "docker", "podman", "kubectl", "helm", "terraform", "tofu", "gcloud", "aws", "az", "brew", "pip", "pip3", "uv", "poetry", "deno", "make", "just", "systemctl", "launchctl", "apt", "apt-get", "dnf", "yum", "pacman", "gem", "bundle", "mvn", "gradle"]);
+
+/**
+ * What a person allows when they allow a command for the session: each simple command as its program, plus the
+ * subcommand for programs that have one (`git push`, `rm`), arguments left out. Undefined when the text cannot be
+ * read that way, so it is allowed only as the exact text: an unclosed or complex text, a wrapper this cannot peel,
+ * a script, a shell or interpreter, a runner, an assignment or keyword before the program, a computed word, or an
+ * option between a subcommand program and its subcommand (`git -C x push`).
+ */
+export function commandKeys(command: string): string[] | undefined {
+  const { commands, closed, complex } = lex(command.replaceAll(LITERAL, ""), 0);
+  if (!closed || complex || commands.length === 0) return undefined;
+  const keys = new Set<string>();
+  for (const item of commands) {
+    const peeled = peel(item.words);
+    if (!peeled || peeled.scripts.length || peeled.hidden || peeled.xargs) return undefined;
+    const words = unredirected(peeled.words);
+    if (words.length === 0 || start(words) !== 0 || codeRunner(words) || words.some(computed) || Object.hasOwn(RUNNERS, words[0])) return undefined;
+    const [program, next] = words;
+    if (!SUBCOMMANDS.has(program) || next === undefined) { keys.add(program); continue; }
+    if (next.startsWith("-")) return undefined;
+    keys.add(`${program} ${next}`);
+  }
+  return [...keys];
+}
+
 /** Tools that change a file at `path`; `write` replaces it, `edit` replaces lines of it. */
 export const FILE_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
 /** Metadata whose files run code or steer later runs: VCS hooks and config, and Pi's project settings and MCP servers. */

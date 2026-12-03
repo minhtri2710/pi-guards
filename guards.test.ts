@@ -12,7 +12,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { Type } from "typebox";
 import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPending, type ApprovalRequest } from "./approval.ts";
-import { bashWritesFiles, fileRisk, ALWAYS_ASK, HARD_REASONS, riskOf } from "./risk.ts";
+import { bashWritesFiles, commandKeys, fileRisk, ALWAYS_ASK, HARD_REASONS, riskOf } from "./risk.ts";
 import { guardInit, type GuardConfig } from "./config.ts";
 import { ALLOW_FLOOR, createJevJudge } from "./judge.ts";
 import { createAgentJudge, parseVerdict, readAgentModel, readDecisionModel, readJudgeAlwaysAsk, readReviewModel, writeSetting } from "./agent.ts";
@@ -555,18 +555,19 @@ test("a worker's command the guard model allows runs; one it answers DENY or ASK
   }
 });
 
-test("allowing a command for the session runs that exact command again without asking; another command asks; a new session forgets it", async () => {
+test("allowing a command for the session runs that program again whatever its arguments; another program asks; a new session forgets it", async () => {
   const titles: string[] = [];
-  let choice = "Allow this exact command for this session";
+  let choice = "Allow rm for this session, whatever the arguments";
   const ui = { select: async (title: string, options: string[]) => { titles.push(options.join("|")); return choice; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   const main = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
   assert.equal(await main.call("rm -rf dist"), undefined);
   assert.equal(titles.length, 1);
-  assert.match(titles[0], /^Deny this time\|Allow\|Allow this exact command for this session\|Deny for this session$/);
+  assert.match(titles[0], /^Deny this time\|Allow\|Allow rm for this session, whatever the arguments\|Deny for this session$/);
   assert.equal(await main.call("rm -rf dist"), undefined);
+  assert.equal(await main.call("rm -rf build"), undefined);
   assert.equal(titles.length, 1);
   choice = "Deny this time";
-  assert.match((await main.call("rm -rf build")).reason, /did not allow/);
+  assert.match((await main.call("chmod -R 777 /tmp/x")).reason, /did not allow/);
   assert.equal(titles.length, 2);
   main.handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined, find: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   assert.match((await main.call("rm -rf dist")).reason, /did not allow/);
@@ -586,7 +587,7 @@ test("a file tool's call is allowed once or denied for the session, never allowe
   assert.equal(offered.length, 2, "the second write to the same path asks again");
   assert.deepEqual(offered[0], ["Deny this time", "Allow", "Deny for this session"]);
   await handlers.tool_call({ toolName: "bash", input: { command: "rm -rf dist" } }, ctx);
-  assert.ok(offered[2].includes("Allow this exact command for this session"), "a shell command still offers it");
+  assert.ok(offered[2].includes("Allow rm for this session, whatever the arguments"), "a shell command still offers it");
 });
 
 test("session start warns when reviewModel names a model the registry does not have", async () => {
@@ -2256,4 +2257,31 @@ test("/guards decision saves a registered classifier, accepts default, rejects a
     await commands.guards.handler("decision", ctx);
     assert.match(notes.at(-1)!, /Usage: \/guards decision/);
   } finally { await writeFile(file, before); }
+});
+
+test("commandKeys reads a command as program and subcommand, and gives up on what it cannot read", () => {
+  assert.deepEqual(commandKeys("git push origin main"), ["git push"]);
+  assert.deepEqual(commandKeys("git push -f upstream dev && npm publish --tag x"), ["git push", "npm publish"]);
+  assert.deepEqual(commandKeys("rm -rf dist"), ["rm"]);
+  assert.deepEqual(commandKeys("curl -s https://x.example | tee out"), ["curl", "tee"]);
+  assert.deepEqual(commandKeys("env git push"), ["git push"]);
+  for (const hard of ["git -C repo push", "FOO=1 git push", "env FOO=1 git push", "git $SUB", "bash -c 'git push'", "sh script.sh", "./run.sh", "uv run git push", "echo \"unclosed", "xargs rm", "python3 x.py"]) assert.equal(commandKeys(hard), undefined, hard);
+});
+
+test("allowing git push for the session lets other git push calls run, but not another git command, and never an always-ask reason", async () => {
+  const offered: string[][] = [];
+  let choice = "Allow git push for this session, whatever the arguments";
+  const ui = { select: async (_title: string, options: string[]) => { offered.push(options); return choice; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const main = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
+  assert.equal(await main.call("git push origin main"), undefined);
+  assert.equal(await main.call("git push -f upstream dev"), undefined);
+  assert.equal(offered.length, 1);
+  choice = "Deny this time";
+  assert.match((await main.call("git reset --hard HEAD~3")).reason, /did not allow/);
+  assert.equal(offered.length, 2);
+  choice = "Allow this exact command for this session";
+  assert.equal(await main.call("sudo ls"), undefined);
+  assert.deepEqual(offered[2], ["Deny this time", "Allow", "Allow this exact command for this session", "Deny for this session"]);
+  choice = "Deny this time";
+  assert.match((await main.call("sudo ls -l")).reason, /did not allow/, "sudo is remembered as the exact text only");
 });

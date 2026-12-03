@@ -7,13 +7,13 @@ import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readDe
 import { guardInit } from "./config.ts";
 import { createJevJudge } from "./judge.ts";
 import { publishGuards, type ParkedCall } from "./registry.ts";
-import { fileRisk, riskOf } from "./risk.ts";
+import { ALWAYS_ASK, commandKeys, fileRisk, riskOf } from "./risk.ts";
 import { createReviewExtension } from "./review.ts";
 import { createTestsExtension } from "./tests.ts";
 
 const CONFIRM_MS = 5 * 60 * 1000;
 const MESSAGE_TYPE = "guards-pending";
-const ALLOW = "Allow", ALLOW_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
+const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
 const DENY = "Deny", DENY_NOTE = "Deny with a reason", LATER = "Later (/guards-approve)";
 // The first option is preselected: a stray Enter never allows. A worker keeps waiting; the main agent's call is blocked.
 // A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the model
@@ -47,8 +47,10 @@ export default function (pi: ExtensionAPI) {
   const subscribers = new Set<(host: string) => void>();
   // Exact commands the user denied for the rest of this session; the main agent is told not to retry them.
   const deniedForSession = new Set<string>();
-  // Exact commands the user allowed for the rest of this session; never a prefix, so a changed argument asks again.
+  // Exact texts the user allowed for the rest of this session, for what commandKeys cannot read.
   const allowedForSession = new Set<string>();
+  // Programs (with their subcommand) the user allowed for the rest of this session, whatever their arguments; never an always-ask reason.
+  const allowedKeys = new Set<string>();
   let ui: ExtensionContext["ui"] | undefined;
   // Jev judges every flagged command but the always-ask reasons, as an auto mode does; its allow runs the command, its ask goes to the review model, and no verdict from it goes to the guard model.
   // `judgeAlwaysAsk` (pi-guards.json): the always-ask reasons go through Jev and the models as well, not straight to a person.
@@ -242,6 +244,7 @@ export default function (pi: ExtensionAPI) {
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
     allowedForSession.clear();
+    allowedKeys.clear();
     told.clear();
     asked.clear();
     answered.clear();
@@ -277,7 +280,9 @@ export default function (pi: ExtensionAPI) {
     if (!found) return undefined;
     const { command, judged: text, reason } = found;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
-    if (allowedForSession.has(command) || off) return undefined;
+    const keys = repeatableForSession(event.toolName) && !ALWAYS_ASK.has(reason) ? commandKeys(text) : undefined;
+    if (allowedForSession.has(command) || (keys && keys.every((key) => allowedKeys.has(key))) || off) return undefined;
+    const allowSession = keys ? `Allow ${keys.join(", ")} for this session, whatever the arguments` : EXACT_SESSION;
     // A judge that throws leaves the command to the prompt below, never lets it run.
     const verdict = await judge({ command: text, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
     const brief = cut(command);
@@ -291,11 +296,11 @@ export default function (pi: ExtensionAPI) {
     const advice = (verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\n${speaker}: ${plain(second.why)}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
     let waited = 0;
-    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; const began = Date.now(); const picked = await ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [ALLOW_SESSION] : []), DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); waited = Date.now() - began; return picked; });
+    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; const began = Date.now(); const picked = await ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [allowSession] : []), DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); waited = Date.now() - began; return picked; });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await (ctx.signal ? Promise.race([turn, new Promise<undefined>((done) => { if (ctx.signal!.aborted) done(undefined); else ctx.signal!.addEventListener("abort", () => done(undefined), { once: true }); })]) : turn);
     if (choice === ALLOW) return undefined;
-    if (choice === ALLOW_SESSION) { allowedForSession.add(command); return undefined; }
+    if (choice === allowSession) { if (keys) keys.forEach((key) => allowedKeys.add(key)); else allowedForSession.add(command); return undefined; }
     if (choice === DENY_SESSION) {
       deniedForSession.add(command);
       return { block: true, reason: `The user denied this command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
