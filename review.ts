@@ -46,7 +46,7 @@ export const Review = defineTask<null, ReviewState, YieldDecision>({
         await runtime.commit(async (tx) => {
           const reviewer = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
           // A child starts as a copy of this agent, so the reviewer runs on the worker's own model; it gets only read-only tools and none of these guards, so it is not reviewed or gated itself.
-          await configure(tx, reviewer.id, { extensions: REVIEW_EXTENSIONS, tools: REVIEW_TOOLS, maxTurns: MAX_REVIEW_TURNS, instructions: INSTRUCTIONS });
+          await configure(tx, reviewer.id, { extensions: REVIEW_EXTENSIONS, tools: REVIEW_TOOLS, modelTools: null, maxTurns: MAX_REVIEW_TURNS, instructions: INSTRUCTIONS });
           return { status: "running", checkpoint: { phase: "submit", reviewer: reviewer.id } };
         }, context);
       },

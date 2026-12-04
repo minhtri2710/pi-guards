@@ -9,7 +9,10 @@ import { ALWAYS_ASK, commentSpans } from "./risk.ts";
 export type AgentVerdict = { verdict: "allow" | "ask"; why: string; failed?: true };
 /** Undefined when no model judged: an always-ask reason, the guard model turned off, or an answer without a verdict. A configured model that is missing or whose request fails answers `ask` with `failed`, telling the user to fix the config. */
 export type AgentJudge = (input: { command: string; reason: string; cwd?: string; intent: () => readonly string[] | Promise<readonly string[]>; signal?: AbortSignal }) => Promise<AgentVerdict | undefined>;
-type Registry = { find(provider: string, id: string): Model<Api> | undefined; complete(model: Model<Api>, context: Context, options?: { signal?: AbortSignal; maxTokens?: number }): Promise<AssistantMessage> };
+type Registry = {
+  find(provider: string, id: string): Model<Api> | undefined;
+  complete(model: Model<Api>, context: Context, options?: { signal?: AbortSignal; maxTokens?: number }): Promise<AssistantMessage>;
+};
 
 export const CONFIG_FILE = "pi-guards.json";
 /** The two models of pi-guards.json: `agentModel` judges when Jev gave no verdict, `reviewModel` when Jev said ask. */
@@ -150,8 +153,10 @@ export function createAgentJudge(registry: () => Registry | undefined, spec: () 
       const timeout = AbortSignal.timeout(TIMEOUT_MS);
       const content = JSON.stringify({ command, flag: reason, ...(cwd ? { cwd } : {}), userMessages: fit(await intent()) });
       try {
-        const answer = await models.complete(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content, timestamp: Date.now() }] }, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, maxTokens: MAX_TOKENS });
-        record?.({ provider: answer.provider, model: answer.model, usage: answer.usage });
+        const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        const context = { systemPrompt: SYSTEM, messages: [{ role: "user" as const, content, timestamp: Date.now() }] };
+        const answer = await models.complete(model, context, { signal: reqSignal, maxTokens: MAX_TOKENS });
+        if (answer.usage) record?.({ provider: answer.provider, model: answer.model, usage: answer.usage });
         // A turn the user cancelled aborts the request: that is not the model failing.
         if (answer.stopReason === "aborted" && signal?.aborted) return undefined;
         if (answer.stopReason !== "stop") return failure(key, name, `did not answer (${answer.errorMessage ?? answer.stopReason})`);

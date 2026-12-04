@@ -7,7 +7,7 @@ import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readDe
 import { guardInit } from "./config.ts";
 import { createJevJudge } from "./judge.ts";
 import { publishGuards, type ParkedCall } from "./registry.ts";
-import { ALWAYS_ASK, commandKeys, fileRisk, riskOf } from "./risk.ts";
+import { ALWAYS_ASK, commandKeys, FILE_TARGET_REASONS, fileRisk, riskOf } from "./risk.ts";
 import { createReviewExtension } from "./review.ts";
 import { createTestsExtension } from "./tests.ts";
 
@@ -58,7 +58,8 @@ export default function (pi: ExtensionAPI) {
   const judging = () => judgeAlwaysAsk;
   let decisionModel: string | undefined;
   // Calls made outside the session's own turns are not in its messages; record them so the footer and /session count them.
-  const spent = (kind: string): RecordUsage => (call) => pi.appendUsage({ kind, ...call });
+  // A judge can finish after its session is gone (reload, replacement): Pi's appendUsage then throws (stale extension ctx), and the cost is lost, not the verdict.
+  const spent = (kind: string): RecordUsage => (call) => { try { pi.appendUsage({ kind, ...call }); } catch {} };
   const judge = createJevJudge(() => slot[REGISTRY], judging, spent("jev"), () => decisionModel);
   // Then a model that reads what the user asked for: the review model when Jev said ask, the guard model when Jev gave no verdict. Each allows or leaves it to a person; none blocks.
   let agentModel: string | undefined, reviewModel: string | undefined;
@@ -151,8 +152,14 @@ export default function (pi: ExtensionAPI) {
         if (choice === undefined && !signal.aborted && Date.now() - began >= CONFIRM_MS) prompts.notify(`Timed out waiting for an answer on ${id(item)}; not denied, it stays parked. /guards-approve ${id(item)} or /guards-deny ${id(item)} [reason].`, "warning");
         if (choice !== ALLOW && choice !== DENY && choice !== DENY_NOTE) return;
         // Bounded like the choice, so an abandoned reason cannot hold every later prompt.
-        const note = choice === DENY_NOTE ? (await prompts.input("Reason for the worker:", undefined, { timeout: CONFIRM_MS, blockedKind: "permission", signal }))?.trim() : undefined;
+        const beganNote = Date.now();
+        const rawNote = choice === DENY_NOTE ? await prompts.input("Reason for the worker:", undefined, { timeout: CONFIRM_MS, blockedKind: "permission", signal }) : undefined;
         if (signal.aborted) return;
+        if (choice === DENY_NOTE && rawNote === undefined) {
+          if (Date.now() - beganNote >= CONFIRM_MS) prompts.notify(`Timed out waiting for a denial reason on ${id(item)}; not denied, it stays parked. /guards-approve ${id(item)} or /guards-deny ${id(item)} [reason].`, "warning");
+          return;
+        }
+        const note = rawNote?.trim();
         // An answer, expiry or cancel landing after the prompt shows in the result (duplicate, closed, not_found).
         const result = await answerCall(item, choice === ALLOW, note || undefined);
         prompts.notify(`${choice === ALLOW ? "Allowed" : "Denied"} ${id(item)}: ${result}.`, result === "delivered" ? "info" : "warning");
@@ -280,27 +287,29 @@ export default function (pi: ExtensionAPI) {
     if (!found) return undefined;
     const { command, judged: text, reason } = found;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
-    const keys = repeatableForSession(event.toolName) && !ALWAYS_ASK.has(reason) ? commandKeys(text) : undefined;
-    if (allowedForSession.has(command) || (keys && keys.every((key) => allowedKeys.has(key))) || off) return undefined;
+    const keys = repeatableForSession(event.toolName) && !ALWAYS_ASK.has(reason) && !FILE_TARGET_REASONS.has(reason) ? commandKeys(text) : undefined;
+    const keySet = keys?.map((key) => `${reason}\0${key}`);
+    if (allowedForSession.has(command) || (keySet && keySet.every((key) => allowedKeys.has(key))) || off) return undefined;
     const allowSession = keys ? `Allow ${keys.join(", ")} for this session, whatever the arguments` : EXACT_SESSION;
     // A judge that throws leaves the command to the prompt below, never lets it run.
     const verdict = await judge({ command: text, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
     const brief = cut(command);
-    if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`Jev allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
+    const classifierLabel = decisionModel || "Jev";
+    if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`${classifierLabel} allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
     const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
     const speaker = verdict ? "Review model" : "Guard model";
     const second = await (verdict ? reviewer : agent)({ command: text, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
     if (second?.failed && ctx.hasUI && !(verdict ? reviewTold : guardTold)) { if (verdict) reviewTold = true; else guardTold = true; ctx.ui.notify(`pi-guards: ${plain(second.why)}.`, "error"); }
     if (second?.verdict === "allow") { if (ctx.hasUI) ctx.ui.notify(`${speaker} allowed ${reason}: ${plain(second.why)}: ${brief}`, "info"); return undefined; }
     if (!ctx.hasUI) return { block: true, reason: `Blocked without a UI to confirm (${reason}).` };
-    const advice = (verdict ? `\nJev says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\n${speaker}: ${plain(second.why)}` : "");
+    const advice = (verdict ? `\n${classifierLabel} says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\n${speaker}: ${plain(second.why)}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
     let waited = 0;
     const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; const began = Date.now(); const picked = await ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [allowSession] : []), DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); waited = Date.now() - began; return picked; });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await (ctx.signal ? Promise.race([turn, new Promise<undefined>((done) => { if (ctx.signal!.aborted) done(undefined); else ctx.signal!.addEventListener("abort", () => done(undefined), { once: true }); })]) : turn);
     if (choice === ALLOW) return undefined;
-    if (choice === allowSession) { if (keys) keys.forEach((key) => allowedKeys.add(key)); else allowedForSession.add(command); return undefined; }
+    if (choice === allowSession) { if (keySet) keySet.forEach((key) => allowedKeys.add(key)); else allowedForSession.add(command); return undefined; }
     if (choice === DENY_SESSION) {
       deniedForSession.add(command);
       return { block: true, reason: `The user denied this command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
@@ -344,12 +353,18 @@ export default function (pi: ExtensionAPI) {
       let which: string | undefined = first, value: string | undefined = second;
       if (!which) {
         if (ctx.mode !== "tui") { ctx.ui.notify(summary, "info"); return; }
-        const pick = await ctx.ui.select(summary, ["Guard model", "Review model", "Always-ask reasons"]);
+        const pick = await ctx.ui.select(summary, ["Guard model", "Review model", "Decision model", "Always-ask reasons"]);
         if (!pick) return;
         if (pick === "Always-ask reasons") {
           const choice = await ctx.ui.select("Who answers the always-ask reasons?", current.alwaysAsk ? ["models", "person"] : ["person", "models"]);
           if (!choice) return;
           which = "always-ask"; value = choice;
+        } else if (pick === "Decision model") {
+          which = "decision";
+          const available = await ctx.modelRegistry.getAvailableOfType?.("classifier");
+          const classifiers = available?.map((model) => `${model.provider}/${model.id}`).filter((name) => name !== current.decision) ?? [];
+          value = await ctx.ui.select(`${pick}:`, [...(current.decision ? [current.decision] : []), "default", ...classifiers]);
+          if (!value) return;
         } else {
           which = pick === "Guard model" ? "agent" : "review";
           const now = which === "agent" ? current.agent : current.review;

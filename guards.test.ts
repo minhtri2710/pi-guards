@@ -2285,3 +2285,75 @@ test("allowing git push for the session lets other git push calls run, but not a
   choice = "Deny this time";
   assert.match((await main.call("sudo ls -l")).reason, /did not allow/, "sudo is remembered as the exact text only");
 });
+
+test("a write through a symlink to a device, or to a path with a Unicode space, is a disk command", async () => {
+  const work = await mkdtemp(join(tmpdir(), "guards-review-"));
+  try {
+    await symlink("/dev/sda", join(work, "disk-link"));
+    await symlink("/dev/sda", join(work, "space link"));
+    assert.equal(fileRisk("write", "disk-link", work), "disk or system command");
+    assert.equal(fileRisk("write", "/dev/sda", work), "disk or system command");
+    assert.equal(fileRisk("write", "space\u00a0link", work), "disk or system command");
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("commands that write outside, run unreadable code, or run in a container have no program key for a session allowance", () => {
+  assert.equal(commandKeys("echo hi > /etc/passwd"), undefined);
+  assert.equal(commandKeys("npx ./evil.sh"), undefined);
+  assert.equal(commandKeys("docker exec box rm -rf /"), undefined);
+  assert.equal(commandKeys("rm -rf build > /tmp/log"), undefined);
+});
+
+test("a plain subcommand has a program key for a session allowance", () => {
+  assert.deepEqual(commandKeys("docker push img"), ["docker push"]);
+});
+
+test("mv -t, aws --profile and gh api -sXPOST are flagged", async () => {
+  const work = await mkdtemp(join(tmpdir(), "guards-review-"));
+  try {
+    assert.ok(riskOf("mv -t /etc file.txt", work));
+    assert.ok(riskOf("aws s3 cp --profile prod ./a s3://bucket/a", work));
+    assert.ok(riskOf("gh api -sXPOST repos/o/r", work));
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("cancelling Deny with a reason keeps parked worker call pending instead of denying it", async () => {
+  const { default: guards } = await import("./index.ts");
+  const handlers: Record<string, Function> = {};
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => { throw new Error("closed"); }, appendEntry: () => {} } as any);
+  let inputCalls = 0;
+  let selectCalls = 0;
+  const ui = {
+    select: async () => {
+      selectCalls++;
+      return selectCalls === 1 ? "Deny with a reason" : "Deny";
+    },
+    input: async () => {
+      inputCalls++;
+      return undefined;
+    },
+    notify: () => {},
+    setWidget: () => {},
+    setStatus: () => {},
+  };
+  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
+  const host = (globalThis as any)[Symbol.for("pi-guards.host")];
+  const { harness, worker } = await setup(host.extensions("deny-note-cancel")[0], [call("bash", { command: "rm -rf build" }), fauxAssistantMessage("done")]);
+  host.opened("deny-note-cancel", harness, defineSignal);
+  const w = await worker();
+  const sub = await w.submit({ type: "input", content: "clean" }, C);
+  while (inputCalls === 0) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 40));
+  // Still parked because cancelling reason input did not deny the call
+  const parked = host.pending("deny-note-cancel");
+  assert.equal(parked.length, 1);
+  assert.equal(await host.decide("deny-note-cancel", parked[0].taskId, false, "denied explicitly"), "delivered");
+  await sub.wait(C);
+  host.closed("deny-note-cancel");
+  handlers.session_shutdown({});
+  await harness.close(C);
+});
