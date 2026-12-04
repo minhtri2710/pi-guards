@@ -2357,3 +2357,66 @@ test("cancelling Deny with a reason keeps parked worker call pending instead of 
   handlers.session_shutdown({});
   await harness.close(C);
 });
+
+// Incident of orchestrator:1780: the widget listed the parked worker call, and no prompt ever showed.
+const REPRO_PI = { on: () => {}, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} };
+const reproStart = async (name: string, ui: object) => {
+  const { default: guards } = await import("./index.ts");
+  const handlers: Record<string, Function> = {};
+  guards({ ...REPRO_PI, on: (event: string, fn: Function) => { handlers[event] = fn; } } as any);
+  const host = (globalThis as any)[Symbol.for("pi-guards.host")];
+  const parkedWorker = async () => {
+    const { harness, worker } = await setup(host.extensions(name)[0], [call("bash", { command: "git tag v2.0.0 && git push origin v2.0.0" }), fauxAssistantMessage("pushed")]);
+    return { harness, submit: async () => (await worker()).submit({ type: "input", content: "tag" }, C) };
+  };
+  const session = (withUi = ui) => handlers.session_start({}, { hasUI: true, ui: withUi, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
+  return { handlers, host, parkedWorker, session };
+};
+
+test("a prompt that fails to open is shown again on the next refresh, and the failure is told", async () => {
+  const widgets: unknown[] = [], notices: string[] = [];
+  let selects = 0;
+  const ui = {
+    select: async () => { selects++; if (selects === 1) throw new Error("This extension ctx is stale"); return "Later (/guards-approve)"; },
+    input: async () => "", notify: (text: string) => notices.push(text), setWidget: (_key: string, lines?: string[]) => widgets.push(lines), setStatus: () => {},
+  };
+  const { handlers, host, parkedWorker, session } = await reproStart("stale-select", ui);
+  session();
+  const { harness, submit } = await parkedWorker();
+  host.opened("stale-select", harness, defineSignal);
+  await submit();
+  try {
+    while (!host.pending("stale-select")[0] || selects < 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(widgets.some((lines) => Array.isArray(lines) && /Workers waiting for approval/.test(lines[0])), "the widget lists the parked call");
+    // Any later refresh (a hold on the host's own view released) asks again.
+    host.watch("stale-select")();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(selects, 2, "the call is asked again after its prompt failed to open");
+    assert.ok(notices.some((text) => /stale/.test(text)), "the failure is shown, not swallowed");
+  } finally {
+    const [parked] = host.pending("stale-select");
+    if (parked) await host.decide("stale-select", parked.taskId, false);
+    host.closed("stale-select");
+    handlers.session_shutdown({});
+    await harness.close(C);
+  }
+});
+
+test("a call parked before the session starts is asked once it starts", async () => {
+  const titles: string[] = [];
+  const ui = { select: async (title: string) => { titles.push(title); return "Later (/guards-approve)"; }, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const { handlers, host, parkedWorker, session } = await reproStart("early-park", ui);
+  const { harness, submit } = await parkedWorker();
+  host.opened("early-park", harness, defineSignal);
+  await submit();
+  while (!host.pending("early-park")[0]) await new Promise((resolve) => setTimeout(resolve, 10));
+  session();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(titles.length, 1);
+  const [parked] = host.pending("early-park");
+  assert.equal(await host.decide("early-park", parked.taskId, false), "delivered");
+  host.closed("early-park");
+  handlers.session_shutdown({});
+  await harness.close(C);
+});
+

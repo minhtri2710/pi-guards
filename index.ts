@@ -137,8 +137,10 @@ export default function (pi: ExtensionAPI) {
       } catch { asked.delete(key); told.delete(key); }
       return;
     }
-    const prompts = ui;
     void queue(async (life) => {
+      // The UI of the live session when the turn comes, not of the one that queued it.
+      const prompts = ui;
+      if (!prompts) { asked.delete(key); return; }
       // A turn skipped for a host's own view is forgotten, so it is asked again once the view closes.
       if (watched.has(item.host)) { asked.delete(key); return; }
       if (answered.has(key)) return;
@@ -166,7 +168,13 @@ export default function (pi: ExtensionAPI) {
       } finally {
         if (prompting.get(key) === own) prompting.delete(key);
       }
-    }).catch(() => {});
+    }).catch((error) => {
+      // A prompt that could not open (a stale ctx after a reload or session replacement, a throwing UI) was never
+      // asked: forget it so the next refresh asks again, and say so; the widget alone would hide the failure.
+      asked.delete(key);
+      prompting.delete(key);
+      try { ui?.notify(`pi-guards: could not ask about ${id(item)}: ${plain(error instanceof Error ? error.message : String(error))}. It stays parked: /guards-approve ${id(item)} or /guards-deny ${id(item)} [reason].`, "error"); } catch {}
+    });
   }
   // True when this attached a new watch; reopening the same Harness, as each teamwork command does, changes nothing.
   const follow = async (host: string, harness: Harness, signals: typeof defineSignal) => {
