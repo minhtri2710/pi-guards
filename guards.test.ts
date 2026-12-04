@@ -12,8 +12,8 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { Type } from "typebox";
 import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPending, type ApprovalRequest } from "./approval.ts";
-import { bashWritesFiles, commandKeys, fileRisk, ALWAYS_ASK, HARD_REASONS, riskOf } from "./risk.ts";
-import { guardInit, type GuardConfig } from "./config.ts";
+import { bashWritesFiles, commandKeys, fileRisk, ALWAYS_ASK, FILE_TARGET_REASONS, HARD_REASONS, riskOf } from "./risk.ts";
+import { editedThisRun, guardInit, type GuardConfig } from "./config.ts";
 import { ALLOW_FLOOR, createJevJudge } from "./judge.ts";
 import { createAgentJudge, parseVerdict, readAgentModel, readDecisionModel, readJudgeAlwaysAsk, readReviewModel, writeSetting } from "./agent.ts";
 import { createReviewExtension, revision } from "./review.ts";
@@ -2418,5 +2418,38 @@ test("a call parked before the session starts is asked once it starts", async ()
   host.closed("early-park");
   handlers.session_shutdown({});
   await harness.close(C);
+});
+
+
+test("a file-target reason is not hidden by a milder one, so no session key clears it", () => {
+  const reason = riskOf("rm -rf node_modules; rm -rf ~/Documents");
+  assert.ok(reason !== undefined && FILE_TARGET_REASONS.has(reason), String(reason));
+});
+
+test("commandKeys keeps the group or runner word, so one allowed command does not clear its destructive sibling", () => {
+  assert.notDeepEqual(commandKeys("gh repo create x"), commandKeys("gh repo delete x --yes"));
+  assert.deepEqual(commandKeys("gh repo delete x --yes"), ["gh repo delete"]);
+  assert.deepEqual(commandKeys("aws ec2 terminate-instances --instance-ids i-1"), ["aws ec2 terminate-instances"]);
+  assert.deepEqual(commandKeys("npm run deploy:prod"), ["npm run deploy:prod"]);
+  assert.deepEqual(commandKeys("docker system prune -f"), ["docker system prune"]);
+  assert.deepEqual(commandKeys("docker push img"), ["docker push"]);
+  for (const bare of ["gh repo", "gh --version", "npm run", "npm run --silent x", "aws ec2"]) assert.equal(commandKeys(bare), undefined, bare);
+});
+
+test("powershell and powershell.exe are flagged like pwsh", () => {
+  for (const program of ["pwsh", "powershell", "powershell.exe", "PowerShell.EXE", "pwsh.exe"]) assert.ok(riskOf(`${program} -Command 'git push'`), program);
+});
+
+test("a bash call that failed still counts as an edit when it writes files", async () => {
+  const run = async (entries: unknown[]) => editedThisRun({
+    snapshot: async () => ({ run: { first: 1 } }),
+    conversationId: "c",
+    entries: async () => ({ items: entries, next: undefined }),
+  } as never, C);
+  const call = { model: [{ role: "assistant", content: [{ type: "toolCall", id: "t1", name: "bash", arguments: { command: "echo hi > out.txt" } }] }], kind: "pi.assistant" };
+  const result = (isError: boolean, toolName = "bash") => ({ model: [{ role: "toolResult", toolName, toolCallId: "t1", isError }], kind: "pi.tool-result" });
+  assert.equal(await run([call, result(true)]), true);
+  assert.equal(await run([result(true), call]), true);
+  assert.equal(await run([call, result(true, "write")]), false);
 });
 

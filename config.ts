@@ -49,7 +49,7 @@ export async function editedThisRun(api: HookApi, context: Context) {
   // A run records its first entry at its first tool-calling answer; without one it called no tool.
   if (first === undefined) return false;
   const bashCommands = new Map<string, string>();
-  const okBashIds = new Set<string>();
+  const resultBashIds = new Set<string>();
   let cursor;
   do {
     const page = await api.entries({ minEntryId: first, order: "ascending" }, 500, cursor, context);
@@ -59,18 +59,19 @@ export async function editedThisRun(api: HookApi, context: Context) {
         // A script's nested calls leave no entries of their own, only rows in its result's details; a row that succeeded counts even when the script then failed.
         const rows = (message.details as { calls?: { name?: unknown; args?: unknown; status?: unknown }[] } | undefined)?.calls;
         if (rows?.some((row) => row.status === "ok" && (EDIT_TOOLS.has(String(row.name)) || (row.name === "bash" && nestedBashWrites(row.args))))) return true;
-      } else if (ToolResultEntry.is(entry) && message?.role === "toolResult" && !message.isError) {
-        if (EDIT_TOOLS.has(message.toolName)) return true;
+      } else if (ToolResultEntry.is(entry) && message?.role === "toolResult") {
+        // A failed bash call may still have written files; a failed edit or write did not.
+        if (!message.isError && EDIT_TOOLS.has(message.toolName)) return true;
         if (message.toolName === "bash" && typeof message.toolCallId === "string") {
           const cmd = bashCommands.get(message.toolCallId);
           if (cmd !== undefined) { if (bashWritesFiles(cmd)) return true; }
-          else okBashIds.add(message.toolCallId);
+          else resultBashIds.add(message.toolCallId);
         }
       } else if (message?.role === "assistant" && Array.isArray(message.content)) {
         for (const part of message.content) {
           if (part.type === "toolCall" && part.name === "bash" && typeof part.id === "string") {
             const cmd = String((part.arguments as { command?: unknown } | undefined)?.command ?? "");
-            if (okBashIds.has(part.id)) { if (bashWritesFiles(cmd)) return true; }
+            if (resultBashIds.has(part.id)) { if (bashWritesFiles(cmd)) return true; }
             else bashCommands.set(part.id, cmd);
           }
         }

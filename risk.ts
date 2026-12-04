@@ -115,7 +115,7 @@ const INTERPRETERS: readonly [RegExp, RegExp][] = [
   [/^ruby$/, /^-[A-Za-z]*e/],
   [/^php$/, /^-r/],
   [/^(?:lua|osascript|Rscript)$/, /^-e/],
-  [/^pwsh$/, /^-(?:c|Command|EncodedCommand)$/i],
+  [/^(?:pwsh|powershell)$/i, /^-(?:c|Command|EncodedCommand)$/i],
 ];
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "coproc"]);
 // `+=` appends, and is an assignment prefix as `=` is.
@@ -254,7 +254,8 @@ const sshTakesValue = (arg: string) => { const found = /^-[a-zA-Z]*?([BbcDEeFIiJ
 const BUDGET = 2_000;
 let budget = BUDGET;
 
-const interpreterOf = (name: string) => INTERPRETERS.find(([program]) => program.test(name));
+// Windows spells programs with .exe in any case: PowerShell.EXE is powershell.
+const interpreterOf = (name: string) => INTERPRETERS.find(([program]) => program.test(name.replace(/\.exe$/i, "")));
 
 /**
  * Splits shell text into simple commands, at `; & | ( )`, newlines, `$(...)`, `<(...)` and backticks. Quotes and heredoc
@@ -1410,18 +1411,29 @@ export function riskOf(command: string, directory?: string): string | undefined 
   // Nesting deep enough to exhaust the stack is too complex to check, never a pass.
   try { reasons = risks(command, cwd); } catch (error) { if (error instanceof RangeError) return "command too complex to check"; throw error; }
   // A person-only reason first, so a clearable hard one earlier in the text never hides it from the judges.
-  return reasons.find((reason) => ALWAYS_ASK.has(reason)) ?? reasons.find((reason) => HARD_REASONS.has(reason)) ?? reasons[0];
+  // A file-target reason comes next: it is what keeps a session key from clearing the command.
+  return reasons.find((reason) => ALWAYS_ASK.has(reason)) ?? reasons.find((reason) => HARD_REASONS.has(reason)) ?? reasons.find((reason) => FILE_TARGET_REASONS.has(reason)) ?? reasons[0];
 }
 
 /** Programs whose first word after the name picks what they do (`git push`, `npm publish`): that word belongs to the key. */
 const SUBCOMMANDS = new Set(["git", "gh", "glab", "npm", "pnpm", "yarn", "bun", "npx", "cargo", "go", "docker", "podman", "kubectl", "helm", "terraform", "tofu", "gcloud", "aws", "az", "brew", "pip", "pip3", "uv", "poetry", "deno", "make", "just", "systemctl", "launchctl", "apt", "apt-get", "dnf", "yum", "pacman", "gem", "bundle", "mvn", "gradle"]);
+
+/** Programs whose first word is a group or runner, so the word after it picks what runs (`gh repo delete`, `npm run deploy:prod`): it joins the key. A set limits that to those first words; no set takes any. */
+const DOCKER_GROUPS = new Set(["image", "volume", "system", "compose", "container", "network"]);
+const RUN = new Set(["run"]);
+const GROUPED = new Map<string, ReadonlySet<string> | undefined>([
+  ["gh", undefined], ["glab", undefined], ["aws", undefined], ["gcloud", undefined], ["az", undefined],
+  ["docker", DOCKER_GROUPS], ["podman", DOCKER_GROUPS],
+  ["npm", RUN], ["pnpm", RUN], ["yarn", RUN], ["bun", RUN],
+]);
 
 /**
  * What a person allows when they allow a command for the session: each simple command as its program, plus the
  * subcommand for programs that have one (`git push`, `rm`), arguments left out. Undefined when the text cannot be
  * read that way, so it is allowed only as the exact text: an unclosed or complex text, a wrapper this cannot peel,
  * a script, a shell or interpreter, a runner, an assignment or keyword before the program, a computed word, or an
- * option between a subcommand program and its subcommand (`git -C x push`).
+ * option between a subcommand program and its subcommand (`git -C x push`). A group or runner program (`gh repo delete`,
+ * `npm run deploy`) keeps its next word too, and is exact text only when that word is missing or an option.
  */
 export function commandKeys(command: string): string[] | undefined {
   const { commands, closed, complex } = lex(command.replaceAll(LITERAL, ""), 0);
@@ -1441,6 +1453,12 @@ export function commandKeys(command: string): string[] | undefined {
     if (next?.includes("/")) return undefined;
     if (!SUBCOMMANDS.has(program) || next === undefined) { keys.add(program); continue; }
     if (next.startsWith("-")) return undefined;
+    if (GROUPED.has(program) && (GROUPED.get(program)?.has(next) ?? true)) {
+      const third = words[2];
+      if (third === undefined || third.startsWith("-") || third.includes("/")) return undefined;
+      keys.add(`${program} ${next} ${third}`);
+      continue;
+    }
     keys.add(`${program} ${next}`);
   }
   return [...keys];
