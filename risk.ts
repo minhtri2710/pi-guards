@@ -175,10 +175,13 @@ const linked = (paths: readonly string[]) => paths.flatMap((path) => { try { con
 // A target xargs reads from its input may be any file.
 const writesHome = (written: string, cwd: Cwd) => {
   const target = normalized(written);
-  if (target.includes(XARGS_INPUT) || homeConfig(target)) return true;
+  if (target.includes(XARGS_INPUT)) return true;
+  // A path counts through the symlinks it follows: a link in the workspace to ~/.zshrc is not the workspace's own.
+  const own = (path: string) => { try { return path.startsWith("/") && ownWorkspace(real(path), workspace); } catch { return false; } };
+  if (homeConfig(target) && !own(target)) return true;
   const named = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : "");
   const paths = [...named.filter(Boolean), ...linked(named.filter((path) => path.startsWith("/")))];
-  if (paths.some(homeConfig)) return true;
+  if (paths.some((path) => homeConfig(path) && !own(path))) return true;
   return !/^(?:\/|~|\$)/.test(target) && cwd.some((dir) => !dir && /^\.[^./]/.test(target));
 };
 /**
@@ -229,6 +232,16 @@ const writesOutside = (written: string, cwd: Cwd) => {
     try { file = real(resolve(dir, target)); } catch { return true; }
     return !file.startsWith("/dev/") && existsSync(file) && !within(workspace, file) && !temp.some((root) => root !== sep && within(root, file)) && !inRepo(file);
   });
+};
+/**
+ * A path in the workspace is not home config, however hidden its parent: the rule has two exceptions, a workspace that
+ * contains home (home itself) and one that is a first-level hidden home directory (`~/.ssh`, `~/.config`).
+ */
+const ownWorkspace = (path: string, ws: string) => {
+  if (!ws || !withinFolded(ws, path)) return false;
+  if (!process.env.HOME) return true;
+  const home = real(process.env.HOME);
+  return !withinFolded(ws, home) && !(withinFolded(home, ws) && /^\.[^/]*$/.test(ws.slice(home.length + 1)));
 };
 const homeConfig = (target: string) => {
   const home = process.env.HOME?.replace(/\/*$/, "");
@@ -1527,7 +1540,7 @@ export function fileRisk(tool: string, path: string, directory?: string): string
   if (DEVICE.test(file)) return "disk or system command";
   if (SYSTEM_DIR.test(file)) return SYSTEM_FILE;
   if (file.split(sep).some(isMetadata)) return METADATA_REASON;
-  if (home && withinFolded(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "")) return HOME_CONFIG;
+  if (home && withinFolded(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "") && !ownWorkspace(file, cwd)) return HOME_CONFIG;
   const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
   if (temp.some((dir) => dir !== sep && within(dir, file)) || within(cwd, file)) return undefined;
   if (file.split(sep).some((part) => /^\.[^.]/.test(part))) return EDIT_HIDDEN;

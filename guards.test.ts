@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2451,5 +2451,34 @@ test("a bash call that failed still counts as an edit when it writes files", asy
   assert.equal(await run([call, result(true)]), true);
   assert.equal(await run([result(true), call]), true);
   assert.equal(await run([call, result(true, "write")]), false);
+});
+
+
+test("a workspace deep under a hidden home directory is not home config", async () => {
+  const saved = process.env.HOME;
+  const home = realpathSync(await mkdtemp(join(tmpdir(), "guards-home-")));
+  const ws = join(home, ".tool", "worktree");
+  try {
+    await mkdir(join(ws, ".git"), { recursive: true });
+    await mkdir(join(home, ".ssh"));
+    await writeFile(join(ws, "notes.txt"), "x");
+    await writeFile(join(home, ".zshrc"), "x");
+    await writeFile(join(home, ".ssh", "config"), "x");
+    await symlink(join(home, ".zshrc"), join(ws, "rc"));
+    process.env.HOME = home;
+    const HOME_CONFIG = "changing a home config file";
+    for (const tool of ["edit", "write"]) assert.equal(fileRisk(tool, join(ws, "notes.txt"), ws), undefined, tool);
+    assert.notEqual(riskOf("echo x > notes.txt", ws), HOME_CONFIG);
+    assert.notEqual(riskOf("echo x > " + join(ws, "notes.txt"), ws), HOME_CONFIG);
+    assert.equal(riskOf("echo x > ~/.zshrc", ws), HOME_CONFIG);
+    assert.equal(fileRisk("edit", join(home, ".zshrc"), ws), HOME_CONFIG);
+    assert.equal(riskOf("echo x > rc", ws), HOME_CONFIG, "a link to home config");
+    assert.equal(fileRisk("edit", join(ws, ".git", "config"), ws), "changing VCS metadata or agent config");
+    assert.equal(fileRisk("edit", join(home, ".zshrc"), home), HOME_CONFIG, "home itself");
+    assert.equal(fileRisk("edit", join(home, ".ssh", "config"), join(home, ".ssh")), HOME_CONFIG, "a first-level hidden directory");
+  } finally {
+    process.env.HOME = saved;
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
