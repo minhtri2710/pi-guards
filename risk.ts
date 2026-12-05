@@ -36,7 +36,7 @@ const RISKY: readonly [RegExp, string][] = [
   [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, "privilege escalation"],
   [/^(?:mkfs\S*|shutdown|reboot|halt|poweroff|diskutil|fdisk|launchctl|systemctl)\b/, "disk or system command"],
   // Every pr, issue, repo, gist and label subcommand but the ones that only read or change the local checkout.
-  [/^gh\s+(?:release|secret|variable|workflow\s+run|run\s+(?:cancel|rerun|delete)|(?:pr|issue|repo|gist|label)\s+(?!(?:list|view|status|diff|checks|clone|checkout)(?:\s|$))\S)/, "publishing or remote change"],
+  [/^gh\s+(?:release|secret|variable|workflow\s+run|run\s+(?:cancel|rerun|delete)|pr\s+(?:merge|close|reopen|ready|lock)|issue\s+(?:delete|transfer|close|lock)|repo\s+(?:create|delete|edit|rename|archive|unarchive|fork|sync)|gist\s+delete|label\s+delete)\b/, "publishing or remote change"],
   [risky(String.raw`^(?:cargo<opts>\s+(?:publish|yank|owner)|twine<opts>\s+upload|gem<opts>\s+push|(?:docker|podman)<opts>\s+(?:push|image\s+push|manifest\s+push)|(?:terraform|tofu)<opts>\s+(?:apply|destroy|import|taint|state\s+(?:rm|mv|push))|pulumi<opts>\s+(?:up|destroy)|vercel(?:<opts>\s+(?:deploy|--prod|rm|remove|promote|rollback|alias)|$)|(?:netlify|fly|flyctl|firebase|wrangler)<opts>\s+(?:deploy|publish|delete))\b`), "publishing or remote change"],
   [/^(?:crontab(?!\s+-l$)|defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)|nvram|csrutil|spctl|tccutil|pmset|networksetup|systemsetup|dscl|kextload|kextunload|sysctl\s+-w)\b/, "disk or system command"],
   [/^(?:(?:npm|pnpm|bun)(?=.*\s(?:-g|--global|--location(?:=|\s+)global)(?:\s|$))(?:\s+-\S+(?:\s+global)?)*\s+(?:i|install|add|uninstall|un|rm|remove|update|up|link)\b|yarn\s+global\s|brew\s+(?:install|uninstall|remove|reinstall|upgrade|tap|untap|link|unlink|services)\b|port\s+(?:install|uninstall)\b|cargo\s+install\b|pipx\s+(?:install|uninstall|inject|upgrade)\b|uv\s+tool\s+(?:install|uninstall|upgrade)\b|gem\s+(?:install|uninstall)\b|go\s+install\s+\S*@|pip3?\s+install\b.*\s(?:--user|--break-system-packages)\b)/, "installing system-wide"],
@@ -50,7 +50,6 @@ const RISKY: readonly [RegExp, string][] = [
   [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`, "i"), "privilege escalation"],
   [risky(String.raw`^(?:docker|podman)<opts>\s+(?:(?:system|volume|image|container|network|builder)\s+prune|volume\s+rm|compose<opts>\s+down\b.*\s(?:-v|--volumes)\b)`), "deleting data"],
   [/^(?:dropdb|dropuser)\b|^redis-cli\b.*\s(?:flushall|flushdb)\b|^(?:psql|mysql|mariadb|sqlite3)\b.*\b(?:drop\s+(?:table|database|schema)|truncate\s|delete\s+from)\b/i, "deleting data"],
-  [/^(?:kill|pkill|killall)\b/, "killing processes"],
   [/^alias\b/, "defining an alias"],
 ];
 /** Destructive statements a database client reads from a heredoc or here-string: the argument-only pattern in RISKY cannot see them. */
@@ -104,19 +103,8 @@ const RUNNERS: Readonly<Record<string, readonly string[]>> = {
   tmux: ["new-session", "new", "new-window", "neww", "split-window", "splitw", "send-keys", "send", "respawn-pane", "run-shell", "run"], screen: [""], dtach: [""], abduco: [""], expect: [""],
   op: ["run"], "aws-vault": ["exec"], doppler: ["run"], infisical: ["run"], envchain: [""], chamber: ["exec"], "with-contenv": [""], "s6-setuidgid": [""], "su-exec": [""], gosu: [""], setpriv: [""],
 };
-/** Interpreters, with the arguments that hand them code on the command line. */
-const INTERPRETERS: readonly [RegExp, RegExp][] = [
-  // A code argument may follow its flag in the same word once quotes are gone: `-c"..."`, `--eval=...`.
-  [/^python[\d.]*$/, /^-[A-Za-z]*c/],
-  [/^(?:node|nodejs|bun)$/, /^(?:-[ep]|--eval(?:=|$)|--print(?:=|$))/],
-  // deno's code flag is its subcommand, checked where its words are read.
-  [/^deno$/, /^$/],
-  [/^perl$/, /^-[A-Za-z]*[eE]/],
-  [/^ruby$/, /^-[A-Za-z]*e/],
-  [/^php$/, /^-r/],
-  [/^(?:lua|osascript|Rscript)$/, /^-e/],
-  [/^(?:pwsh|powershell)$/i, /^-(?:c|Command|EncodedCommand)$/i],
-];
+/** Interpreters: programs that run the code they read from a script, their input or a substitution. */
+const INTERPRETERS = [/^python[\d.]*$/, /^(?:node|nodejs|bun)$/, /^deno$/, /^perl$/, /^ruby$/, /^php$/, /^(?:lua|osascript|Rscript)$/, /^(?:pwsh|powershell)$/i];
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "coproc"]);
 // `+=` appends, and is an assignment prefix as `=` is.
 const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
@@ -268,7 +256,7 @@ const BUDGET = 2_000;
 let budget = BUDGET;
 
 // Windows spells programs with .exe in any case: PowerShell.EXE is powershell.
-const interpreterOf = (name: string) => INTERPRETERS.find(([program]) => program.test(name.replace(/\.exe$/i, "")));
+const interpreterOf = (name: string) => INTERPRETERS.find((program) => program.test(name.replace(/\.exe$/i, "")));
 
 /**
  * Splits shell text into simple commands, at `; & | ( )`, newlines, `$(...)`, `<(...)` and backticks. Quotes and heredoc
@@ -721,7 +709,24 @@ function insideTemp(target: string) {
   return rest !== "" && rest !== "." && rest !== ".." && !rest.includes("/") && !rest.includes("~") && !computed(rest);
 }
 
-function rmRisk(args: readonly string[]) {
+/**
+ * True when every directory the command may run in resolves `target`, a literal path with no `..`, to a place inside the
+ * workspace that holds no VCS metadata. The workspace itself counts only with `root`. Links are followed, so one that leads
+ * out of the workspace is outside.
+ */
+function inWorkspace(target: string, cwd: Cwd, root = false) {
+  const path = normalized(target);
+  if (!path || computed(path) || /^[^/]*:/.test(path) || path.split("/").includes("..") || cwd.length === 0) return false;
+  return cwd.every((dir) => {
+    if (!dir) return false;
+    let file: string;
+    try { file = real(resolve(dir, path)); } catch { return false; }
+    if (!ownWorkspace(file, workspace)) return false;
+    return file === workspace ? root : !file.slice(workspace.length + 1).split(sep).some(isMetadata);
+  });
+}
+
+function rmRisk(args: readonly string[], cwd: Cwd) {
   const targets: string[] = [];
   let forced = false, operands = false;
   for (let index = 0; index < args.length; index++) {
@@ -731,15 +736,14 @@ function rmRisk(args: readonly string[]) {
     else if (!operands && arg.startsWith("-")) forced ||= /^-[a-zA-Z]*[rRf]/.test(arg) || computed(arg) || names(arg, "--recursive", "--force");
     else targets.push(arg);
   }
-  // Removing scratch entries under the temp directory is routine; any other target still needs a person.
-  if (forced && !(targets.length && targets.every(insideTemp))) return "recursive or forced rm";
+  // Removing scratch entries under the temp directory, or a named path inside the workspace, is routine; any other target still needs a person.
+  const routine = (target: string) => insideTemp(target) || inWorkspace(target, cwd);
+  if (forced && !(targets.length && targets.every(routine))) return "recursive or forced rm";
   // An expansion or glob may become `-rf` or several paths when it runs.
-  if (targets.some((target) => computed(target) && !insideTemp(target))) return "rm with computed arguments";
+  if (targets.some((target) => computed(target) && !routine(target))) return "rm with computed arguments";
   return undefined;
 }
 
-/** True when `arg` is `long` or an abbreviation of it git still reads unambiguously (`--work`), at least `min` characters. */
-const prefixOf = (arg: string, long: string, min: number) => arg.length >= min && long.startsWith(arg);
 function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   let index = 0, config = false;
   while (index < args.length && args[index].startsWith("-")) {
@@ -751,7 +755,6 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   const sub = args[index], rest = args.slice(index + 1);
   if (sub === undefined) return config ? ["git with inline config"] : [];
   if (computed(sub)) return ["command hidden in an expansion"];
-  if (sub === "push") return ["pushing to a remote"];
   // Settings such as `core.sshCommand`, `core.pager` or an alias run commands of their own.
   const inline = config ? ["git with inline config"] : [];
   if (!GIT_KNOWN.has(sub)) return [config ? "git with inline config" : "unrecognized git command"];
@@ -764,27 +767,20 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   const named = (...longs: string[]) => rest.some((arg) => names(arg, ...longs));
   // Short flags of every word, so `-df` counts as `-d -f`.
   // A flag that takes a value ends its word (`-Bfeat`, `-e*.log`), so the value letters are no flags.
-  const valueFlag = sub === "clean" ? "e" : /^(?:checkout|switch)$/.test(sub) ? "bBcC" : "";
+  const valueFlag = sub === "clean" ? "e" : sub === "push" ? "o" : /^(?:checkout|switch)$/.test(sub) ? "bBcC" : "";
   const flags = rest.flatMap((arg) => { if (!/^-[a-zA-Z]/.test(arg)) return []; let letters = ""; for (const c of arg.slice(1)) { if (!/[a-zA-Z]/.test(c)) break; letters += c; if (valueFlag.includes(c)) break; } return [letters]; }).join("");
   // An ANSI-C quoted flag (`$'--\x68ard'`) may spell any flag.
-  if (/^(?:reset|clean|checkout|switch|branch|restore|stash)$/.test(sub) && has(/^\$-/)) return ["history-changing git command"];
+  if (/^(?:reset|clean|checkout|switch|push)$/.test(sub) && has(/^\$-/)) return ["history-changing git command"];
   const forced = flags.includes("f") || named("--force");
   // Expiring the reflog or pruning now drops the commits a reset or rebase would otherwise leave recoverable.
   if ((sub === "reflog" && /^(?:expire|delete)$/.test(rest[0] ?? "")) || (sub === "gc" && has(/^--prune=(?:now|all)$/))) return ["history-changing git command"];
-  // Moving an existing branch (`branch -f`, `switch -C`, `checkout -B`) drops the commits only it held.
-  if (sub === "rebase" || (sub === "reset" && named("--hard", "--merge", "--keep")) || (sub === "clean" && forced)
-    || (sub === "branch" && (/[DMC]/.test(flags) || forced)) || ((sub === "switch" || sub === "checkout") && (/[CB]/.test(flags) || named("--force-create")))) return ["history-changing git command"];
+  if ((sub === "reset" && named("--hard", "--merge", "--keep")) || (sub === "clean" && forced)) return ["history-changing git command"];
+  // Only a push that rewrites or deletes remote refs counts: a forced one, a `+` or `:` refspec, `--delete`, `--mirror`, `--prune`.
+  if (sub === "push" && (forced || flags.includes("d") || named("--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune") || rest.some((arg) => /^[+:]/.test(arg)))) return ["pushing to a remote"];
   // A setting such as core.fsmonitor, core.hooksPath or an alias runs commands in later, ordinary git commands.
   // `git config get` and `list` (git 2.46+) only read.
   if (sub === "config" && !/^(?:get|list)$/.test(rest[0] ?? "") && !has(/^(?:--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|--name-only)$/) && rest.filter((arg) => !arg.startsWith("-")).length >= 2) return ["changing git config"];
-  if ((sub === "checkout" && (has(/^(?:--|\.)$/) || flags.includes("f") || named("--force"))) || (sub === "switch" && (flags.includes("f") || named("--force", "--discard-changes")))
-    || (sub === "restore" && !(rest.some((arg) => arg === "-S" || prefixOf(arg, "--staged", 4)) && !rest.some((arg) => arg === "-W" || prefixOf(arg, "--worktree", 3)))) || (sub === "stash" && /^(?:drop|clear)$/.test(rest[0] ?? "")) || (sub === "worktree" && rest[0] === "remove" && forced)) return ["discarding uncommitted changes"];
-  // `checkout <tree-ish> <path>` and `checkout <path>` overwrite the path's uncommitted changes, as `restore` does.
-  // shortcut: a lone operand counts as a path only when one of that name exists where the command starts; `git -C dir` is not followed.
-  if (sub === "checkout" && !/[bBt]/.test(flags) && !named("--orphan", "--track", "--detach")) {
-    const paths = rest.filter((arg) => !arg.startsWith("-"));
-    if (paths.length > 1 || paths.some((path) => cwd.some((dir) => dir !== "" && existsSync(resolve(dir, path))))) return ["discarding uncommitted changes"];
-  }
+  if ((sub === "checkout" && (flags.includes("f") || named("--force"))) || (sub === "switch" && (flags.includes("f") || named("--force", "--discard-changes")))) return ["discarding uncommitted changes"];
   return [];
 }
 
@@ -940,22 +936,6 @@ function ownOptions(program: string, args: readonly string[]) {
     if (valuedOption(program, arg)) index++;
   }
   return { options: args, script: undefined };
-}
-/**
- * An interpreter`s options read as if each long option it does not know took the next word as its value, so a code flag
- * after one is still seen (`node --icu-data-dir /tmp -e x`).
- * shortcut: a word with a file extension is taken for the script, not the value; `--opt app.js -p 1` passes, as app.js is the script.
- */
-function looseOptions(program: string, args: readonly string[]) {
-  if (SHELLS.has(program) || program === "deno") return [];
-  const options: string[] = [];
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index], next = args[index + 1];
-    if (arg === "--" || arg === "-" || (!arg.startsWith("-") && !arg.startsWith("+"))) break;
-    options.push(arg);
-    if (valuedOption(program, arg) || (/^--[^=]+$/.test(arg) && next !== undefined && !next.startsWith("-") && !/\.\w+$/.test(next))) index++;
-  }
-  return options;
 }
 /** True when a shell or interpreter reads its code from its input: no script operand, or `-`, `/dev/stdin`, `sh -s`. */
 function readsInput(words: readonly string[], program: string) {
@@ -1233,14 +1213,14 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   if (!name) return reasons;
   if (--budget < 0) return ["command too complex to check"];
   if (computed(name) && name !== "[" && name !== "[[") return ["command hidden in an expansion"];
-  if (name === "rm") { const risk = rmRisk(args); if (risk) reasons.push(risk); }
+  if (name === "rm") { const risk = rmRisk(args, cwd); if (risk) reasons.push(risk); }
   else if (name === "git") reasons.push(...gitRisk(args, cwd));
   if (/^(?:psql|mysql|mariadb|sqlite3|redis-cli)$/.test(name) && heredocs.some((body) => DELETING_STDIN.test(body))) reasons.push("deleting data");
   const hit = RISKY.find(([pattern]) => pattern.test([name, ...args].join(" ")))?.[1];
   if (hit) reasons.push(hit);
-  if ((name === "chmod" || name === "chown" || name === "chgrp") && args.some((arg) => /^-[a-zA-Z]*R/.test(arg) || names(arg, "--recursive"))) reasons.push("recursive permission change");
-  // `--del` is rsync's short name for `--delete-during`.
-  if (name === "rsync" && args.some((arg) => /^--(?:del$|delete|remove-source-files)/.test(arg))) reasons.push("recursive or forced rm");
+  if ((name === "chmod" || name === "chown" || name === "chgrp") && args.some((arg) => /^-[a-zA-Z]*R/.test(arg) || names(arg, "--recursive")) && !(operands.length > 1 && operands.slice(1).every((target) => inWorkspace(target, cwd, true)))) reasons.push("recursive permission change");
+  // `--del` is rsync's short name for `--delete-during`. What it deletes is in the destination, the last operand.
+  if (name === "rsync" && args.some((arg) => /^--(?:del$|delete|remove-source-files)/.test(arg)) && !inWorkspace(copyOperands(name, args).at(-1) ?? "", cwd)) reasons.push("recursive or forced rm");
   // `publish` as the subcommand, past options and the words that may be their values (`npm --otp 1 publish`) and yarn's
   // prefixes (`yarn workspace app npm publish`); a word after a script's name is the script's (`npm test -- --grep publish`).
   const optionLike = (word: string) => word.startsWith("-") || computed(word);
@@ -1251,7 +1231,6 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   if ((/^(?:scp|rsync)$/.test(name) && /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/.test((name === "rsync" ? copyOperands(name, args) : operands).at(-1) ?? "")) || (/^(?:nc|ncat|netcat|socat)$/.test(name) && (piped || words.slice(at + 1).some((word) => /^\d*<(?![<(])/.test(word)) || heredocs.length > 0))) reasons.push("publishing or remote change");
   reasons.push(...packageRisks(name, args, cwd));
   if (/^(?:deploy|release|publish)\b/.test(name)) reasons.push("may deploy or publish");
-  if (/^[gm]?awk$/.test(name) && args.some((arg) => /\bsystem\s*\(|\|\s*"|"\s*\|/.test(arg))) reasons.push("running inline code");
   if (/^(?:bsd|g)?tar$/.test(name) && args.some((arg) => names(arg, "--checkpoint-action", "--to-command", "--rmt-command", "--rsh-command"))) reasons.push("running inline code");
   if (/^g?make$/.test(name) && (heredocs.length > 0 || args.some((arg, index) => /^(?:-E|--eval(?:=|$))/.test(arg) || (/^(?:-f|--file|--makefile)$/.test(arg) && /^(?:-|\/dev\/stdin|\$\(\))$/.test(args[index + 1] ?? "")) || /^--(?:file|makefile)=(?:-|\/dev\/stdin|\$\(\))$/.test(arg) || /^-f(?:-|\/dev\/stdin|\$\(\))$/.test(arg)))) reasons.push("running inline code");
   if (/^python[\d.]*$/.test(name)) {
@@ -1265,21 +1244,21 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
       const mod = match[1] || args[index + 1] || "";
       const modArgs = args.slice(match[1] ? index + 1 : index + 2);
       if (computed(mod)) reasons.push("command hidden in an expansion");
-      else if (mod === "timeit" || mod === "code" || (mod === "pdb" && modArgs.some((item) => /^(?:-c|--command(?:=|$))/.test(item)))) reasons.push("running inline code");
       else if (mod === "pip") reasons.push(...commandRisks(["pip", ...modArgs], [], piped, cwd));
       break;
     }
   }
-  // A request that changes what it reaches (`curl -X DELETE`), unless it stays on this machine.
-  // shortcut: only a method given with -X counts; a POST implied by `-d` or `-F` passes, as API queries are routine. Count them if one is seen changing remote state.
-  if (name === "curl" && args.some((arg, index) => {
-    const method = /^(?:--request|-[a-zA-Z]*X)$/.test(arg) ? args[index + 1] ?? "" : arg.startsWith("--request=") ? arg.slice(10) : /^-[a-zA-Z]*?X./.test(arg) ? arg.replace(/^-[a-zA-Z]*?X/, "") : undefined;
-    return method !== undefined && !/^(?:get|head|options)$/i.test(method);
-  }) && fetchesRemote(words)) reasons.push("publishing or remote change");
-  // `gh api` sends GET unless told otherwise; fields make it a POST.
-  if (name === "gh" && args[0] === "api" && args.some((arg, index) => (/^(?:-X|--method)$/.test(arg) && !/^get$/i.test(args[index + 1] ?? "")) || /^(?:-X|--method=)(?!get$)/i.test(arg) && arg.length > 2 || /^(?:-[fF]|--field|--raw-field|--input)$/.test(arg) || /^(?:--field|--raw-field|--input)=/.test(arg) || /^-[fF]./.test(arg) || /^-[a-zA-Z]*?X(?!get$).+$/i.test(arg) || /^-[a-zA-Z]+$/.test(arg) && (/[fF]/.test(arg) || (arg.endsWith("X") && !/^get$/i.test(args[index + 1] ?? ""))))) reasons.push("publishing or remote change");
+  // A DELETE request to another machine: `curl -X DELETE` or `gh api -X DELETE`. Other methods (POST, PUT, PATCH) are routine API work.
+  const deleting = (long: string) => args.some((arg, index) => {
+    const method = arg === long || /^-[a-zA-Z]*X$/.test(arg) ? args[index + 1] ?? "" : arg.startsWith(long + "=") ? arg.slice(long.length + 1) : /^-[a-zA-Z]*?X./.test(arg) ? arg.replace(/^-[a-zA-Z]*?X/, "") : "";
+    return /^delete$/i.test(method);
+  });
+  if ((name === "curl" && deleting("--request") && fetchesRemote(words)) || (name === "gh" && args[0] === "api" && deleting("--method"))) reasons.push("publishing or remote change");
   if (name === "find") {
-    if (args.includes("-delete")) reasons.push("recursive or forced rm");
+    // The start points come before the first expression; none means `.`, the workspace root.
+    const expression = args.findIndex((arg) => /^[-!(]/.test(arg) && !/^-[HLP]$/.test(arg));
+    const starts = (expression < 0 ? args : args.slice(0, expression)).filter((arg) => !/^-[HLP]$/.test(arg));
+    if (args.includes("-delete") && !(starts.length > 0 && starts.every((target) => inWorkspace(target, cwd)))) reasons.push("recursive or forced rm");
     // `{}` becomes each path found, so the command acts on paths nobody listed, as a substitution's output does.
     for (let index = 0; index < args.length; index++) if (/^-(?:exec|execdir|ok|okdir)$/.test(args[index])) { const rest = args.slice(index + 1), end = rest.findIndex((arg) => arg === ";" || arg === "+"); reasons.push(...commandRisks((end < 0 ? rest : rest.slice(0, end)).map((arg) => arg === "{}" ? SUBSTITUTED : arg), [], false, /dir$/.test(args[index]) ? [""] : cwd)); }
   }
@@ -1291,7 +1270,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
     const value = /^(?:-r|--require|--import|--loader|--experimental-loader)$/.test(arg) ? options[index + 1] : /^(?:--require|--import|--loader|--experimental-loader)=/.test(arg) ? arg.slice(arg.indexOf("=") + 1) : undefined;
     return value !== undefined && /^(?:data:|https?:)/i.test(value);
   });
-  if (interpreter && (preload || (name === "deno" && denoArgs(args)[0] === "eval") || [...ownOptions(name, args).options, ...looseOptions(name, args)].some((arg) => interpreter[1].test(arg)) || heredocs.length > 0 || operands[0] === SUBSTITUTED || (fed && readsInput(args, name)))) reasons.push("running inline code");
+  if (interpreter && (preload || heredocs.length > 0 || operands[0] === SUBSTITUTED || (fed && readsInput(args, name)))) reasons.push("running inline code");
   if (SHELLS.has(name)) {
     // Code a shell reads from a pipe or a trailing `-c` is not on this line.
     // ssh runs what it reads when its only operand is the host.
@@ -1307,7 +1286,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
       while (host < args.length && args[host] !== "--" && args[host].startsWith("-")) host += sshTakesValue(args[host]) ? 2 : 1;
       if (args[host] === "--") host++;
       const remote = args.slice(host + 1).join(" ");
-      if (remote && risks(remote, cwd).length) reasons.push("publishing or remote change");
+      if (remote && risks(remote, [""]).length) reasons.push("publishing or remote change");
       // `-o ProxyCommand=...` and `LocalCommand` run on this machine, `RemoteCommand` on the other.
       for (let k = 0; k < args.length; k++) {
         const found = /^-[a-zA-Z]*o(.*)$/.exec(args[k]);
