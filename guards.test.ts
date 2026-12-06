@@ -755,10 +755,10 @@ test("a parked worker command is asked in the outer UI once, and the answer reac
   guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
   const prompts: string[] = [], dialogOptions: any[] = [];
   let answer = "Allow";
-  const ui = { select: async (title: string, options: string[], opts?: unknown) => { prompts.push(title); dialogOptions.push(opts); assert.deepEqual(options, ["Allow", "Deny", "Deny with a reason"]); return answer; }, input: async (_title: string, _placeholder?: string, opts?: unknown) => { dialogOptions.push(opts); return "after review"; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const ui = { select: async (title: string, options: string[], opts?: unknown) => { prompts.push(title); dialogOptions.push(opts); assert.deepEqual(options, ["Deny", "Allow", "Deny with a reason"]); return answer === "Enter" ? options[0] : answer; }, input: async (_title: string, _placeholder?: string, opts?: unknown) => { dialogOptions.push(opts); return "after review"; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
-  const { harness, worker } = await setup(host.extensions("ask-test")[0], [call("bash", { command: "rm -rf ../build" }), fauxAssistantMessage("removed"), call("bash", { command: "git push --force" }), fauxAssistantMessage("not pushed")]);
+  const { harness, worker } = await setup(host.extensions("ask-test")[0], [call("bash", { command: "rm -rf ../build" }), fauxAssistantMessage("removed"), call("bash", { command: "git push --force" }), fauxAssistantMessage("not pushed"), call("bash", { command: "git reset --hard HEAD" }), fauxAssistantMessage("not reset")]);
   host.opened("ask-test", harness, defineSignal);
   const first = await worker();
   assert.equal((await (await first.submit({ type: "input", content: "clean" }, C)).wait(C)).status, "done");
@@ -767,9 +767,14 @@ test("a parked worker command is asked in the outer UI once, and the answer reac
   await (await (await harness.conversation(first.id, C))!.submit({ type: "input", content: "push" }, C)).wait(C);
   assert.deepEqual(ran, ["rm -rf ../build"]);
   assert.match(await answerOf(harness, first.id), /denied this command: after review/);
-  assert.equal(prompts.length, 2);
+  // A stray Enter takes the first choice, which is Deny: the call is blocked.
+  answer = "Enter";
+  await (await (await harness.conversation(first.id, C))!.submit({ type: "input", content: "reset" }, C)).wait(C);
+  assert.deepEqual(ran, ["rm -rf ../build"]);
+  assert.match(await answerOf(harness, first.id), /A person denied this command\. Do not run it again/);
+  assert.equal(prompts.length, 3);
   // A worker waits for a person indefinitely: neither the choice nor the denial reason has a timeout.
-  assert.equal(dialogOptions.length, 3);
+  assert.equal(dialogOptions.length, 4);
   for (const opts of dialogOptions) assert.equal(opts.timeout, undefined);
   assert.match(prompts[0], /ask-test worker asks to run .*\nrm -rf \.\.\/build/);
   host.closed("ask-test");

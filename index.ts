@@ -146,8 +146,8 @@ export default function (pi: ExtensionAPI) {
       const own = new AbortController(), signal = AbortSignal.any([life, own.signal]);
       prompting.set(key, own);
       try {
-        // Esc (undefined) is Deny, with no note; only the signal (answered elsewhere, left the list, shutdown) answers nothing.
-        const choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${plain(item.request.advice)})` : ""}\n${shown(item.request.command)}`, [ALLOW, DENY, DENY_NOTE], { blockedKind: "permission", signal });
+        // Deny is first, so preselected: a stray Enter blocks. Esc (undefined) is Deny, with no note; only the signal (answered elsewhere, left the list, shutdown) answers nothing.
+        const choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${plain(item.request.advice)})` : ""}\n${shown(item.request.command)}`, [DENY, ALLOW, DENY_NOTE], { blockedKind: "permission", signal });
         if (signal.aborted) return;
         let rawNote: string | undefined;
         if (choice === DENY_NOTE) {
