@@ -2,11 +2,11 @@ import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
+import { GUARDS_KEY, type GuardsHost, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableForSession, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
 import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
-import { publishGuards, type ParkedCall } from "./registry.ts";
 import { ALWAYS_ASK, commandKeys, FILE_TARGET_REASONS, fileRisk, riskOf } from "./risk.ts";
 
 const CONFIRM_MS = 5 * 60 * 1000;
@@ -199,7 +199,7 @@ export default function (pi: ExtensionAPI) {
   };
   const byHost = new Map<string, Extension[]>();
 
-  publishGuards({
+  const host: GuardsHost = {
     version: 1,
     extensions: (host, options) => {
       const prefixes = options?.untrustedPrefixes ?? [], key = JSON.stringify([host, prefixes]);
@@ -226,7 +226,8 @@ export default function (pi: ExtensionAPI) {
         if (started) refresh();
       };
     },
-  });
+  };
+  (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = host;
 
   pi.on("session_start", (_event, ctx) => {
     ui = ctx.hasUI ? ctx.ui : undefined;

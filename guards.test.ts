@@ -15,6 +15,7 @@ import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPendin
 import { commandKeys, fileRisk, ALWAYS_ASK, FILE_TARGET_REASONS, HARD_REASONS, riskOf } from "./risk.ts";
 import { CALIBRATION_FILE, calibrationLine, createCalibrationLog, summarize } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
+import { WORKER_MCP_KEY } from "@minhtri2710/pi-durable-shared/guards-host";
 import { createAgentJudge, parseVerdict, readAgentModel, readDecisionModel, readCalibrationLog, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, writeSetting } from "./agent.ts";
 
 // Tests never read the real agent directory: the guard model is off unless a test configures one.
@@ -575,7 +576,7 @@ test("a worker's MCP tool call parks for a person when Jev asks and the review m
 });
 
 test("a worker's MCP tool its server marks read-only runs without parking", async () => {
-  const key = Symbol.for("pi-worker-mcp"), host = globalThis as Record<symbol, unknown>, saved = host[key];
+  const key = WORKER_MCP_KEY, host = globalThis as Record<symbol, unknown>, saved = host[key];
   host[key] = { readOnly: new Set(["mcp__docs__lookup"]) };
   try {
     mcpRan.length = 0;

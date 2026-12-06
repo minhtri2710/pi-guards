@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
 import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent.ts";
 import type { CalibrationInput } from "./calibration.ts";
+import { WORKER_MCP_KEY, type WorkerMcpState } from "@minhtri2710/pi-durable-shared/guards-host";
 import type { Judge, Verdict } from "./judge.ts";
 import { fileRisk, FILE_TOOLS, MCP_REASON, riskOf, strongest } from "./risk.ts";
 
@@ -56,8 +57,8 @@ const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow"]);
 export const repeatableForSession = (tool: string) => SHELL_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool);
 /** Pi names a server's tool `mcp__<server>__<tool>`; workers reach them only through pi-swarm and pi-teamwork's own connections. */
 const isMcpTool = (tool: string) => tool.startsWith("mcp__");
-/** A worker MCP tool its server marks `readOnlyHint`, as pi-swarm and pi-teamwork's connections publish them (mcp-tools.ts). */
-const isReadOnlyMcp = (tool: string) => ((globalThis as Record<symbol, { readOnly?: ReadonlySet<string> } | undefined>)[Symbol.for("pi-worker-mcp")]?.readOnly?.has(tool)) === true;
+/** A worker MCP tool its server marks `readOnlyHint`, as pi-swarm and pi-teamwork's connections publish them. */
+const isReadOnlyMcp = (tool: string) => ((globalThis as Record<symbol, WorkerMcpState | undefined>)[WORKER_MCP_KEY])?.readOnly?.has(tool) === true;
 const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || tool === "generate_image";
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; at: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
