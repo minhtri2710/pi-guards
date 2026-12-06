@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
-import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableForSession, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
+import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableForSession, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
 import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
@@ -74,25 +74,27 @@ export default function (pi: ExtensionAPI) {
   const id = ({ host, request }: Shown) => `${host}:${request.taskId}`;
   const describe = (item: Shown) => `${item.host} worker waits for approval (${item.request.reason}${item.request.advice ? `; ${plain(item.request.advice)}` : ""}): ${shown(item.request.command)}\n/guards-approve ${id(item)} or /guards-deny ${id(item)} [reason]`;
   const pending = () => [...hosts].flatMap(([host, { harness, token, parked }]) => parked.map((request): Pending => ({ host, harness, token, request })));
-  // A widget, not a one-off notice: a parked worker stays visible until someone answers it, it expires, or it is cancelled.
+  // A widget, not a one-off notice: a parked worker stays visible until someone answers it or it is cancelled.
   const refresh = () => {
     const all = pending();
+    const listed = new Set(all.map(keyOf));
+    for (const key of asked) if (!listed.has(key)) { asked.delete(key); answered.delete(key); }
     ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${cut(item.request.command)}`), "  /guards-approve host:task · /guards-deny [host:task] [reason]"] : undefined);
     for (const item of all) ask(item);
-    // A prompt whose call left the list (answered elsewhere, cancelled, expired, its host closed) or whose host now
+    // A prompt whose call left the list (answered elsewhere, cancelled, its host closed) or whose host now
     // shows it itself closes.
     const live = new Set(all.filter((item) => !watched.has(item.host)).map(keyOf));
     // A call that only woke briefly (a registry publish wakes every gate) parks again under the same key; its cut-off
     // prompt is forgotten so it is asked again then. One answered meanwhile is skipped through `answered`.
-    // An answered one stays in `asked`, whose deadline sweep also drops it from `answered`.
+    // An answered one stays in `asked` until its call leaves the list, which also drops it from `answered`.
     for (const [key, prompt] of prompting) if (!live.has(key)) { prompt.abort(); if (!answered.has(key)) asked.delete(key); }
     return all;
   };
   // One prompt at a time, for workers and the main agent alike. Each parked call is asked once per instance; Later
   // or a timeout leaves it to the commands. Without a UI the main agent is told instead; nobody can answer in this mode.
-  // Kept until the request's own deadline: a call is listed as parked only after its gate reports it, and may still
+  // Kept until the call leaves the list: a call is listed as parked only after its gate reports it, and may still
   // be listed for a moment after its answer, so presence in pending() cannot tell when to forget it.
-  const asked = new Map<string, number>(), answered = new Set<string>();
+  const asked = new Set<string>(), answered = new Set<string>();
   // Hosts whose own view answers their calls, with how many holds each has.
   const watched = new Map<string, number>();
   // The open prompt of each call, closed when the call is answered or leaves the list.
@@ -115,23 +117,21 @@ export default function (pi: ExtensionAPI) {
     asking = turn.catch(() => {});
     return turn;
   };
-  // Still parked here, as the task graph now shows it: a call answered, cancelled or expired meanwhile is not asked.
+  // Still parked here, as the task graph now shows it: a call answered or cancelled meanwhile is not asked.
   const stillParked = (item: Pending) => hosts.get(item.host)?.parked.some((request) => request.taskId === item.request.taskId && request.key === item.request.key) ?? false;
   // Headless notices already in this session, so a reload or reopen does not add the same message again.
   const told = new Set<string>();
   // Without a UI, a call parked while this instance runs starts a turn; one found on a session start does not.
   function ask(item: Pending) {
     const key = keyOf(item);
-    const now = Date.now();
-    for (const [other, until] of asked) if (until < now) { asked.delete(other); answered.delete(other); }
     if (!started || asked.has(key) || (ui && watched.has(item.host))) return;
-    asked.set(key, item.request.until);
+    asked.add(key);
     if (!ui) {
       if (told.has(key)) return;
       told.add(key);
       try {
-        const content = `${item.host} worker ${id(item)} waits for approval (${item.request.reason}): ${shown(item.request.command)}\nNo one can answer it in this mode. It waits up to an hour, also across an exit; answering needs this session opened in interactive Pi. Tell the user the command and the reason; do not run it yourself.`;
-        pi.sendMessage({ customType: MESSAGE_TYPE, content, display: true, details: { id: id(item), ...item.request } }, { deliverAs: "followUp", triggerTurn: item.request.until - WAIT_MS >= startedAt });
+        const content = `${item.host} worker ${id(item)} waits for approval (${item.request.reason}): ${shown(item.request.command)}\nNo one can answer it in this mode. It waits until answered, also across an exit; answering needs this session opened in interactive Pi. Tell the user the command and the reason; do not run it yourself.`;
+        pi.sendMessage({ customType: MESSAGE_TYPE, content, display: true, details: { id: id(item), ...item.request } }, { deliverAs: "followUp", triggerTurn: item.request.at >= startedAt });
       } catch { asked.delete(key); told.delete(key); }
       return;
     }

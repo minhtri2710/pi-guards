@@ -59,7 +59,7 @@ const isMcpTool = (tool: string) => tool.startsWith("mcp__");
 /** A worker MCP tool its server marks `readOnlyHint`, as pi-swarm and pi-teamwork's connections publish them (mcp-tools.ts). */
 const isReadOnlyMcp = (tool: string) => ((globalThis as Record<symbol, { readOnly?: ReadonlySet<string> } | undefined>)[Symbol.for("pi-worker-mcp")]?.readOnly?.has(tool)) === true;
 const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || tool === "generate_image";
-export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; until: number; advice?: string };
+export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; at: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
 export type Decision = { allow: boolean; note?: string };
@@ -70,10 +70,9 @@ const VERDICT_MEMO = "guards.approval.verdict.";
 const AGENT_MEMO = "guards.approval.agent.";
 /** How many of a worker's latest entries are read for what it was asked to do. */
 const INTENT_ENTRIES = 200;
-export const WAIT_MS = 60 * 60 * 1000;
 
 /**
- * Parks a worker's risky bash call until a person allows or denies it, or an hour passes. The call holds no process
+ * Parks a worker's risky bash call until a person allows or denies it or the worker is cancelled; it never expires. The call holds no process
  * while it waits and survives a restart; the request lives in the call's own memo, so `watchPending()` finds it
  * after a restart too. A `judge` that finds the command
  * routine lets it run without a person; its verdict is memoized, so a wake or restart does not ask again.
@@ -104,7 +103,6 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           };
           const decision = await api.readSignal(ApprovalDecision, key, context);
           if (decision?.kind === "value") { await logOutcome(decision.value.allow ? "allow" : "deny"); return decision.value.allow ? undefined : { block: `A person denied this command${decision.value.note ? `: ${decision.value.note}` : "."} Do not run it again unchanged.` }; }
-          if (decision?.kind === "expired") { await logOutcome("timeout"); return { block: "No approval within an hour." }; }
           // The session switched the guards off: an unanswered call runs, as it does without pi-guards; a person's answer above still stands.
           if (current.off?.()) return undefined;
           const asked = await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, context);
@@ -127,8 +125,8 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           }
           if (second?.verdict === "allow") { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, second: { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome: "allow", by: verdict ? "review model" : "guard model" }, `${once}:allow`); return undefined; }
           const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${verdict ? "review model" : "guard model"}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
-          const request = asked ?? await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, until: api.now() + WAIT_MS, ...(advice ? { advice } : {}) }, context);
-          return { sleep: { signals: [ApprovalDecision.key(key)], until: request.until } };
+          const request = asked ?? await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(advice ? { advice } : {}) }, context);
+          return { sleep: { signals: [ApprovalDecision.key(key)] } };
         },
       }),
     ],
