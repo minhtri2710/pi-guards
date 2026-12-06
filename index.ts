@@ -31,9 +31,8 @@ type Pending = { host: string; harness: Harness; token: SignalToken<Decision>; r
 /**
  * Pi extension. The main agent's risky bash calls ask for confirmation, and are blocked without a UI. Pi extensions
  * that run Durable workers (pi-teamwork, pi-swarm) find the worker guards on globalThis: an approval gate on every
- * worker. Reviews and tests of a worker's work are the host's, not the guards'. `/guards-approve` and `/guards-deny` answer
- * a worker's parked command in any of those harnesses, by `host:task` id; a prompt asks for each, and a widget lists
- * them until they are answered. Parked calls are followed from each Harness's task graph, not polled.
+ * worker. Reviews and tests of a worker's work are the host's, not the guards'. A prompt asks about each worker's
+ * parked command in any of those harnesses (Esc denies), and a widget lists them until they are answered. Parked calls are followed from each Harness's task graph, not polled.
  */
 export default function (pi: ExtensionAPI) {
   // Each open host's Harness, the calls parked in it as its task graph last showed them, and the watch keeping them.
@@ -72,14 +71,13 @@ export default function (pi: ExtensionAPI) {
   const reviewer = createAgentJudge(() => slot[REGISTRY], () => reviewModel, "reviewModel", judging, spent("review"));
   type Shown = Pick<Pending, "host" | "request">;
   const id = ({ host, request }: Shown) => `${host}:${request.taskId}`;
-  const describe = (item: Shown) => `${item.host} worker waits for approval (${item.request.reason}${item.request.advice ? `; ${plain(item.request.advice)}` : ""}): ${shown(item.request.command)}\n/guards-approve ${id(item)} or /guards-deny ${id(item)} [reason]`;
   const pending = () => [...hosts].flatMap(([host, { harness, token, parked }]) => parked.map((request): Pending => ({ host, harness, token, request })));
   // A widget, not a one-off notice: a parked worker stays visible until someone answers it or it is cancelled.
   const refresh = () => {
     const all = pending();
     const listed = new Set(all.map(keyOf));
     for (const key of asked) if (!listed.has(key)) { asked.delete(key); answered.delete(key); }
-    ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${cut(item.request.command)}`), "  /guards-approve host:task · /guards-deny [host:task] [reason]"] : undefined);
+    ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${cut(item.request.command)}`)] : undefined);
     for (const item of all) ask(item);
     // A prompt whose call left the list (answered elsewhere, cancelled, its host closed) or whose host now
     // shows it itself closes.
@@ -91,7 +89,7 @@ export default function (pi: ExtensionAPI) {
     return all;
   };
   // One prompt at a time, for workers and the main agent alike. Each parked call is asked once per instance. A
-  // worker's prompt has no time limit and cannot be dismissed: it is asked again until it is answered, or closes when its
+  // worker's prompt has no time limit and Esc denies it; it also closes when its
   // call is answered elsewhere or leaves the list. Without a UI the main agent is told instead; nobody can answer in this mode.
   // Kept until the call leaves the list: a call is listed as parked only after its gate reports it, and may still
   // be listed for a moment after its answer, so presence in pending() cannot tell when to forget it.
@@ -131,7 +129,7 @@ export default function (pi: ExtensionAPI) {
       if (told.has(key)) return;
       told.add(key);
       try {
-        const content = `${item.host} worker ${id(item)} waits for approval (${item.request.reason}): ${shown(item.request.command)}\nNo one can answer it in this mode. It waits until answered, also across an exit; answering needs this session opened in interactive Pi. Tell the user the command and the reason; do not run it yourself.`;
+        const content = `${item.host} worker ${id(item)} waits for approval (${item.request.reason}): ${shown(item.request.command)}\nNo one can answer it in this mode. It waits until answered, also across an exit; to answer it, open this session in interactive Pi. Tell the user the command and the reason; do not run it yourself.`;
         pi.sendMessage({ customType: MESSAGE_TYPE, content, display: true, details: { id: id(item), ...item.request } }, { deliverAs: "followUp", triggerTurn: item.request.at >= startedAt });
       } catch { asked.delete(key); told.delete(key); }
       return;
@@ -148,16 +146,13 @@ export default function (pi: ExtensionAPI) {
       const own = new AbortController(), signal = AbortSignal.any([life, own.signal]);
       prompting.set(key, own);
       try {
-        // Esc or a dismissed dialog is not an answer: ask again until the call is answered elsewhere or leaves the list (the signal).
-        let choice: string | undefined, rawNote: string | undefined;
-        for (;;) {
-          choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${plain(item.request.advice)})` : ""}\n${shown(item.request.command)}`, [ALLOW, DENY, DENY_NOTE], { blockedKind: "permission", signal });
-          if (signal.aborted) return;
-          if (choice !== ALLOW && choice !== DENY && choice !== DENY_NOTE) continue;
-          if (choice !== DENY_NOTE) break;
+        // Esc (undefined) is Deny, with no note; only the signal (answered elsewhere, left the list, shutdown) answers nothing.
+        const choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${plain(item.request.advice)})` : ""}\n${shown(item.request.command)}`, [ALLOW, DENY, DENY_NOTE], { blockedKind: "permission", signal });
+        if (signal.aborted) return;
+        let rawNote: string | undefined;
+        if (choice === DENY_NOTE) {
           rawNote = await prompts.input("Reason for the worker:", undefined, { blockedKind: "permission", signal });
           if (signal.aborted) return;
-          if (rawNote !== undefined) break;
         }
         const note = rawNote?.trim();
         // An answer, expiry or cancel landing after the prompt shows in the result (duplicate, closed, not_found).
@@ -171,7 +166,7 @@ export default function (pi: ExtensionAPI) {
       // asked: forget it so the next refresh asks again, and say so; the widget alone would hide the failure.
       asked.delete(key);
       prompting.delete(key);
-      try { ui?.notify(`pi-guards: could not ask about ${id(item)}: ${plain(error instanceof Error ? error.message : String(error))}. It stays parked: /guards-approve ${id(item)} or /guards-deny ${id(item)} [reason].`, "error"); } catch {}
+      try { ui?.notify(`pi-guards: could not ask about ${id(item)}: ${plain(error instanceof Error ? error.message : String(error))}. The call stays parked and is asked again.`, "error"); } catch {}
     });
   }
   // True when this attached a new watch; reopening the same Harness, as each teamwork command does, changes nothing.
@@ -286,7 +281,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerMessageRenderer<ApprovalRequest & { id: string }>(MESSAGE_TYPE, (message, { outputPad }, theme) => {
     const request = message.details;
     if (!request) return undefined;
-    const text = `${theme.fg("warning", "●")} ${request.id} waits for approval ${theme.fg("dim", `(${request.reason})`)}\n${shown(request.command)}\n${theme.fg("dim", "Answer in interactive Pi: /guards-approve or /guards-deny")}`;
+    const text = `${theme.fg("warning", "●")} ${request.id} waits for approval ${theme.fg("dim", `(${request.reason})`)}\n${shown(request.command)}\n${theme.fg("dim", "Open this session in interactive Pi to answer it.")}`;
     const box = new Box(outputPad, 1, (value) => theme.bg("customMessageBg", value));
     box.addChild(new Text(text, 0, 0));
     return box;
@@ -327,21 +322,6 @@ export default function (pi: ExtensionAPI) {
     return { block: true, reason: `The user did not allow this command now (${reason}). It may be allowed later; ask before retrying it.` };
   });
 
-  const answer = (allow: boolean) => async (args: string, ctx: ExtensionContext) => {
-    const all = pending();
-    const [first = "", ...rest] = args.trim().split(/\s+/);
-    const named = all.find((item) => id(item) === first);
-    // Allowing always names the call, so it never allows one parked after the list the user read. A deny may leave the
-    // only call's id out, with or without a reason not shaped like one; a wrong id never takes it.
-    const chosen = named ?? (!allow && all.length === 1 && !/^[^\s:]+:\d+$/.test(first) ? all[0] : undefined);
-    if (!chosen) {
-      ctx.ui.notify(all.length ? all.map(describe).join("\n") : "No pending approvals.", all.length ? "warning" : "info");
-      return;
-    }
-    const note = (named ? rest : [first, ...rest]).join(" ").trim();
-    const result = await answerCall(chosen, allow, allow ? undefined : note || undefined);
-    ctx.ui.notify(`${allow ? "Allowed" : "Denied"} ${id(chosen)}: ${result}.`, result === "delivered" ? "info" : "warning");
-  };
   pi.registerCommand("guards", {
     description: "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge the always-ask reasons: [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models|threshold 0.1-1|calibration on|off]",
     handler: async (args, ctx) => {
@@ -350,7 +330,7 @@ export default function (pi: ExtensionAPI) {
         off = word === "off";
         pi.appendEntry(STATE, { off });
         show(ctx);
-        ctx.ui.notify(off ? "pi-guards: off for this session. Calls run unasked, workers included; a worker call already waiting still needs /guards-approve or /guards-deny. /guards on restores the guards." : "pi-guards: on.", off ? "warning" : "info");
+        ctx.ui.notify(off ? "pi-guards: off for this session. Calls run unasked, workers included; a worker call already waiting still needs its prompt answered. /guards on restores the guards." : "pi-guards: on.", off ? "warning" : "info");
         return;
       }
       const file = join(getAgentDir(), CONFIG_FILE);
@@ -429,6 +409,4 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify(`pi-guards: ${which === "agent" ? "guard" : "review"} model ${value === "off" ? "off" : value}.`, "info");
     },
   });
-  pi.registerCommand("guards-approve", { description: "Allow a worker's parked command: host:task", handler: answer(true) });
-  pi.registerCommand("guards-deny", { description: "Deny a worker's parked command, telling it why: [host:task] [reason]", handler: answer(false) });
 }

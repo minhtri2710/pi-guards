@@ -245,7 +245,7 @@ test("the Pi extension confirms the main agent's risky bash and publishes worker
   assert.equal(await call("rm -rf ../dist", false), undefined);
   assert.equal(await call("git push --force", false), undefined);
   assert.equal((await call("sudo ls", false)).block, true);
-  assert.deepEqual(Object.keys(commands).sort(), ["guards", "guards-approve", "guards-deny"]);
+  assert.deepEqual(Object.keys(commands).sort(), ["guards"]);
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   assert.equal(host.version, 1);
   assert.deepEqual(host.extensions("teamwork").map((extension: Extension) => extension.name), ["guards.approval"]);
@@ -816,10 +816,6 @@ test("without a UI a parked worker command is told to the main agent once, and h
   const { next: reloaded, host: fresh } = restart([]);
   while (sent.length < 2) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(sent[1].options.triggerTurn, false);
-  // A mistyped id lists the calls instead of allowing the only one.
-  const notices: string[] = [];
-  await commands["guards-approve"].handler(`headless:${parked.taskId + 1000}`, { ui: { notify: (text: string) => notices.push(text) } });
-  assert.match(notices[0], /waits for approval/);
   assert.equal(fresh.pending("headless").length, 1);
   assert.equal(await fresh.decide("headless", parked.taskId + 1000, true), "not_found");
   assert.equal(await fresh.decide("headless", parked.taskId, true), "delivered");
@@ -1320,33 +1316,6 @@ test("judge fixes: a Jev that throws or answers without probabilities falls back
     assert.match((await call("rm -rf ../dist")).reason, /did not allow this command now/);
     assert.equal(asked, 1);
   }
-});
-
-test("judge fixes: /guards-approve needs the call's id; /guards-deny may still leave the only one out", async () => {
-  const { default: guards } = await import("./index.ts");
-  const handlers: Record<string, Function> = {}, commands: Record<string, any> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
-  const ui = { select: (_title: string, _options: string[], opts: { signal: AbortSignal }) => new Promise<undefined>((resolve) => opts.signal.addEventListener("abort", () => resolve(undefined), { once: true })), input: async () => undefined, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
-  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
-  const host = (globalThis as any)[Symbol.for("pi-guards.host")];
-  const { harness, worker } = await setup(host.extensions("approve-id")[0], [call("bash", { command: "rm -rf ../build" }), fauxAssistantMessage("removed")]);
-  host.opened("approve-id", harness, defineSignal);
-  const submission = await (await worker()).submit({ type: "input", content: "clean" }, C);
-  let parked;
-  while (!(parked = host.pending("approve-id")[0])) await new Promise((resolve) => setTimeout(resolve, 10));
-  const notices: string[] = [];
-  await commands["guards-approve"].handler("", { ui: { notify: (text: string) => notices.push(text) } });
-  assert.match(notices[0], /waits for approval/);
-  assert.equal(host.pending("approve-id").length, 1);
-  assert.deepEqual(ran, []);
-  await commands["guards-deny"].handler("not now", { ui: { notify: (text: string) => notices.push(text) } });
-  assert.match(notices[1], /Denied approve-id:\d+: delivered/);
-  assert.equal((await submission.wait(C)).status, "done");
-  assert.deepEqual(ran, []);
-  assert.match(await answerOf(harness, parked.conversationId), /denied this command: not now/);
-  host.closed("approve-id");
-  handlers.session_shutdown({});
-  await harness.close(C);
 });
 
 test("judge fixes: stopping a pending watch whose stop rejects raises no unhandled rejection", async () => {
@@ -2237,42 +2206,34 @@ test("mv -t, aws --profile and gh api -sXDELETE are flagged", async () => {
   }
 });
 
-test("cancelling Deny with a reason asks the choice again and keeps the parked worker call pending", async () => {
+test("Esc on a worker prompt denies the call: on the choice, and on the reason input, both with no note", async () => {
   const { default: guards } = await import("./index.ts");
-  const handlers: Record<string, Function> = {};
-  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => { throw new Error("closed"); }, appendEntry: () => {} } as any);
-  let inputCalls = 0;
-  let selectCalls = 0;
-  const ui = {
-    select: (_title: string, _options: string[], opts: { signal: AbortSignal }) => {
-      selectCalls++;
-      return selectCalls === 1 ? Promise.resolve("Deny with a reason") : new Promise<undefined>((resolve) => opts.signal.addEventListener("abort", () => resolve(undefined), { once: true }));
-    },
-    input: async () => {
-      inputCalls++;
-      return undefined;
-    },
-    notify: () => {},
-    setWidget: () => {},
-    setStatus: () => {},
+  const run = async (name: string, choice: string | undefined) => {
+    const handlers: Record<string, Function> = {};
+    guards({ on: (event: string, fn: Function) => { handlers[event] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
+    const asked = { select: 0, input: 0 };
+    const ui = { select: async () => { asked.select++; return choice; }, input: async () => { asked.input++; return undefined; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+    handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
+    const host = (globalThis as any)[Symbol.for("pi-guards.host")];
+    const { harness, worker } = await setup(host.extensions(name)[0], [call("bash", { command: "rm -rf ../build" }), fauxAssistantMessage("done")]);
+    host.opened(name, harness, defineSignal);
+    const w = await worker();
+    assert.equal((await (await w.submit({ type: "input", content: "clean" }, C)).wait(C)).status, "done");
+    const answer = await answerOf(harness, w.id);
+    assert.equal(host.pending(name).length, 0);
+    host.closed(name);
+    handlers.session_shutdown({});
+    await harness.close(C);
+    return { answer, asked };
   };
-  handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
-  const host = (globalThis as any)[Symbol.for("pi-guards.host")];
-  const { harness, worker } = await setup(host.extensions("deny-note-cancel")[0], [call("bash", { command: "rm -rf ../build" }), fauxAssistantMessage("done")]);
-  host.opened("deny-note-cancel", harness, defineSignal);
-  const w = await worker();
-  const sub = await w.submit({ type: "input", content: "clean" }, C);
-  while (inputCalls === 0) await new Promise((r) => setTimeout(r, 10));
-  await new Promise((r) => setTimeout(r, 40));
-  // Still parked: cancelling the reason did not deny the call, and the choice is asked again
-  while (selectCalls < 2) await new Promise((r) => setTimeout(r, 10));
-  const parked = host.pending("deny-note-cancel");
-  assert.equal(parked.length, 1);
-  assert.equal(await host.decide("deny-note-cancel", parked[0].taskId, false, "denied explicitly"), "delivered");
-  await sub.wait(C);
-  host.closed("deny-note-cancel");
-  handlers.session_shutdown({});
-  await harness.close(C);
+  const denied = /A person denied this command\.[^:]/;
+  const onChoice = await run("esc-choice", undefined);
+  assert.match(onChoice.answer, denied);
+  assert.deepEqual(onChoice.asked, { select: 1, input: 0 });
+  const onReason = await run("esc-reason", "Deny with a reason");
+  assert.match(onReason.answer, denied);
+  assert.deepEqual(onReason.asked, { select: 1, input: 1 });
+  assert.deepEqual(ran, []);
 });
 
 // Incident of orchestrator:1780: the widget listed the parked worker call, and no prompt ever showed.
