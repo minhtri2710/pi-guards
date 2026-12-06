@@ -3,12 +3,12 @@ import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
 import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent.ts";
-import type { Judge } from "./judge.ts";
-import { GUARD_PREFIX } from "./registry.ts";
+import type { CalibrationInput } from "./calibration.ts";
+import type { Judge, Verdict } from "./judge.ts";
 import { ALWAYS_ASK, fileRisk, FILE_TOOLS, HARD_REASONS, MCP_REASON, riskOf } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
-export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; reviewer?: AgentJudge; off?: () => boolean };
+export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; reviewer?: AgentJudge; off?: () => boolean; log?: (input: CalibrationInput, once?: string) => void };
 
 /**
  * What a call does, as a person reads it and as the models do (`judged`, without the agent's shell comments), and why
@@ -51,7 +51,7 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
 // shortcut: PowerShell text is read by the bash rules, which know its programs (git, rm) but not its syntax; give it a reader of its own once Windows is supported.
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
 /** Tools whose `testCommand` parameter runs directly in a worker's shell after edits. */
-const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow", "swarm"]);
+const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow"]);
 /** Only a shell or test command is its whole text, so only its approval may repeat: a file tool's key holds the path, not what is written. */
 export const repeatableForSession = (tool: string) => SHELL_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool);
 /** Pi names a server's tool `mcp__<server>__<tool>`; workers reach them only through pi-swarm and pi-teamwork's own connections. */
@@ -78,7 +78,7 @@ export const WAIT_MS = 60 * 60 * 1000;
  * after a restart too. A `judge` that finds the command
  * routine lets it run without a person; its verdict is memoized, so a wake or restart does not ask again.
  */
-export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fileRisk })): Extension {
+export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fileRisk }), untrustedPrefixes: readonly string[] = []): Extension {
   return defineExtension({
     name: "guards.approval",
     hooks: [
@@ -95,31 +95,37 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           if (!found) return undefined;
           const { command, judged: text, reason } = found;
           const key = createHash("sha256").update(command).digest("hex").slice(0, 32);
+          const once = `${api.conversationId}:${key}`;
+          // What judged the call before a person did, read back from its memos once the person has answered.
+          const logOutcome = async (outcome: CalibrationInput["outcome"]) => {
+            if (!current.log) return;
+            const jev = await api.memo<Verdict>(`${VERDICT_MEMO}${key}`, context), second = await api.memo<AgentVerdict>(`${AGENT_MEMO}${key}`, context);
+            current.log({ source: "worker", tool: call.name, reason, command, jev, second: second && { ...second, by: jev ? "reviewModel" : "agentModel" }, outcome, by: "person" }, `${once}:${outcome}`);
+          };
           const decision = await api.readSignal(ApprovalDecision, key, context);
-          if (decision?.kind === "value") return decision.value.allow ? undefined : { block: `A person denied this command${decision.value.note ? `: ${decision.value.note}` : "."} Do not run it again unchanged.` };
-          if (decision?.kind === "expired") return { block: "No approval within an hour." };
+          if (decision?.kind === "value") { await logOutcome(decision.value.allow ? "allow" : "deny"); return decision.value.allow ? undefined : { block: `A person denied this command${decision.value.note ? `: ${decision.value.note}` : "."} Do not run it again unchanged.` }; }
+          if (decision?.kind === "expired") { await logOutcome("timeout"); return { block: "No approval within an hour." }; }
           // The session switched the guards off: an unanswered call runs, as it does without pi-guards; a person's answer above still stands.
           if (current.off?.()) return undefined;
           const asked = await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, context);
-          let verdict = asked ? undefined : await api.memo<{ allow: boolean; probability: number }>(`${VERDICT_MEMO}${key}`, context);
+          let verdict = asked ? undefined : await api.memo<Verdict>(`${VERDICT_MEMO}${key}`, context);
           if (!asked && !verdict && judge) {
             // A cancelled worker stops waiting on Jev; a verdict cut off this way is not memoized.
             const judged = await judge({ command: text, reason, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }).catch(() => undefined);
             if (judged) verdict = await api.memo(`${VERDICT_MEMO}${key}`, judged, context);
           }
-          if (verdict?.allow) return undefined;
-          // A model reads what the worker was asked to do, not the guards' own feedback (test output, a reviewer's notes),
-          // which agents wrote; its verdict is memoized like Jev's. Jev's ask goes to the review model; with no Jev verdict the
+          if (verdict?.allow) { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, outcome: "allow", by: "jev" }, `${once}:allow`); return undefined; }
+          // A model reads what the worker was asked to do; its verdict is memoized like Jev's. Jev's ask goes to the review model; with no Jev verdict the
           // guard model judges. Neither blocks: what it does not allow goes to a person.
           const model = verdict ? reviewer : agent;
           let second = asked ? undefined : await api.memo<AgentVerdict>(`${AGENT_MEMO}${key}`, context);
           if (!asked && !second && model) {
             const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
-              .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !text.startsWith(GUARD_PREFIX)).reverse();
+              .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse();
             const judged = await model({ command: text, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }).catch(() => undefined);
             if (judged) second = await api.memo(`${AGENT_MEMO}${key}`, judged, context);
           }
-          if (second?.verdict === "allow") return undefined;
+          if (second?.verdict === "allow") { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, second: { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome: "allow", by: verdict ? "review model" : "guard model" }, `${once}:allow`); return undefined; }
           const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${verdict ? "review model" : "guard model"}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
           const request = asked ?? await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, until: api.now() + WAIT_MS, ...(advice ? { advice } : {}) }, context);
           return { sleep: { signals: [ApprovalDecision.key(key)], until: request.until } };

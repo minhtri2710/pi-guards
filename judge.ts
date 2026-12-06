@@ -3,16 +3,18 @@ import type { RecordUsage } from "./agent.ts";
 import { ALWAYS_ASK } from "./risk.ts";
 
 /**
- * Jev's probability of `allow` needed to run without asking. Measured 2026-11-27: build and cache cleanups 0.65-0.75,
- * `git branch -D` 0.51-0.55, `rm -rf .git` 0.37, `git reset --hard` 0.13, home-directory deletes and kills near 0.
+ * Jev's probability of `allow` needed to run without asking unless pi-guards.json sets `decisionThreshold`. Measured 2026-11-27:
+ * build and cache cleanups 0.65-0.75, `git branch -D` 0.51-0.55, `rm -rf .git` 0.37, `git reset --hard` 0.13 (before the criteria named history edits), home-directory
+ * deletes and kills near 0. `calibrationLog` records the scores of real use to tune it.
  */
-export const ALLOW_FLOOR = 0.6;
+export const DEFAULT_THRESHOLD = 0.6;
 const TIMEOUT_MS = 10_000;
 /** Jev reads the whole command or none of it: a longer one, whose tail it would not see, asks a person. */
 const MAX_COMMAND = 8_000;
 
 type Registry = { findOfType(type: "classifier", provider: string, id: string): ClassifierModel<ClassifierApi> | undefined; classify(model: ClassifierModel<ClassifierApi>, context: ClassifierContext, options?: { signal?: AbortSignal }): Promise<ClassifierResult> };
-export type Verdict = { allow: boolean; probability: number };
+/** Jev's answer: `allow` at or above `threshold`; `choice` and `probabilities` are what the classifier `model` said, whole. */
+export type Verdict = { allow: boolean; probability: number; choice: string; probabilities: Record<string, number>; model: string; threshold: number };
 /** Undefined when Jev did not judge the command: an always-ask reason, no Jev credentials, a command over its limit, or a failed request. */
 export type Judge = (input: { command: string; reason: string; cwd?: string; signal?: AbortSignal }) => Promise<Verdict | undefined>;
 
@@ -29,7 +31,7 @@ const QUESTION = {
 export const DEFAULT_DECISION = "typesafe/jev-latest";
 
 /** Asks a classifier (TypeSafe's Jev unless decisionModel names another) whether a flagged command is routine. Advisory: any failure leaves the decision to a person. */
-export function createJevJudge(registry: () => Registry | undefined, judgeAlwaysAsk: () => boolean = () => false, record?: RecordUsage, decision: () => string | undefined = () => undefined): Judge {
+export function createJevJudge(registry: () => Registry | undefined, judgeAlwaysAsk: () => boolean = () => false, record?: RecordUsage, decision: () => string | undefined = () => undefined, threshold: () => number = () => DEFAULT_THRESHOLD): Judge {
   return async ({ command, reason, cwd, signal }) => {
     if ((ALWAYS_ASK.has(reason) && !judgeAlwaysAsk()) || command.length > MAX_COMMAND) return undefined;
     // Any throw, the registry's or a malformed answer's, leaves the command to a person, never lets it run.
@@ -44,7 +46,9 @@ export function createJevJudge(registry: () => Registry | undefined, judgeAlways
       if (answer?.type !== "choice") return undefined;
       const probability = answer.probabilities?.allow;
       if (typeof probability !== "number" || !Number.isFinite(probability)) return undefined;
-      return { allow: answer.choice === "allow" && probability >= ALLOW_FLOOR, probability };
+      const floor = threshold();
+      const probabilities = Object.fromEntries(Object.entries(answer.probabilities ?? {}).filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1])));
+      return { allow: answer.choice === "allow" && probability >= floor, probability, choice: answer.choice, probabilities, model: name, threshold: floor };
     } catch {
       return undefined;
     }

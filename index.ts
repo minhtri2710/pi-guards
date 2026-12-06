@@ -3,13 +3,11 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableForSession, WAIT_MS, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
-import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readDecisionModel, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
-import { guardInit } from "./config.ts";
-import { createJevJudge } from "./judge.ts";
+import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
+import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
+import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
 import { publishGuards, type ParkedCall } from "./registry.ts";
 import { ALWAYS_ASK, commandKeys, FILE_TARGET_REASONS, fileRisk, riskOf } from "./risk.ts";
-import { createReviewExtension } from "./review.ts";
-import { createTestsExtension } from "./tests.ts";
 
 const CONFIRM_MS = 5 * 60 * 1000;
 const MESSAGE_TYPE = "guards-pending";
@@ -33,7 +31,7 @@ type Pending = { host: string; harness: Harness; token: SignalToken<Decision>; r
 /**
  * Pi extension. The main agent's risky bash calls ask for confirmation, and are blocked without a UI. Pi extensions
  * that run Durable workers (pi-teamwork, pi-swarm) find the worker guards on globalThis: an approval gate on every
- * worker, and review and tests after edits where a workflow asks for them. `/guards-approve` and `/guards-deny` answer
+ * worker. Reviews and tests of a worker's work are the host's, not the guards'. `/guards-approve` and `/guards-deny` answer
  * a worker's parked command in any of those harnesses, by `host:task` id; a prompt asks for each, and a widget lists
  * them until they are answered. Parked calls are followed from each Harness's task graph, not polled.
  */
@@ -54,15 +52,18 @@ export default function (pi: ExtensionAPI) {
   let judgeAlwaysAsk = false;
   const judging = () => judgeAlwaysAsk;
   let decisionModel: string | undefined;
+  // `decisionThreshold` (pi-guards.json): the `allow` probability Jev needs to run a command unasked. `calibrationLog`: append each judged command to pi-guards-calibration.jsonl.
+  let decisionThreshold = DEFAULT_THRESHOLD, calibrationLog = false;
+  const log = createCalibrationLog(() => calibrationLog);
   // Calls made outside the session's own turns are not in its messages; record them so the footer and /session count them.
   // A judge can finish after its session is gone (reload, replacement): Pi's appendUsage then throws (stale extension ctx), and the cost is lost, not the verdict.
   const spent = (kind: string): RecordUsage => (call) => { try { pi.appendUsage({ kind, ...call }); } catch {} };
-  const judge = createJevJudge(() => slot[REGISTRY], judging, spent("jev"), () => decisionModel);
+  const judge = createJevJudge(() => slot[REGISTRY], judging, spent("jev"), () => decisionModel, () => decisionThreshold);
   // Then a model that reads what the user asked for: the review model when Jev said ask, the guard model when Jev gave no verdict. Each allows or leaves it to a person; none blocks.
   let agentModel: string | undefined, reviewModel: string | undefined;
   // A model's failure is told to the user once per session, the guard model's and the review model's each; each failed call still shows it as advice.
   let guardTold = false, reviewTold = false;
-  // The session switch (/guards off, --guards-off): kept in the session, so a resume keeps it. Opt-in review and tests stay.
+  // The session switch (/guards off, --guards-off): kept in the session, so a resume keeps it.
   let off = false;
   const STATE = "pi-guards-state";
   const show = (ctx: ExtensionContext) => { if (ctx.hasUI) ctx.ui.setStatus("pi-guards", off ? "guards off" : undefined); };
@@ -196,13 +197,14 @@ export default function (pi: ExtensionAPI) {
     stop();
     return false;
   };
-  const review = createReviewExtension(), tests = createTestsExtension();
   const byHost = new Map<string, Extension[]>();
 
   publishGuards({
     version: 1,
-    extensions: (host) => byHost.get(host) ?? byHost.set(host, [createApprovalExtension(() => slot[RULES] ?? { riskOf, fileRisk }), review, tests]).get(host)!,
-    init: (config) => config.review || config.testCommand?.trim() ? guardInit(config) : undefined,
+    extensions: (host, options) => {
+      const prefixes = options?.untrustedPrefixes ?? [], key = JSON.stringify([host, prefixes]);
+      return byHost.get(key) ?? byHost.set(key, [createApprovalExtension(() => slot[RULES] ?? { riskOf, fileRisk }, prefixes)]).get(key)!;
+    },
     opened: (host, harness, signals) => { void follow(host, harness, signals).then((attached) => { if (attached && started) refresh(); }).catch(() => {}); },
     closed: (host) => { if (!hosts.has(host)) return; hosts.get(host)!.stop(); hosts.delete(host); if (started) refresh(); for (const subscriber of subscribers) subscriber(host); },
     // The command as hosts show it: a worker's text reaches their terminal output through here.
@@ -244,9 +246,11 @@ export default function (pi: ExtensionAPI) {
     try { reviewModel = readReviewModel(); } catch (error) { reviewModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the review model is off.`, "warning"); }
     if (reviewModel && !ctx.modelRegistry.find(reviewModel.slice(0, reviewModel.indexOf("/")), reviewModel.slice(reviewModel.indexOf("/") + 1))) { reviewTold = true; ctx.ui?.notify?.(`pi-guards: review model ${reviewModel} is not available; fix reviewModel in pi-guards.json.`, "error"); }
     try { judgeAlwaysAsk = readJudgeAlwaysAsk(); } catch (error) { judgeAlwaysAsk = false; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the always-ask reasons go to a person.`, "warning"); }
+    try { decisionThreshold = readDecisionThreshold(); } catch (error) { decisionThreshold = DEFAULT_THRESHOLD; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the threshold is ${DEFAULT_THRESHOLD}.`, "warning"); }
+    try { calibrationLog = readCalibrationLog(); } catch (error) { calibrationLog = false; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the calibration log is off.`, "warning"); }
     try { decisionModel = readDecisionModel(); } catch (error) { decisionModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; Jev judges.`, "warning"); }
     if (decisionModel && !ctx.modelRegistry.findOfType("classifier", decisionModel.slice(0, decisionModel.indexOf("/")), decisionModel.slice(decisionModel.indexOf("/") + 1))) { ctx.ui?.notify?.(`pi-guards: decision model ${decisionModel} is not an available classifier; no classifier judges, so flagged commands go to the models or a person. Fix decisionModel in pi-guards.json.`, "warning"); }
-    slot[RULES] = { riskOf, fileRisk, judge, agent, reviewer, off: () => off };
+    slot[RULES] = { riskOf, fileRisk, judge, agent, reviewer, off: () => off, log };
     const saved = ctx.sessionManager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === STATE).at(-1);
     const wasOff = (saved as { data?: { off?: boolean } } | undefined)?.data?.off === true;
     // A recorded choice wins over the flag, so /guards on survives a /reload or a resume of a session that started with --guards-off.
@@ -300,19 +304,22 @@ export default function (pi: ExtensionAPI) {
     const verdict = await judge({ command: text, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
     const brief = cut(command);
     const classifierLabel = decisionModel || "Jev";
-    if (verdict?.allow) { if (ctx.hasUI) ctx.ui.notify(`${classifierLabel} allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
+    const record = (outcome: CalibrationInput["outcome"], by: CalibrationInput["by"], second?: Awaited<ReturnType<typeof agent>>) => log({ source: "main", tool: event.toolName, reason, command, jev: verdict, decisionModel, second: second && { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome, by });
+    if (verdict?.allow) { record("allow", "jev"); if (ctx.hasUI) ctx.ui.notify(`${classifierLabel} allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
     const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
     const speaker = verdict ? "Review model" : "Guard model";
     const second = await (verdict ? reviewer : agent)({ command: text, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
     if (second?.failed && ctx.hasUI && !(verdict ? reviewTold : guardTold)) { if (verdict) reviewTold = true; else guardTold = true; ctx.ui.notify(`pi-guards: ${plain(second.why)}.`, "error"); }
-    if (second?.verdict === "allow") { if (ctx.hasUI) ctx.ui.notify(`${speaker} allowed ${reason}: ${plain(second.why)}: ${brief}`, "info"); return undefined; }
-    if (!ctx.hasUI) return { block: true, reason: `Blocked without a UI to confirm (${reason}).` };
+    if (second?.verdict === "allow") { record("allow", verdict ? "review model" : "guard model", second); if (ctx.hasUI) ctx.ui.notify(`${speaker} allowed ${reason}: ${plain(second.why)}: ${brief}`, "info"); return undefined; }
+    if (!ctx.hasUI) { record("deny", "no ui", second); return { block: true, reason: `Blocked without a UI to confirm (${reason}).` }; }
     const advice = (verdict ? `\n${classifierLabel} says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\n${speaker}: ${plain(second.why)}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
     let waited = 0;
     const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; const began = Date.now(); const picked = await ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [allowSession] : []), DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); waited = Date.now() - began; return picked; });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await (ctx.signal ? Promise.race([turn, new Promise<undefined>((done) => { if (ctx.signal!.aborted) done(undefined); else ctx.signal!.addEventListener("abort", () => done(undefined), { once: true }); })]) : turn);
+    const timedOut = choice === undefined && waited >= CONFIRM_MS;
+    record(choice === ALLOW || choice === allowSession ? "allow" : timedOut ? "timeout" : "deny", "person", second);
     if (choice === ALLOW) return undefined;
     if (choice === allowSession) { if (keySet) keySet.forEach((key) => allowedKeys.add(key)); else allowedForSession.add(command); return undefined; }
     if (choice === DENY_SESSION) {
@@ -320,7 +327,7 @@ export default function (pi: ExtensionAPI) {
       return { block: true, reason: `The user denied this command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
     }
     // ui.select reports expiry and Esc alike as undefined, so only the wait tells them apart.
-    if (choice === undefined && waited >= CONFIRM_MS) return { block: true, reason: `Nobody answered within ${CONFIRM_MS / 60000} minutes, so this command (${reason}) did not run. This is a timeout, not a denial by the user; ask the user before retrying it.` };
+    if (timedOut) return { block: true, reason: `Nobody answered within ${CONFIRM_MS / 60000} minutes, so this command (${reason}) did not run. This is a timeout, not a denial by the user; ask the user before retrying it.` };
     return { block: true, reason: `The user did not allow this command now (${reason}). It may be allowed later; ask before retrying it.` };
   });
 
@@ -340,7 +347,7 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.notify(`${allow ? "Allowed" : "Denied"} ${id(chosen)}: ${result}.`, result === "delivered" ? "info" : "warning");
   };
   pi.registerCommand("guards", {
-    description: "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge the always-ask reasons: [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models]",
+    description: "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge the always-ask reasons: [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models|threshold 0.1-1|calibration on|off]",
     handler: async (args, ctx) => {
       const word = args.trim();
       if (word === "off" || word === "on") {
@@ -351,16 +358,24 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       const file = join(getAgentDir(), CONFIG_FILE);
-      let current: { agent?: string; review?: string; decision?: string; alwaysAsk: boolean };
-      try { current = { agent: readAgentModel(file), review: readReviewModel(file), decision: readDecisionModel(file), alwaysAsk: readJudgeAlwaysAsk(file) }; } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
-      const summary = `Guard model (judges a flagged command when Jev gave no verdict): ${current.agent ?? "off"}\nReview model (rechecks a command Jev said ask about): ${current.review ?? "off"}\nDecision model (the classifier that judges first): ${current.decision ?? "default, typesafe/jev-latest"}\nAlways-ask reasons (privilege escalation, system commands, downloads run as code) answered by: ${current.alwaysAsk ? "Jev and the models (a person answers what they do not allow)" : "a person"}\nSaved to ${file}. Set with /guards agent|review provider/id|off and /guards decision provider/id|default and /guards always-ask person|models. /guards off|on switches every guard for this session.`;
+      let current: { agent?: string; review?: string; decision?: string; alwaysAsk: boolean; threshold: number; calibration: boolean };
+      try { current = { agent: readAgentModel(file), review: readReviewModel(file), decision: readDecisionModel(file), alwaysAsk: readJudgeAlwaysAsk(file), threshold: readDecisionThreshold(file), calibration: readCalibrationLog(file) }; } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
+      const summary = `Guard model (judges a flagged command when Jev gave no verdict): ${current.agent ?? "off"}\nReview model (rechecks a command Jev said ask about): ${current.review ?? "off"}\nDecision model (the classifier that judges first): ${current.decision ?? "default, typesafe/jev-latest"}\nAlways-ask reasons (privilege escalation, system commands, downloads run as code) answered by: ${current.alwaysAsk ? "Jev and the models (a person answers what they do not allow)" : "a person"}\nJev runs a command unasked at an allow probability of at least: ${current.threshold}\nCalibration log (${CALIBRATION_FILE} in the agent directory): ${current.calibration ? "on" : "off"}\nSaved to ${file}. Set with /guards agent|review provider/id|off, /guards decision provider/id|default, /guards always-ask person|models, /guards threshold 0.1-1 and /guards calibration on|off. /guards off|on switches every guard for this session.`;
       const [first, second] = args.trim().split(/\s+/);
       let which: string | undefined = first, value: string | undefined = second;
       if (!which) {
         if (ctx.mode !== "tui") { ctx.ui.notify(summary, "info"); return; }
-        const pick = await ctx.ui.select(summary, ["Guard model", "Review model", "Decision model", "Always-ask reasons"]);
+        const pick = await ctx.ui.select(summary, ["Guard model", "Review model", "Decision model", "Always-ask reasons", "Decision threshold", "Calibration log"]);
         if (!pick) return;
-        if (pick === "Always-ask reasons") {
+        if (pick === "Decision threshold") {
+          which = "threshold";
+          value = await ctx.ui.input("Allow probability Jev needs to run a command unasked (above 0, at most 1):", String(current.threshold));
+          if (!value) return;
+        } else if (pick === "Calibration log") {
+          const choice = await ctx.ui.select("Log each judged command to the calibration file?", current.calibration ? ["on", "off"] : ["off", "on"]);
+          if (!choice) return;
+          which = "calibration"; value = choice;
+        } else if (pick === "Always-ask reasons") {
           const choice = await ctx.ui.select("Who answers the always-ask reasons?", current.alwaysAsk ? ["models", "person"] : ["person", "models"]);
           if (!choice) return;
           which = "always-ask"; value = choice;
@@ -386,6 +401,21 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`pi-guards: decision model ${value === "default" ? "default (typesafe/jev-latest)" : value}.`, "info");
         return;
       }
+      if (which === "threshold") {
+        const number = value === undefined || !/^\d*\.?\d+$/.test(value) ? NaN : Number(value);
+        if (!(number > 0 && number <= 1)) { ctx.ui.notify("Usage: /guards threshold <a number above 0 and at most 1>", "warning"); return; }
+        try { writeSetting("decisionThreshold", number, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
+        decisionThreshold = number;
+        ctx.ui.notify(`pi-guards: Jev runs a command unasked at an allow probability of ${number} or more.`, "info");
+        return;
+      }
+      if (which === "calibration") {
+        if (value !== "on" && value !== "off") { ctx.ui.notify("Usage: /guards calibration on|off", "warning"); return; }
+        try { writeSetting("calibrationLog", value === "on", file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
+        calibrationLog = value === "on";
+        ctx.ui.notify(`pi-guards: calibration log ${value}. It records the command, scores and outcome in ${join(getAgentDir(), CALIBRATION_FILE)}, mode 0600.`, calibrationLog ? "warning" : "info");
+        return;
+      }
       if (which === "always-ask") {
         if (value !== "person" && value !== "models") { ctx.ui.notify("Usage: /guards always-ask person|models", "warning"); return; }
         try { writeSetting("judgeAlwaysAsk", value === "models", file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
@@ -393,7 +423,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`pi-guards: always-ask reasons: ${judgeAlwaysAsk ? "Jev and the models judge them; a person answers what they do not allow" : "a person answers them"}.`, judgeAlwaysAsk ? "warning" : "info");
         return;
       }
-      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models]", "warning"); return; }
+      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models|threshold 0.1-1|calibration on|off]", "warning"); return; }
       const slash = value.indexOf("/");
       if (value !== "off" && (slash < 1 || !ctx.modelRegistry.find(value.slice(0, slash), value.slice(slash + 1)))) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
       try { writeSetting(which === "agent" ? "agentModel" : "reviewModel", value === "off" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
