@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
 import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent.ts";
-import type { CalibrationInput } from "./calibration.ts";
 import { WORKER_MCP_KEY, type WorkerMcpState } from "@minhtri2710/pi-durable-shared/guards-host";
+import { cascade, speakerOf, type Cascaded, type Memory } from "./cascade.ts";
+import type { CalibrationInput } from "./calibration.ts";
 import type { Judge, Verdict } from "./judge.ts";
 import { fileRisk, FILE_TOOLS, MCP_REASON, riskOf, strongest } from "./risk.ts";
 
@@ -107,26 +109,17 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           // The session switched the guards off: an unanswered call runs, as it does without pi-guards; a person's answer above still stands.
           if (current.off?.()) return undefined;
           const asked = await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, context);
-          let verdict = asked ? undefined : await api.memo<Verdict>(`${VERDICT_MEMO}${key}`, context);
-          if (!asked && !verdict && judge) {
-            // A cancelled worker stops waiting on Jev; a verdict cut off this way is not memoized.
-            const judged = await judge({ command: text, reason, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }).catch(() => undefined);
-            if (judged) verdict = await api.memo(`${VERDICT_MEMO}${key}`, judged, context);
-          }
+          // Read back from the call's memos so a wake or restart does not ask a judge again; an already parked call is not judged again.
+          const slot = <T extends JsonValue>(memo: string) => ({ read: () => api.memo<T>(memo + key, context), write: (value: T) => api.memo<T>(memo + key, value, context) });
+          const memory: Memory = { jev: slot<Verdict>(VERDICT_MEMO), model: slot<AgentVerdict>(AGENT_MEMO) };
+          // What the worker was asked to do, read when a model needs it.
+          const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
+            .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse();
+          const { verdict, second } = asked ? {} as Cascaded : await cascade({ judge, agent, reviewer }, { command: text, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }, memory);
           if (verdict?.allow) { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, outcome: "allow", by: "jev" }, `${once}:allow`); return undefined; }
-          // A model reads what the worker was asked to do; its verdict is memoized like Jev's. Jev's ask goes to the review model; with no Jev verdict the
-          // guard model judges. Neither blocks: what it does not allow goes to a person.
-          const model = verdict ? reviewer : agent;
-          let second = asked ? undefined : await api.memo<AgentVerdict>(`${AGENT_MEMO}${key}`, context);
-          if (!asked && !second && model) {
-            const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
-              .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse();
-            const judged = await model({ command: text, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }).catch(() => undefined);
-            if (judged) second = await api.memo(`${AGENT_MEMO}${key}`, judged, context);
-          }
-          if (second?.verdict === "allow") { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, second: { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome: "allow", by: verdict ? "review model" : "guard model" }, `${once}:allow`); return undefined; }
-          const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${verdict ? "review model" : "guard model"}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
-          const request = asked ?? await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(advice ? { advice } : {}) }, context);
+          if (second?.verdict === "allow") { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, second: { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome: "allow", by: speakerOf(verdict) }, `${once}:allow`); return undefined; }
+          const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${speakerOf(verdict)}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
+          if (!asked) await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(advice ? { advice } : {}) }, context);
           return { sleep: { signals: [ApprovalDecision.key(key)] } };
         },
       }),

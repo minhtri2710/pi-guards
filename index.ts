@@ -3,8 +3,9 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { GUARDS_KEY, type GuardsHost, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
+import { cascade } from "./cascade.ts";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableForSession, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
-import { CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
+import { type AgentVerdict, CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
 import { ALWAYS_ASK, commandKeys, FILE_TARGET_REASONS, fileRisk, riskOf } from "./risk.ts";
@@ -302,14 +303,13 @@ export default function (pi: ExtensionAPI) {
     if (allowedForSession.has(command) || (keySet && keySet.every((key) => allowedKeys.has(key))) || off) return undefined;
     const allowSession = keys ? `Allow ${keys.join(", ")} for this session, whatever the arguments` : EXACT_SESSION;
     // A judge that throws leaves the command to the prompt below, never lets it run.
-    const verdict = await judge({ command: text, reason, cwd: ctx.cwd, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
+    const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
+    const { verdict, second } = await cascade({ judge, agent, reviewer }, { command: text, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) });
     const brief = cut(command);
     const classifierLabel = decisionModel || "Jev";
-    const record = (outcome: CalibrationInput["outcome"], by: CalibrationInput["by"], second?: Awaited<ReturnType<typeof agent>>) => log({ source: "main", tool: event.toolName, reason, command, jev: verdict, decisionModel, second: second && { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome, by });
+    const record = (outcome: CalibrationInput["outcome"], by: CalibrationInput["by"], second?: AgentVerdict) => log({ source: "main", tool: event.toolName, reason, command, jev: verdict, decisionModel, second: second && { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome, by });
     if (verdict?.allow) { record("allow", "jev"); if (ctx.hasUI) ctx.ui.notify(`${classifierLabel} allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
-    const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
     const speaker = verdict ? "Review model" : "Guard model";
-    const second = await (verdict ? reviewer : agent)({ command: text, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => undefined);
     if (second?.failed && ctx.hasUI && !(verdict ? reviewTold : guardTold)) { if (verdict) reviewTold = true; else guardTold = true; ctx.ui.notify(`pi-guards: ${plain(second.why)}.`, "error"); }
     if (second?.verdict === "allow") { record("allow", verdict ? "review model" : "guard model", second); if (ctx.hasUI) ctx.ui.notify(`${speaker} allowed ${reason}: ${plain(second.why)}: ${brief}`, "info"); return undefined; }
     if (!ctx.hasUI) { record("deny", "no ui", second); return { block: true, reason: `Blocked without a UI to confirm (${reason}).` }; }

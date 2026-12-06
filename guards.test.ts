@@ -373,7 +373,6 @@ test("judgeAlwaysAsk is a boolean in pi-guards.json: off when absent or null, a 
   await rm(dir, { recursive: true, force: true });
 });
 
-test("/guards sets the guard and review models in pi-guards.json, keeps the other key, and never overwrites a bad file", async () => {
 test("writing a setting through a symlinked pi-guards.json keeps the link and changes its target", async () => {
   const dir = await mkdtemp(join(tmpdir(), "guards-link-"));
   try {
@@ -387,6 +386,37 @@ test("writing a setting through a symlinked pi-guards.json keeps the link and ch
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("one flagged call is judged in one order: Jev, then the review model after an ask or the guard model without a verdict, and a remembered verdict is not asked again", async () => {
+  const { cascade } = await import("./cascade.ts");
+  const calls: string[] = [];
+  const verdict = (allow: boolean) => ({ allow, probability: allow ? 0.9 : 0.2, choice: allow ? "allow" : "ask", probabilities: {}, model: "m", threshold: 0.6 });
+  const model = (name: string, answer: "allow" | "ask") => async () => { calls.push(name); return { verdict: answer, why: name } as const; };
+  const input = { command: "x", reason: "r", intent: () => [] as string[] };
+  const jevAllows = async () => { calls.push("jev"); return verdict(true); }, jevAsks = async () => { calls.push("jev"); return verdict(false); }, jevSilent = async () => { calls.push("jev"); return undefined; };
+
+  assert.deepEqual(await cascade({ judge: jevAllows, agent: model("guard", "allow"), reviewer: model("review", "allow") }, input), { verdict: verdict(true) });
+  assert.deepEqual(calls.splice(0), ["jev"], "a Jev allow stops here");
+
+  assert.equal((await cascade({ judge: jevAsks, agent: model("guard", "allow"), reviewer: model("review", "ask") }, input)).second?.why, "review");
+  assert.deepEqual(calls.splice(0), ["jev", "review"], "Jev's ask goes to the review model");
+
+  assert.equal((await cascade({ judge: jevSilent, agent: model("guard", "allow"), reviewer: model("review", "allow") }, input)).second?.why, "guard");
+  assert.deepEqual(calls.splice(0), ["jev", "guard"], "no Jev verdict goes to the guard model");
+
+  const thrown = await cascade({ judge: async () => { throw new Error("down"); }, agent: async () => { throw new Error("down"); } }, input);
+  assert.deepEqual(thrown, {}, "a judge that throws gives no verdict");
+
+  const memo = new Map<string, unknown>();
+  const slot = (key: string) => ({ read: async () => memo.get(key) as never, write: async (value: never) => { memo.set(key, value); return value; } });
+  const memory = { jev: slot("jev"), model: slot("model") };
+  await cascade({ judge: jevAsks, reviewer: model("review", "ask") }, input, memory);
+  calls.length = 0;
+  const again = await cascade({ judge: jevAsks, reviewer: model("review", "ask") }, input, memory);
+  assert.deepEqual(calls, [], "a wake or restart asks no judge again");
+  assert.equal(again.second?.why, "review");
+});
+
+test("/guards sets the guard and review models in pi-guards.json, keeps the other key, and never overwrites a bad file", async () => {
   const { default: guards } = await import("./index.ts");
   const commands: Record<string, any> = {};
   guards({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
@@ -966,7 +996,7 @@ test("after a reload a worker's gate kept by the harness checks commands with th
   // The updated package, as /reload loads it after an edit or `pi update`: its rules flag a command the old ones pass.
   const copy = await mkdtemp(join(tmpdir(), "pi-guards-reload-"));
   try {
-    for (const file of ["index.ts", "agent.ts", "approval.ts", "calibration.ts", "judge.ts", "registry.ts", "risk.ts"]) await cp(join(import.meta.dirname, file), join(copy, file));
+    for (const file of ["index.ts", "agent.ts", "approval.ts", "calibration.ts", "judge.ts", "cascade.ts", "risk.ts"]) await cp(join(import.meta.dirname, file), join(copy, file));
     await symlink(join(import.meta.dirname, "node_modules"), join(copy, "node_modules"));
     await writeFile(join(copy, "risk.ts"), (await readFile(join(copy, "risk.ts"), "utf8")).replace("const RISKY: readonly [RegExp, string][] = [", "const RISKY: readonly [RegExp, string][] = [\n  [/^echo canary\\b/, \"canary rule\"],"));
     const fresh = start((await import(join(copy, "index.ts"))).default);
