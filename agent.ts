@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { readJsonObject, updateJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import type { Api, AssistantMessage, Context, Message, Model, Usage } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_THRESHOLD } from "./judge.ts";
@@ -42,76 +41,50 @@ const SYSTEM = [
   "Reply with one line: ALLOW or ASK, a colon, then a short reason.",
 ].join("\n");
 
-/** `key`'s raw value in `<agent dir>/pi-guards.json`; undefined when the file is absent. A file that is not a JSON object throws. */
-function readValue(key: SettingKey, file: string): unknown {
-  let text: string;
-  try { text = readFileSync(file, "utf8"); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-  const config: unknown = JSON.parse(text);
-  if (config === null || typeof config !== "object" || Array.isArray(config)) throw new Error(`${file} must hold a JSON object`);
-  return (config as Record<string, unknown>)[key];
-}
-
-/** A model named under `key`: `provider/id`; undefined when the file or key is absent or null. */
-function readModel(key: ModelSetting, file: string): string | undefined {
-  const value = readValue(key, file);
-  if (value === null || value === undefined) return undefined;
-  if (typeof value !== "string" || !/^[^/\s]+\/\S+$/.test(value)) throw new Error(`${key} in ${file} must be "provider/id" or null`);
-  return value;
-}
-
 const EXPECTED: Record<SettingKey, string> = { agentModel: '"provider/id"', reviewModel: '"provider/id"', decisionModel: '"provider/id"', judgeAlwaysAsk: "true or false", calibrationLog: "true or false", decisionThreshold: "a number above 0 and at most 1" };
+const SETTING_KEYS = Object.keys(EXPECTED) as SettingKey[];
+const isValid = (key: SettingKey, value: unknown) => key === "judgeAlwaysAsk" || key === "calibrationLog" ? typeof value === "boolean" : key === "decisionThreshold" ? isThreshold(value) : isModelName(value);
+const settingsFile = () => join(getAgentDir(), CONFIG_FILE);
+const defaultsOf: Record<SettingKey, unknown> = { agentModel: undefined, reviewModel: undefined, decisionModel: undefined, judgeAlwaysAsk: false, calibrationLog: false, decisionThreshold: DEFAULT_THRESHOLD };
 
-/** Sets `key` to a `provider/id` (models), a boolean (`judgeAlwaysAsk`, `calibrationLog`) or a number (`decisionThreshold`), or null for undefined, keeping the other keys. An unreadable or invalid file throws and is never overwritten. */
-export function writeSetting(key: SettingKey, value: SettingValue, file = join(getAgentDir(), CONFIG_FILE)) {
-  readAgentModel(file); readReviewModel(file); readDecisionModel(file); readJudgeAlwaysAsk(file); readDecisionThreshold(file); readCalibrationLog(file);
-  const valid = key === "judgeAlwaysAsk" || key === "calibrationLog" ? typeof value === "boolean" : key === "decisionThreshold" ? isThreshold(value) : isModelName(value);
-  if (value !== undefined && !valid) throw new Error(`${key} must be ${EXPECTED[key]} or null`);
-  let config: Record<string, unknown> = {};
-  try { config = JSON.parse(readFileSync(file, "utf8")); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  config[key] = value ?? null;
-  mkdirSync(dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-    renameSync(temporary, file);
-  } catch (error) { rmSync(temporary, { force: true }); throw error; }
+/** `key` in `raw`, checked: its default when absent or null, a throw naming the file and what it must be when it is of the wrong kind. */
+function settingIn<T>(raw: Record<string, unknown> | undefined, key: SettingKey, file: string): T {
+  const value = raw?.[key];
+  if (value === null || value === undefined) return defaultsOf[key] as T;
+  if (!isValid(key, value)) throw new Error(`${key} in ${file} must be ${EXPECTED[key]}${key.endsWith("Model") ? ' or null' : ""}`);
+  return value as T;
+}
+const read = <T>(key: SettingKey, file: string) => settingIn<T>(readJsonObject(file), key, file);
+
+/**
+ * Sets `key` to a `provider/id` (models), a boolean (`judgeAlwaysAsk`, `calibrationLog`) or a number (`decisionThreshold`), or null for undefined, keeping the other keys.
+ * The file is read once; an unreadable file or any invalid setting in it throws and the file is never overwritten. A symlinked file keeps its link.
+ */
+export function writeSetting(key: SettingKey, value: SettingValue, file = settingsFile()) {
+  updateJsonObject(file, (raw) => {
+    for (const other of SETTING_KEYS) settingIn(raw, other, file);
+    if (value !== undefined && !isValid(key, value)) throw new Error(`${key} must be ${EXPECTED[key]} or null`);
+    raw[key] = value ?? null;
+  });
 }
 
 /** `agentModel`: the guard model; undefined (none) when absent or null. */
-export const readAgentModel = (file = join(getAgentDir(), CONFIG_FILE)) => readModel("agentModel", file);
+export const readAgentModel = (file = settingsFile()) => read<string | undefined>("agentModel", file);
 
 /** `reviewModel`: the model that rechecks a command Jev said ask about; undefined (off) when absent or null. */
-export const readReviewModel = (file = join(getAgentDir(), CONFIG_FILE)) => readModel("reviewModel", file);
+export const readReviewModel = (file = settingsFile()) => read<string | undefined>("reviewModel", file);
 
 /** `decisionModel`: the classifier that judges a flagged command first; undefined (Jev, typesafe/jev-latest) when absent or null. */
-export const readDecisionModel = (file = join(getAgentDir(), CONFIG_FILE)) => readModel("decisionModel", file);
+export const readDecisionModel = (file = settingsFile()) => read<string | undefined>("decisionModel", file);
 
 /** `judgeAlwaysAsk`: whether the always-ask reasons are judged by Jev and the models; false when absent or null. */
-export function readJudgeAlwaysAsk(file = join(getAgentDir(), CONFIG_FILE)): boolean {
-  const value = readValue("judgeAlwaysAsk", file);
-  if (value === null || value === undefined) return false;
-  if (typeof value !== "boolean") throw new Error(`judgeAlwaysAsk in ${file} must be true or false`);
-  return value;
-}
+export const readJudgeAlwaysAsk = (file = settingsFile()) => read<boolean>("judgeAlwaysAsk", file);
 
 /** `decisionThreshold`: Jev's `allow` probability needed to run a command unasked, in (0, 1]; 0.6 when absent or null. */
-export function readDecisionThreshold(file = join(getAgentDir(), CONFIG_FILE)): number {
-  const value = readValue("decisionThreshold", file);
-  if (value === null || value === undefined) return DEFAULT_THRESHOLD;
-  if (!isThreshold(value)) throw new Error(`decisionThreshold in ${file} must be a number above 0 and at most 1`);
-  return value;
-}
+export const readDecisionThreshold = (file = settingsFile()) => read<number>("decisionThreshold", file);
 
 /** `calibrationLog`: whether judged commands are logged for calibrating the threshold; false when absent or null. */
-export function readCalibrationLog(file = join(getAgentDir(), CONFIG_FILE)): boolean {
-  const value = readValue("calibrationLog", file);
-  if (value === null || value === undefined) return false;
-  if (typeof value !== "boolean") throw new Error(`calibrationLog in ${file} must be true or false`);
-  return value;
-}
+export const readCalibrationLog = (file = settingsFile()) => read<boolean>("calibrationLog", file);
 
 export function textOf(message: Message | undefined): string {
   if (!message) return "";

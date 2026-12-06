@@ -373,6 +373,19 @@ test("judgeAlwaysAsk is a boolean in pi-guards.json: off when absent or null, a 
 });
 
 test("/guards sets the guard and review models in pi-guards.json, keeps the other key, and never overwrites a bad file", async () => {
+test("writing a setting through a symlinked pi-guards.json keeps the link and changes its target", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "guards-link-"));
+  try {
+    const target = join(dir, "dotfiles.json"), link = join(dir, "pi-guards.json");
+    await writeFile(target, JSON.stringify({ agentModel: "zai/glm" }));
+    await symlink(target, link);
+    writeSetting("judgeAlwaysAsk", true, link);
+    assert.ok((await lstat(link)).isSymbolicLink(), "the link is still a link");
+    assert.deepEqual(JSON.parse(await readFile(target, "utf8")), { agentModel: "zai/glm", judgeAlwaysAsk: true });
+    assert.equal(readJudgeAlwaysAsk(link), true);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
   const { default: guards } = await import("./index.ts");
   const commands: Record<string, any> = {};
   guards({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
