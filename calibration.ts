@@ -19,7 +19,7 @@ export type CalibrationInput = {
   /** The review model (after a Jev ask) or the guard model (without a Jev verdict). */
   second?: (AgentVerdict & { by: "reviewModel" | "agentModel"; model?: string | undefined }) | undefined;
   decisionModel?: string | undefined;
-  outcome: "allow" | "deny" | "timeout";
+  outcome: "allow" | "deny";
   /** Who settled it. */
   by: "jev" | "review model" | "guard model" | "person" | "no ui";
 };

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { realpathSync, rmSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test, { mock } from "node:test";
+import test from "node:test";
 import { BACKGROUND_CONTEXT as C } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-durable";
-import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai";
+import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai";
 import { createRegistry, defineExtension, defineSignal, defineTool, Harness, MemoryStorage, type Extension, type Storage } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -753,9 +753,9 @@ test("a parked worker command is asked in the outer UI once, and the answer reac
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
   guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
-  const prompts: string[] = [];
+  const prompts: string[] = [], dialogOptions: any[] = [];
   let answer = "Allow";
-  const ui = { select: async (title: string, options: string[]) => { prompts.push(title); assert.equal(options[0], "Later (/guards-approve)"); return answer; }, input: async () => "after review", notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const ui = { select: async (title: string, options: string[], opts?: unknown) => { prompts.push(title); dialogOptions.push(opts); assert.deepEqual(options, ["Allow", "Deny", "Deny with a reason"]); return answer; }, input: async (_title: string, _placeholder?: string, opts?: unknown) => { dialogOptions.push(opts); return "after review"; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { harness, worker } = await setup(host.extensions("ask-test")[0], [call("bash", { command: "rm -rf ../build" }), fauxAssistantMessage("removed"), call("bash", { command: "git push --force" }), fauxAssistantMessage("not pushed")]);
@@ -768,6 +768,9 @@ test("a parked worker command is asked in the outer UI once, and the answer reac
   assert.deepEqual(ran, ["rm -rf ../build"]);
   assert.match(await answerOf(harness, first.id), /denied this command: after review/);
   assert.equal(prompts.length, 2);
+  // A worker waits for a person indefinitely: neither the choice nor the denial reason has a timeout.
+  assert.equal(dialogOptions.length, 3);
+  for (const opts of dialogOptions) assert.equal(opts.timeout, undefined);
   assert.match(prompts[0], /ask-test worker asks to run .*\nrm -rf \.\.\/build/);
   host.closed("ask-test");
   handlers.session_shutdown({});
@@ -1137,9 +1140,9 @@ test("a queued worker prompt whose call woke briefly when its turn came is asked
   guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
   const titles: string[] = [];
   let answerFirst!: () => void;
-  const select = (title: string, _options: string[], options: { signal: AbortSignal }) => new Promise<undefined>((resolve) => {
+  const select = (title: string, _options: string[], options: { signal: AbortSignal }) => new Promise<string | undefined>((resolve) => {
     titles.push(title);
-    if (titles.length === 1) answerFirst = () => resolve(undefined);
+    if (titles.length === 1) answerFirst = () => resolve("Allow");
     options.signal.addEventListener("abort", () => resolve(undefined), { once: true });
   });
   handlers.session_start({}, { hasUI: true, ui: { select, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} }, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
@@ -1159,7 +1162,7 @@ test("a queued worker prompt whose call woke briefly when its turn came is asked
   const first = await (await worker()).submit({ type: "input", content: "a" }, C);
   const second = await (await worker()).submit({ type: "input", content: "b" }, C);
   while (titles.length === 0 || host.pending("wake-queue").length < 2) await new Promise((resolve) => setTimeout(resolve, 10));
-  // Later on the first prompt hands the turn to the queued one just as a registry publish wakes both gates.
+  // Answering the first prompt hands the turn to the queued one just as a registry publish wakes both gates.
   registry.install(defineExtension({ name: "unrelated" }));
   answerFirst();
   const deadline = Date.now() + 2000;
@@ -1323,7 +1326,7 @@ test("judge fixes: /guards-approve needs the call's id; /guards-deny may still l
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {}, commands: Record<string, any> = {};
   guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
-  const ui = { select: async () => "Later (/guards-approve)", input: async () => undefined, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const ui = { select: (_title: string, _options: string[], opts: { signal: AbortSignal }) => new Promise<undefined>((resolve) => opts.signal.addEventListener("abort", () => resolve(undefined), { once: true })), input: async () => undefined, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   handlers.session_start({}, { hasUI: true, ui, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => [] } });
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   const { harness, worker } = await setup(host.extensions("approve-id")[0], [call("bash", { command: "rm -rf ../build" }), fauxAssistantMessage("removed")]);
@@ -1952,14 +1955,11 @@ test("nested codemode-style writes under one parent need separate approvals even
   } finally { await harness.close(C); }
 });
 
-test("a prompt nobody answers within the wait blocks as a timeout; Esc or Deny blocks as not allowed", async () => {
-  mock.timers.enable({ apis: ["Date"] });
-  try {
-    const timedOut = await mainAgent({ findOfType: () => undefined }, { select: async () => { mock.timers.tick(5 * 60 * 1000); return undefined; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} });
-    assert.match((await timedOut.call("rm -rf ../dist")).reason, /Nobody answered within 5 minutes.*not a denial/);
-    const escaped = await mainAgent({ findOfType: () => undefined }, { select: async () => undefined, notify: () => {}, setWidget: () => {}, setStatus: () => {} });
-    assert.match((await escaped.call("rm -rf ../dist")).reason, /did not allow this command now/);
-  } finally { mock.timers.reset(); }
+test("the main agent's prompt has no time limit; Esc blocks as not allowed", async () => {
+  const options: any[] = [];
+  const escaped = await mainAgent({ findOfType: () => undefined }, { select: async (_t: string, _c: string[], opts: any) => { options.push(opts); return undefined; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} });
+  assert.match((await escaped.call("rm -rf ../dist")).reason, /did not allow this command now/);
+  assert.equal(options[0].timeout, undefined);
 });
 
 test("/guards always-ask takes person or models, writes judgeAlwaysAsk, and rejects on and off", async () => {
@@ -2107,7 +2107,7 @@ test("the calibration log is off by default, then appends one 0600 JSON line per
   await assert.rejects(readFile(file, "utf8"), /ENOENT/, "off: nothing is written");
   on = true;
   log(input);
-  log({ ...input, jev: undefined, second: undefined, outcome: "timeout", by: "person" });
+  log({ ...input, jev: undefined, second: undefined, outcome: "deny", by: "person" });
   const lines = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(lines.length, 2);
   assert.match(lines[0].timestamp, /^\d{4}-\d\d-\d\dT/);
@@ -2117,7 +2117,7 @@ test("the calibration log is off by default, then appends one 0600 JSON line per
     secondOpinion: { by: "reviewModel", model: "p/r", verdict: "allow", why: "the user asked for a clean" },
     outcome: "allow", by: "review model", timestamp: undefined,
   });
-  assert.deepEqual([lines[1].jev, lines[1].secondOpinion, lines[1].outcome], [null, null, "timeout"]);
+  assert.deepEqual([lines[1].jev, lines[1].secondOpinion, lines[1].outcome], [null, null, "deny"]);
   assert.equal((await stat(file)).mode & 0o777, 0o600);
   await rm(dir, { recursive: true, force: true });
 });
@@ -2237,16 +2237,16 @@ test("mv -t, aws --profile and gh api -sXDELETE are flagged", async () => {
   }
 });
 
-test("cancelling Deny with a reason keeps parked worker call pending instead of denying it", async () => {
+test("cancelling Deny with a reason asks the choice again and keeps the parked worker call pending", async () => {
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
   guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => { throw new Error("closed"); }, appendEntry: () => {} } as any);
   let inputCalls = 0;
   let selectCalls = 0;
   const ui = {
-    select: async () => {
+    select: (_title: string, _options: string[], opts: { signal: AbortSignal }) => {
       selectCalls++;
-      return selectCalls === 1 ? "Deny with a reason" : "Deny";
+      return selectCalls === 1 ? Promise.resolve("Deny with a reason") : new Promise<undefined>((resolve) => opts.signal.addEventListener("abort", () => resolve(undefined), { once: true }));
     },
     input: async () => {
       inputCalls++;
@@ -2264,7 +2264,8 @@ test("cancelling Deny with a reason keeps parked worker call pending instead of 
   const sub = await w.submit({ type: "input", content: "clean" }, C);
   while (inputCalls === 0) await new Promise((r) => setTimeout(r, 10));
   await new Promise((r) => setTimeout(r, 40));
-  // Still parked because cancelling reason input did not deny the call
+  // Still parked: cancelling the reason did not deny the call, and the choice is asked again
+  while (selectCalls < 2) await new Promise((r) => setTimeout(r, 10));
   const parked = host.pending("deny-note-cancel");
   assert.equal(parked.length, 1);
   assert.equal(await host.decide("deny-note-cancel", parked[0].taskId, false, "denied explicitly"), "delivered");
@@ -2293,7 +2294,7 @@ test("a prompt that fails to open is shown again on the next refresh, and the fa
   const widgets: unknown[] = [], notices: string[] = [];
   let selects = 0;
   const ui = {
-    select: async () => { selects++; if (selects === 1) throw new Error("This extension ctx is stale"); return "Later (/guards-approve)"; },
+    select: async (_title: string, _options: string[], opts: { signal: AbortSignal }) => { selects++; if (selects === 1) throw new Error("This extension ctx is stale"); return new Promise<undefined>((resolve) => opts.signal.addEventListener("abort", () => resolve(undefined), { once: true })); },
     input: async () => "", notify: (text: string) => notices.push(text), setWidget: (_key: string, lines?: string[]) => widgets.push(lines), setStatus: () => {},
   };
   const { handlers, host, parkedWorker, session } = await reproStart("stale-select", ui);
@@ -2320,7 +2321,7 @@ test("a prompt that fails to open is shown again on the next refresh, and the fa
 
 test("a call parked before the session starts is asked once it starts", async () => {
   const titles: string[] = [];
-  const ui = { select: async (title: string) => { titles.push(title); return "Later (/guards-approve)"; }, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const ui = { select: (title: string, _options: string[], opts: { signal: AbortSignal }) => { titles.push(title); return new Promise<undefined>((resolve) => opts.signal.addEventListener("abort", () => resolve(undefined), { once: true })); }, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   const { handlers, host, parkedWorker, session } = await reproStart("early-park", ui);
   const { harness, submit } = await parkedWorker();
   host.opened("early-park", harness, defineSignal);

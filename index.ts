@@ -10,10 +10,9 @@ import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from ".
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
 import { ALWAYS_ASK, commandKeys, FILE_TARGET_REASONS, fileRisk, riskOf } from "./risk.ts";
 
-const CONFIRM_MS = 5 * 60 * 1000;
 const MESSAGE_TYPE = "guards-pending";
 const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
-const DENY = "Deny", DENY_NOTE = "Deny with a reason", LATER = "Later (/guards-approve)";
+const DENY = "Deny", DENY_NOTE = "Deny with a reason";
 // The first option is preselected: a stray Enter never allows. A worker keeps waiting; the main agent's call is blocked.
 // A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the model
 // registry Jev runs on lives in a process-wide slot, and a gate kept across /reload still asks it.
@@ -91,8 +90,9 @@ export default function (pi: ExtensionAPI) {
     for (const [key, prompt] of prompting) if (!live.has(key)) { prompt.abort(); if (!answered.has(key)) asked.delete(key); }
     return all;
   };
-  // One prompt at a time, for workers and the main agent alike. Each parked call is asked once per instance; Later
-  // or a timeout leaves it to the commands. Without a UI the main agent is told instead; nobody can answer in this mode.
+  // One prompt at a time, for workers and the main agent alike. Each parked call is asked once per instance. A
+  // worker's prompt has no time limit and cannot be dismissed: it is asked again until it is answered, or closes when its
+  // call is answered elsewhere or leaves the list. Without a UI the main agent is told instead; nobody can answer in this mode.
   // Kept until the call leaves the list: a call is listed as parked only after its gate reports it, and may still
   // be listed for a moment after its answer, so presence in pending() cannot tell when to forget it.
   const asked = new Set<string>(), answered = new Set<string>();
@@ -148,17 +148,16 @@ export default function (pi: ExtensionAPI) {
       const own = new AbortController(), signal = AbortSignal.any([life, own.signal]);
       prompting.set(key, own);
       try {
-        const began = Date.now();
-        const choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${plain(item.request.advice)})` : ""}\n${shown(item.request.command)}`, [LATER, ALLOW, DENY, DENY_NOTE], { timeout: CONFIRM_MS, blockedKind: "permission", signal });
-        if (choice === undefined && !signal.aborted && Date.now() - began >= CONFIRM_MS) prompts.notify(`Timed out waiting for an answer on ${id(item)}; not denied, it stays parked. /guards-approve ${id(item)} or /guards-deny ${id(item)} [reason].`, "warning");
-        if (choice !== ALLOW && choice !== DENY && choice !== DENY_NOTE) return;
-        // Bounded like the choice, so an abandoned reason cannot hold every later prompt.
-        const beganNote = Date.now();
-        const rawNote = choice === DENY_NOTE ? await prompts.input("Reason for the worker:", undefined, { timeout: CONFIRM_MS, blockedKind: "permission", signal }) : undefined;
-        if (signal.aborted) return;
-        if (choice === DENY_NOTE && rawNote === undefined) {
-          if (Date.now() - beganNote >= CONFIRM_MS) prompts.notify(`Timed out waiting for a denial reason on ${id(item)}; not denied, it stays parked. /guards-approve ${id(item)} or /guards-deny ${id(item)} [reason].`, "warning");
-          return;
+        // Esc or a dismissed dialog is not an answer: ask again until the call is answered elsewhere or leaves the list (the signal).
+        let choice: string | undefined, rawNote: string | undefined;
+        for (;;) {
+          choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${plain(item.request.advice)})` : ""}\n${shown(item.request.command)}`, [ALLOW, DENY, DENY_NOTE], { blockedKind: "permission", signal });
+          if (signal.aborted) return;
+          if (choice !== ALLOW && choice !== DENY && choice !== DENY_NOTE) continue;
+          if (choice !== DENY_NOTE) break;
+          rawNote = await prompts.input("Reason for the worker:", undefined, { blockedKind: "permission", signal });
+          if (signal.aborted) return;
+          if (rawNote !== undefined) break;
         }
         const note = rawNote?.trim();
         // An answer, expiry or cancel landing after the prompt shows in the result (duplicate, closed, not_found).
@@ -315,20 +314,16 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.hasUI) { record("deny", "no ui", second); return { block: true, reason: `Blocked without a UI to confirm (${reason}).` }; }
     const advice = (verdict ? `\n${classifierLabel} says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\n${speaker}: ${plain(second.why)}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
-    let waited = 0;
-    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; const began = Date.now(); const picked = await ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [allowSession] : []), DENY_SESSION], { timeout: CONFIRM_MS, blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); waited = Date.now() - began; return picked; });
+    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; return ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [allowSession] : []), DENY_SESSION], { blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await (ctx.signal ? Promise.race([turn, new Promise<undefined>((done) => { if (ctx.signal!.aborted) done(undefined); else ctx.signal!.addEventListener("abort", () => done(undefined), { once: true }); })]) : turn);
-    const timedOut = choice === undefined && waited >= CONFIRM_MS;
-    record(choice === ALLOW || choice === allowSession ? "allow" : timedOut ? "timeout" : "deny", "person", second);
+    record(choice === ALLOW || choice === allowSession ? "allow" : "deny", "person", second);
     if (choice === ALLOW) return undefined;
     if (choice === allowSession) { if (keySet) keySet.forEach((key) => allowedKeys.add(key)); else allowedForSession.add(command); return undefined; }
     if (choice === DENY_SESSION) {
       deniedForSession.add(command);
       return { block: true, reason: `The user denied this command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
     }
-    // ui.select reports expiry and Esc alike as undefined, so only the wait tells them apart.
-    if (timedOut) return { block: true, reason: `Nobody answered within ${CONFIRM_MS / 60000} minutes, so this command (${reason}) did not run. This is a timeout, not a denial by the user; ask the user before retrying it.` };
     return { block: true, reason: `The user did not allow this command now (${reason}). It may be allowed later; ask before retrying it.` };
   });
 
