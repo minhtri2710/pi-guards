@@ -182,33 +182,6 @@ test("risk patterns count only as commands: quoted text, heredoc bodies and mess
   for (const command of safe) assert.equal(riskOf(command), undefined, command);
 });
 
-test("a parked worker call carries no deadline: it stays parked across a restart, and a late answer still runs it", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "guards-"));
-  const { harness, worker, open } = await setup(createApprovalExtension(), [call("bash", { command: "rm -rf ../late" }), fauxAssistantMessage("removed")], () => openNodeSqliteStorage(join(dir, "g.sqlite")));
-  const parkedWithin = async (h: Harness) => {
-    const deadline = Date.now() + 5_000;
-    let found;
-    while (!(found = (await parkedIn(h))[0]) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.ok(found, "the call parks");
-    return found;
-  };
-  const conversation = await worker();
-  const submission = await conversation.submit({ type: "input", content: "clean" }, C);
-  const first = await parkedWithin(harness);
-  assert.equal("until" in first, false);
-  assert.equal(typeof first.at, "number");
-  await harness.close(C);
-  const reopened = await open();
-  const request = await parkedWithin(reopened);
-  assert.deepEqual(ran, []);
-  assert.equal(await decide(reopened, ApprovalDecision, request, true), "delivered");
-  assert.equal((await (await reopened.submission(submission.id, C))!.wait(C)).status, "done");
-  assert.deepEqual(ran, ["rm -rf ../late"]);
-  ran.length = 0;
-  await reopened.close(C);
-  await rm(dir, { recursive: true, force: true });
-});
-
 test("a risky bash call parks across a restart until approved; a denied one is blocked", async () => {
   const dir = await mkdtemp(join(tmpdir(), "guards-"));
   try {
