@@ -1,7 +1,7 @@
 {
   "name": "pi-guards",
   "version": "1.0.0",
-  "description": "Pi extension: confirms the agent's risky bash, and guards Durable workers of pi-teamwork and pi-swarm with an approval gate, answer review, and tests after edits.",
+  "description": "Pi extension: confirms the agent's risky bash, and guards Durable workers of pi-teamwork and pi-swarm with an approval gate.",
   "type": "module",
   "keywords": [
     "pi-package"
@@ -9,7 +9,8 @@
   "license": "MIT",
   "dependencies": {
     "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0"
+    "@earendil-works/pi-durable": "1.8.0",
+    "@minhtri2710/pi-durable-shared": "^3.0.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -26,8 +27,9 @@
     "typescript": "^7.0.2"
   },
   "scripts": {
-    "test": "node --test *.test.ts",
-    "typecheck": "tsc -p ."
+    "test": "npm run lint:state && node --test *.test.ts",
+    "typecheck": "tsc -p .",
+    "lint:state": "pi-lint-state"
   },
   "pi": {
     "extensions": [
