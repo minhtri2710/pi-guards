@@ -5,7 +5,7 @@ import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension
 import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent.ts";
 import type { CalibrationInput } from "./calibration.ts";
 import type { Judge, Verdict } from "./judge.ts";
-import { ALWAYS_ASK, fileRisk, FILE_TOOLS, HARD_REASONS, MCP_REASON, riskOf } from "./risk.ts";
+import { fileRisk, FILE_TOOLS, MCP_REASON, riskOf, strongest } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
 export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; reviewer?: AgentJudge; off?: () => boolean; log?: (input: CalibrationInput, once?: string) => void };
@@ -40,9 +40,9 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
       if (reason) hits.push({ img, reason });
     }
     if (hits.length) {
-      const chosen = hits.find((hit) => ALWAYS_ASK.has(hit.reason)) ?? hits.find((hit) => HARD_REASONS.has(hit.reason)) ?? hits[0]!;
+      const reason = strongest(hits.map((hit) => hit.reason))!;
       const command = `generate_image ${hits.map((hit) => hit.img).join(" ")}`;
-      return { command, judged: command, reason: chosen.reason };
+      return { command, judged: command, reason };
     }
   }
   return undefined;

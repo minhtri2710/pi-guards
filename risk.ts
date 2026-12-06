@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 
 /** One simple command: its words with quotes removed, the heredoc bodies it reads, whether `|` feeds it, and whether it runs inside a substitution, whose output another command reads. */
 type Command = { words: string[]; heredocs: string[]; piped: boolean; substituted?: true };
@@ -15,13 +16,26 @@ const EDIT_HIDDEN = "editing a hidden file outside the workspace";
 const IMAGE_OUTSIDE = "reading an image outside the workspace";
 const SYSTEM_FILE = "writing a system or startup file";
 const METADATA_REASON = "changing VCS metadata or agent config";
+/** Hard reasons by name: a reason is written once here, emitted by name below and listed in HARD_REASONS and ALWAYS_ASK, so renaming one cannot drop it from a set. */
+const PUSH = "pushing to a remote";
+const PUBLISH = "publishing or remote change";
+const PRIVILEGE = "privilege escalation";
+const DISK_SYSTEM = "disk or system command";
+const DOWNLOAD_INTO_SHELL = "piping a download into a shell";
+const DOWNLOADED_PACKAGE = "running a downloaded package";
+const VARIABLE_RUNS_CODE = "setting a variable that runs code";
+const TEXT_INTO_SHELL = "piping text into a shell";
+const HIDDEN_IN_EXPANSION = "command hidden in an expansion";
+const TOO_COMPLEX = "command too complex to check";
+const MAY_DEPLOY = "may deploy or publish";
+const WROTE_SCRIPT = "running a script the command wrote";
 export const FILE_TARGET_REASONS: ReadonlySet<string> = new Set([OUTSIDE, HOME_CONFIG, EDIT_OUTSIDE, EDIT_HIDDEN, IMAGE_OUTSIDE, SYSTEM_FILE, METADATA_REASON]);
 /** A tool of an MCP server: its effects are unknown to these rules, so every call a worker makes is flagged and a model or a person answers it. */
 export const MCP_REASON = "calling an MCP server tool";
 /** Reasons that change shared or remote state, the system, or run code nobody can read here. They gate nothing by themselves: riskOf shows one of these before a milder reason when a command has several. Only ALWAYS_ASK keeps a model from clearing a command, unless `judgeAlwaysAsk` is set in pi-guards.json. */
-export const HARD_REASONS: ReadonlySet<string> = new Set(["pushing to a remote", "publishing or remote change", "privilege escalation", "disk or system command", "piping a download into a shell", "running a downloaded package", "setting a variable that runs code", HOME_CONFIG, "piping text into a shell", "command hidden in an expansion", "command too complex to check", METADATA_REASON, SYSTEM_FILE, "may deploy or publish", "running a script the command wrote", MCP_REASON]);
+export const HARD_REASONS: ReadonlySet<string> = new Set([PUSH, PUBLISH, PRIVILEGE, DISK_SYSTEM, DOWNLOAD_INTO_SHELL, DOWNLOADED_PACKAGE, VARIABLE_RUNS_CODE, HOME_CONFIG, TEXT_INTO_SHELL, HIDDEN_IN_EXPANSION, TOO_COMPLEX, METADATA_REASON, SYSTEM_FILE, MAY_DEPLOY, WROTE_SCRIPT, MCP_REASON]);
 /** Hard reasons no model may clear: a person always answers these (root, disk and system changes, downloads run as code), unless `judgeAlwaysAsk` in pi-guards.json sends them through Jev and the models too. The guard and review models judge every other flagged reason, opaque code included, and may only allow or ask. */
-export const ALWAYS_ASK: ReadonlySet<string> = new Set(["privilege escalation", "disk or system command", SYSTEM_FILE, "piping a download into a shell", "running a downloaded package"]);
+export const ALWAYS_ASK: ReadonlySet<string> = new Set([PRIVILEGE, DISK_SYSTEM, SYSTEM_FILE, DOWNLOAD_INTO_SHELL, DOWNLOADED_PACKAGE]);
 
 /**
  * Global options before a subcommand, each with an optional value word (`-chdir=infra`, `+nightly`, `-a app`), so
@@ -33,21 +47,21 @@ const risky = (source: string, flags?: string) => new RegExp(source.replaceAll("
 const HOME_SOURCE = String.raw`~|\$HOME|\$\{HOME\}` + (process.env.HOME?.replace(/\/*$/, "") ? `|${process.env.HOME.replace(/\/*$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : "");
 /** Tested on one simple command, from its program on. git, rm and the programs below have their own checks. */
 const RISKY: readonly [RegExp, string][] = [
-  [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, "privilege escalation"],
-  [/^(?:mkfs\S*|shutdown|reboot|halt|poweroff|diskutil|fdisk|launchctl|systemctl)\b/, "disk or system command"],
+  [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, PRIVILEGE],
+  [/^(?:mkfs\S*|shutdown|reboot|halt|poweroff|diskutil|fdisk|launchctl|systemctl)\b/, DISK_SYSTEM],
   // Every pr, issue, repo, gist and label subcommand but the ones that only read or change the local checkout.
-  [/^gh\s+(?:release|secret|variable|workflow\s+run|run\s+(?:cancel|rerun|delete)|pr\s+(?:merge|close|reopen|ready|lock)|issue\s+(?:delete|transfer|close|lock)|repo\s+(?:create|delete|edit|rename|archive|unarchive|fork|sync)|gist\s+delete|label\s+delete)\b/, "publishing or remote change"],
-  [risky(String.raw`^(?:cargo<opts>\s+(?:publish|yank|owner)|twine<opts>\s+upload|gem<opts>\s+push|(?:docker|podman)<opts>\s+(?:push|image\s+push|manifest\s+push)|(?:terraform|tofu)<opts>\s+(?:apply|destroy|import|taint|state\s+(?:rm|mv|push))|pulumi<opts>\s+(?:up|destroy)|vercel(?:<opts>\s+(?:deploy|--prod|rm|remove|promote|rollback|alias)|$)|(?:netlify|fly|flyctl|firebase|wrangler)<opts>\s+(?:deploy|publish|delete))\b`), "publishing or remote change"],
-  [/^(?:crontab(?!\s+-l$)|defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)|nvram|csrutil|spctl|tccutil|pmset|networksetup|systemsetup|dscl|kextload|kextunload|sysctl\s+-w)\b/, "disk or system command"],
+  [/^gh\s+(?:release|secret|variable|workflow\s+run|run\s+(?:cancel|rerun|delete)|pr\s+(?:merge|close|reopen|ready|lock)|issue\s+(?:delete|transfer|close|lock)|repo\s+(?:create|delete|edit|rename|archive|unarchive|fork|sync)|gist\s+delete|label\s+delete)\b/, PUBLISH],
+  [risky(String.raw`^(?:cargo<opts>\s+(?:publish|yank|owner)|twine<opts>\s+upload|gem<opts>\s+push|(?:docker|podman)<opts>\s+(?:push|image\s+push|manifest\s+push)|(?:terraform|tofu)<opts>\s+(?:apply|destroy|import|taint|state\s+(?:rm|mv|push))|pulumi<opts>\s+(?:up|destroy)|vercel(?:<opts>\s+(?:deploy|--prod|rm|remove|promote|rollback|alias)|$)|(?:netlify|fly|flyctl|firebase|wrangler)<opts>\s+(?:deploy|publish|delete))\b`), PUBLISH],
+  [/^(?:crontab(?!\s+-l$)|defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)|nvram|csrutil|spctl|tccutil|pmset|networksetup|systemsetup|dscl|kextload|kextunload|sysctl\s+-w)\b/, DISK_SYSTEM],
   [/^(?:(?:npm|pnpm|bun)(?=.*\s(?:-g|--global|--location(?:=|\s+)global)(?:\s|$))(?:\s+-\S+(?:\s+global)?)*\s+(?:i|install|add|uninstall|un|rm|remove|update|up|link)\b|yarn\s+global\s|brew\s+(?:install|uninstall|remove|reinstall|upgrade|tap|untap|link|unlink|services)\b|port\s+(?:install|uninstall)\b|cargo\s+install\b|pipx\s+(?:install|uninstall|inject|upgrade)\b|uv\s+tool\s+(?:install|uninstall|upgrade)\b|gem\s+(?:install|uninstall)\b|go\s+install\s+\S*@|pip3?\s+install\b.*\s(?:--user|--break-system-packages)\b)/, "installing system-wide"],
   // Scripts named for a release, alone or as one `:` part (`deploy:prod`): a person decides whether this run may ship.
   // shortcut: `deploy-prod` and the like pass, so a misnamed deploy script still needs Jev or review; widen if one is seen.
-  [risky(String.raw`^(?:(?:npm|pnpm|yarn|bun)<opts>\s+(?:run(?:-script)?<opts>\s+)?|make<opts>\s+)(?:\S+:)?(?:deploy|release|publish)(?::\S+)?(?:\s|$)`), "may deploy or publish"],
+  [risky(String.raw`^(?:(?:npm|pnpm|yarn|bun)<opts>\s+(?:run(?:-script)?<opts>\s+)?|make<opts>\s+)(?:\S+:)?(?:deploy|release|publish)(?::\S+)?(?:\s|$)`), MAY_DEPLOY],
   // A container with the host's privileges or its root directory mounted reaches everything the host does.
-  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s--privileged\b|\s(?:-v\s*=?\s*|--volume(?:\s+|=))/(?::|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=/(?:,|\s|$))`), "privilege escalation"],
+  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s--privileged\b|\s(?:-v\s*=?\s*|--volume(?:\s+|=))/(?::|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=/(?:,|\s|$))`), PRIVILEGE],
   // The Docker socket, /etc or the home directory mounted (by -v or --mount), the host's process or network namespace, or all capabilities, hand the container the host.
   // Case-insensitive: Docker takes `cap_sys_admin` and `CAP_SYS_ADMIN` alike, and macOS paths ignore case.
-  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`, "i"), "privilege escalation"],
+  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`, "i"), PRIVILEGE],
   [risky(String.raw`^(?:docker|podman)<opts>\s+(?:(?:system|volume|image|container|network|builder)\s+prune|volume\s+rm|compose<opts>\s+down\b.*\s(?:-v|--volumes)\b)`), "deleting data"],
   [/^(?:dropdb|dropuser)\b|^redis-cli\b.*\s(?:flushall|flushdb)\b|^(?:psql|mysql|mariadb|sqlite3)\b.*\b(?:drop\s+(?:table|database|schema)|truncate\s|delete\s+from)\b/i, "deleting data"],
   [/^alias\b/, "defining an alias"],
@@ -165,7 +179,7 @@ const writesHome = (written: string, cwd: Cwd) => {
   const target = normalized(written);
   if (target.includes(XARGS_INPUT)) return true;
   // A path counts through the symlinks it follows: a link in the workspace to ~/.zshrc is not the workspace's own.
-  const own = (path: string) => { try { return path.startsWith("/") && ownWorkspace(real(path), workspace); } catch { return false; } };
+  const own = (path: string) => { try { return path.startsWith("/") && ownWorkspace(real(path), check.workspace); } catch { return false; } };
   if (homeConfig(target) && !own(target)) return true;
   const named = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : "");
   const paths = [...named.filter(Boolean), ...linked(named.filter((path) => path.startsWith("/")))];
@@ -194,16 +208,14 @@ function writesProtected(written: string, cwd: Cwd): string[] {
   const reasons: string[] = [];
   // Only the part the command names: a project that lives under a dot directory is not metadata itself.
   // A relative target after `cd .git` is named by the directory it resolves to; the workspace itself is no metadata.
-  if (target.split("/").some(isMetadata) || paths.some((path) => (within(workspace, path) ? path.slice(workspace.length) : path).split("/").some(isMetadata))) reasons.push(METADATA_REASON);
+  if (target.split("/").some(isMetadata) || paths.some((path) => (within(check.workspace, path) ? path.slice(check.workspace.length) : path).split("/").some(isMetadata))) reasons.push(METADATA_REASON);
   if (home && paths.some((path) => withinFolded(join(home, "Library"), path) && STARTUP_ITEM.test(path.slice(home.length + 1).split("/")[1] ?? ""))) reasons.push(SYSTEM_FILE);
   // Wherever the command runs: running in /etc makes no system file the task's own.
   else if (paths.some((path) => SYSTEM_DIR.test(path))) reasons.push(SYSTEM_FILE);
   return reasons;
 }
 /** Every always-ask reason a write of `target` gives. */
-const writeRisks = (target: string, cwd: Cwd) => [...(writesDevice(target, cwd) ? ["disk or system command"] : []), ...(writesHome(target, cwd) ? [HOME_CONFIG] : []), ...writesProtected(target, cwd), ...(writesOutside(target, cwd) ? [OUTSIDE] : [])];
-/** The workspace of the command being checked: where it starts, whatever `cd` it runs. Set by riskOf. */
-let workspace = "";
+const writeRisks = (target: string, cwd: Cwd) => [...(writesDevice(target, cwd) ? [DISK_SYSTEM] : []), ...(writesHome(target, cwd) ? [HOME_CONFIG] : []), ...writesProtected(target, cwd), ...(writesOutside(target, cwd) ? [OUTSIDE] : [])];
 /**
  * A change to an existing file outside the workspace, the temp directories and any VCS repository: what the `edit` and
  * `write` tools ask about, so the same change through `>`, `rm` or `mv` asks too. A relative target in an unknown
@@ -218,7 +230,7 @@ const writesOutside = (written: string, cwd: Cwd) => {
     // A path that cannot be resolved (a link loop, no permission) is not known to be inside the workspace.
     let file: string;
     try { file = real(resolve(dir, target)); } catch { return true; }
-    return !file.startsWith("/dev/") && existsSync(file) && !within(workspace, file) && !temp.some((root) => root !== sep && within(root, file)) && !inRepo(file);
+    return !file.startsWith("/dev/") && existsSync(file) && !within(check.workspace, file) && !temp.some((root) => root !== sep && within(root, file)) && !inRepo(file);
   });
 };
 /**
@@ -253,7 +265,8 @@ const OUTPUT = /^(?:\d*|&)(?:>>?(?:&[|!]?|[|!])?|<>)(.*)$/;
 const sshTakesValue = (arg: string) => { const found = /^-[a-zA-Z]*?([BbcDEeFIiJLlmOoPpQRSWw])(.*)$/.exec(arg); return !!found && found[2] === ""; };
 /** Simple commands checked per riskOf() call; nested shells and wrappers each check every tail, so this bounds the work. */
 const BUDGET = 2_000;
-let budget = BUDGET;
+/** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, and `budget` the simple commands left to check. A /reload loads this file again, so a gate kept across it must see the same cell. */
+const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET }));
 
 // Windows spells programs with .exe in any case: PowerShell.EXE is powershell.
 const interpreterOf = (name: string) => INTERPRETERS.find((program) => program.test(name.replace(/\.exe$/i, "")));
@@ -721,8 +734,8 @@ function inWorkspace(target: string, cwd: Cwd, root = false) {
     if (!dir) return false;
     let file: string;
     try { file = real(resolve(dir, path)); } catch { return false; }
-    if (!ownWorkspace(file, workspace)) return false;
-    return file === workspace ? root : !file.slice(workspace.length + 1).split(sep).some(isMetadata);
+    if (!ownWorkspace(file, check.workspace)) return false;
+    return file === check.workspace ? root : !file.slice(check.workspace.length + 1).split(sep).some(isMetadata);
   });
 }
 
@@ -754,7 +767,7 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   }
   const sub = args[index], rest = args.slice(index + 1);
   if (sub === undefined) return config ? ["git with inline config"] : [];
-  if (computed(sub)) return ["command hidden in an expansion"];
+  if (computed(sub)) return [HIDDEN_IN_EXPANSION];
   // Settings such as `core.sshCommand`, `core.pager` or an alias run commands of their own.
   const inline = config ? ["git with inline config"] : [];
   if (!GIT_KNOWN.has(sub)) return [config ? "git with inline config" : "unrecognized git command"];
@@ -776,7 +789,7 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   if ((sub === "reflog" && /^(?:expire|delete)$/.test(rest[0] ?? "")) || (sub === "gc" && has(/^--prune=(?:now|all)$/))) return ["history-changing git command"];
   if ((sub === "reset" && named("--hard", "--merge", "--keep")) || (sub === "clean" && forced)) return ["history-changing git command"];
   // Only a push that rewrites or deletes remote refs counts: a forced one, a `+` or `:` refspec, `--delete`, `--mirror`, `--prune`.
-  if (sub === "push" && (forced || flags.includes("d") || named("--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune") || rest.some((arg) => /^[+:]/.test(arg)))) return ["pushing to a remote"];
+  if (sub === "push" && (forced || flags.includes("d") || named("--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune") || rest.some((arg) => /^[+:]/.test(arg)))) return [PUSH];
   // A setting such as core.fsmonitor, core.hooksPath or an alias runs commands in later, ordinary git commands.
   // `git config get` and `list` (git 2.46+) only read.
   if (sub === "config" && !/^(?:get|list)$/.test(rest[0] ?? "") && !has(/^(?:--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|--name-only)$/) && rest.filter((arg) => !arg.startsWith("-")).length >= 2) return ["changing git config"];
@@ -816,7 +829,7 @@ function packageRisks(name: string, args: readonly string[], cwd: Cwd): string[]
     if (later > 0) sub = later;
   }
   const subName = sub < 0 ? "" : args[sub];
-  if (/^(?:pnpm|yarn)$/.test(name) && subName === "dlx") return ["running a downloaded package"];
+  if (/^(?:pnpm|yarn)$/.test(name) && subName === "dlx") return [DOWNLOADED_PACKAGE];
   if (name === "npx" || name === "bunx" || (name === "npm" && /^(?:exec|x)$/.test(subName)) || (name === "bun" && subName === "x")) {
     // The runner's own options come before the package; later words belong to the program it runs, as `npx tsc -p .`.
     let at = -1;
@@ -852,13 +865,13 @@ function packageRisks(name: string, args: readonly string[], cwd: Cwd): string[]
     // word is checked as the package too.
     if (at > 0 && /^(?:\.{1,2})?\//.test(args[at]) && /^--[^=]+$/.test(args[at - 1]) && !PM_VALUED.test(args[at - 1])) {
       const next = args.findIndex((arg, index) => index > at && !arg.startsWith("-"));
-      if (next >= 0 && !installedBin(args[next], cwd)) return [...reasons, "running a downloaded package"];
+      if (next >= 0 && !installedBin(args[next], cwd)) return [...reasons, DOWNLOADED_PACKAGE];
     }
     const spec = at < 0 ? undefined : args[at];
     // A path runs the project's own file, which is a command like any other.
     if (spec !== undefined && /^(?:\.{1,2})?\//.test(spec)) reasons.push(...commandRisks(args.slice(at), [], false, cwd));
     // `--yes=false` refuses to install, so only an affirmative `--yes` counts.
-    if (options.some((option) => /^--yes(?:$|=(?!false$|0$))/.test(option) || /^--package(?:=|$)/.test(option) || /^-[a-zA-Z]*y[a-zA-Z]*$/.test(option) || /^-[a-zA-Z]*p/.test(option)) || (spec !== undefined && (PINNED_PACKAGE.test(spec) || !installedBin(spec, cwd)))) reasons.push("running a downloaded package");
+    if (options.some((option) => /^--yes(?:$|=(?!false$|0$))/.test(option) || /^--package(?:=|$)/.test(option) || /^-[a-zA-Z]*y[a-zA-Z]*$/.test(option) || /^-[a-zA-Z]*p/.test(option)) || (spec !== undefined && (PINNED_PACKAGE.test(spec) || !installedBin(spec, cwd)))) reasons.push(DOWNLOADED_PACKAGE);
     return reasons;
   }
   // uv's global options may come before its subcommand: the first known subcommand word is it, whatever an unknown
@@ -869,7 +882,7 @@ function packageRisks(name: string, args: readonly string[], cwd: Cwd): string[]
   const uvRuns = name === "uv" && args.some((arg, index) => UV_COMMANDS.has(arg) && ((arg === "tool" && args.slice(index + 1).includes("run")) || (arg === "run" && args.slice(index).some((rest) => /^(?:--with(?:-requirements|-editable)?(?:=|$)|-w|https?:)/i.test(rest)))));
   if (name === "uvx" || (name === "pipx" && args.find((arg) => !arg.startsWith("-")) === "run") || uvRuns
     || (name === "deno" && /^(?:run|install|x|eval)$/.test(denoArgs(args)[0] ?? "") && args.some((arg) => /^(?:https?:|npm:|jsr:)/.test(arg)))
-    || (name === "go" && goArgs[0] === "run" && goArgs.some((arg) => /@/.test(arg) && !arg.startsWith("-")))) return ["running a downloaded package"];
+    || (name === "go" && goArgs[0] === "run" && goArgs.some((arg) => /@/.test(arg) && !arg.startsWith("-")))) return [DOWNLOADED_PACKAGE];
   return [];
 }
 
@@ -1192,11 +1205,11 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   // Redirected input feeds a shell or interpreter code as a pipe does.
   const fed = piped || stdinFrom(words) !== undefined;
   const reasons: string[] = [];
-  if (words.slice(0, at).some(codeVariable) || (/^(?:export|declare|typeset|readonly|local)$/.test(name) && words.some(codeVariable))) reasons.push("setting a variable that runs code");
+  if (words.slice(0, at).some(codeVariable) || (/^(?:export|declare|typeset|readonly|local)$/.test(name) && words.some(codeVariable))) reasons.push(VARIABLE_RUNS_CODE);
   const operands = args.filter((arg) => !arg.startsWith("-") && !REDIRECT.test(arg));
   const { files, dirs } = writtenBy(words);
   reasons.push(...files.flatMap((target) => writeRisks(target, cwd)));
-  if (name === "shred" && operands.some((arg) => writesDevice(arg, cwd))) reasons.push("disk or system command");
+  if (name === "shred" && operands.some((arg) => writesDevice(arg, cwd))) reasons.push(DISK_SYSTEM);
   // Extracting into a directory may write any file there: home itself counts as its config.
   const home = process.env.HOME?.replace(/\/*$/, "");
   // macOS paths compare without case, as everywhere else in this file.
@@ -1211,8 +1224,8 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   const mvSources = name === "mv" ? (optionValues(args, "t", ["--target-directory"]).length > 0 ? copyOperands("mv", args) : copyOperands("mv", args).slice(0, -1)) : [];
   if ((name === "mv" ? mvSources : /^(?:rm|rmdir|unlink|truncate|shred)$/.test(name) ? operands : []).some((target) => writesOutside(target, cwd))) reasons.push(OUTSIDE);
   if (!name) return reasons;
-  if (--budget < 0) return ["command too complex to check"];
-  if (computed(name) && name !== "[" && name !== "[[") return ["command hidden in an expansion"];
+  if (--check.budget < 0) return [TOO_COMPLEX];
+  if (computed(name) && name !== "[" && name !== "[[") return [HIDDEN_IN_EXPANSION];
   if (name === "rm") { const risk = rmRisk(args, cwd); if (risk) reasons.push(risk); }
   else if (name === "git") reasons.push(...gitRisk(args, cwd));
   if (/^(?:psql|mysql|mariadb|sqlite3|redis-cli)$/.test(name) && heredocs.some((body) => DELETING_STDIN.test(body))) reasons.push("deleting data");
@@ -1225,12 +1238,12 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   // prefixes (`yarn workspace app npm publish`); a word after a script's name is the script's (`npm test -- --grep publish`).
   const optionLike = (word: string) => word.startsWith("-") || computed(word);
   const prefix = (word: string, k: number) => name === "yarn" && (/^(?:npm|workspaces?|foreach)$/.test(word) || args[k - 1] === "workspace");
-  if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && args.some((arg, index) => arg === "publish" && args.slice(0, index).every((word, k) => optionLike(word) || optionLike(args[k - 1] ?? "") || prefix(word, k)))) reasons.push("publishing or remote change");
-  if (remoteChange(name, args)) reasons.push("publishing or remote change");
+  if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && args.some((arg, index) => arg === "publish" && args.slice(0, index).every((word, k) => optionLike(word) || optionLike(args[k - 1] ?? "") || prefix(word, k)))) reasons.push(PUBLISH);
+  if (remoteChange(name, args)) reasons.push(PUBLISH);
   // Data sent to another machine: a copy whose destination is host:path, or a file or text fed into a network tool.
-  if ((/^(?:scp|rsync)$/.test(name) && /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/.test((name === "rsync" ? copyOperands(name, args) : operands).at(-1) ?? "")) || (/^(?:nc|ncat|netcat|socat)$/.test(name) && (piped || words.slice(at + 1).some((word) => /^\d*<(?![<(])/.test(word)) || heredocs.length > 0))) reasons.push("publishing or remote change");
+  if ((/^(?:scp|rsync)$/.test(name) && /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/.test((name === "rsync" ? copyOperands(name, args) : operands).at(-1) ?? "")) || (/^(?:nc|ncat|netcat|socat)$/.test(name) && (piped || words.slice(at + 1).some((word) => /^\d*<(?![<(])/.test(word)) || heredocs.length > 0))) reasons.push(PUBLISH);
   reasons.push(...packageRisks(name, args, cwd));
-  if (/^(?:deploy|release|publish)\b/.test(name)) reasons.push("may deploy or publish");
+  if (/^(?:deploy|release|publish)\b/.test(name)) reasons.push(MAY_DEPLOY);
   if (/^(?:bsd|g)?tar$/.test(name) && args.some((arg) => names(arg, "--checkpoint-action", "--to-command", "--rmt-command", "--rsh-command"))) reasons.push("running inline code");
   if (/^g?make$/.test(name) && (heredocs.length > 0 || args.some((arg, index) => /^(?:-E|--eval(?:=|$))/.test(arg) || (/^(?:-f|--file|--makefile)$/.test(arg) && /^(?:-|\/dev\/stdin|\$\(\))$/.test(args[index + 1] ?? "")) || /^--(?:file|makefile)=(?:-|\/dev\/stdin|\$\(\))$/.test(arg) || /^-f(?:-|\/dev\/stdin|\$\(\))$/.test(arg)))) reasons.push("running inline code");
   if (/^python[\d.]*$/.test(name)) {
@@ -1243,7 +1256,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
       if (!match) continue;
       const mod = match[1] || args[index + 1] || "";
       const modArgs = args.slice(match[1] ? index + 1 : index + 2);
-      if (computed(mod)) reasons.push("command hidden in an expansion");
+      if (computed(mod)) reasons.push(HIDDEN_IN_EXPANSION);
       else if (mod === "pip") reasons.push(...commandRisks(["pip", ...modArgs], [], piped, cwd));
       break;
     }
@@ -1253,7 +1266,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
     const method = arg === long || /^-[a-zA-Z]*X$/.test(arg) ? args[index + 1] ?? "" : arg.startsWith(long + "=") ? arg.slice(long.length + 1) : /^-[a-zA-Z]*?X./.test(arg) ? arg.replace(/^-[a-zA-Z]*?X/, "") : "";
     return /^delete$/i.test(method);
   });
-  if ((name === "curl" && deleting("--request") && fetchesRemote(words)) || (name === "gh" && args[0] === "api" && deleting("--method"))) reasons.push("publishing or remote change");
+  if ((name === "curl" && deleting("--request") && fetchesRemote(words)) || (name === "gh" && args[0] === "api" && deleting("--method"))) reasons.push(PUBLISH);
   if (name === "find") {
     // The start points come before the first expression; none means `.`, the workspace root.
     const expression = args.findIndex((arg) => /^[-!(]/.test(arg) && !/^-[HLP]$/.test(arg));
@@ -1275,7 +1288,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
     // Code a shell reads from a pipe or a trailing `-c` is not on this line.
     // ssh runs what it reads when its only operand is the host.
     const sshOperands = args.filter((arg, index) => !arg.startsWith("-") && !sshTakesValue(args[index - 1] ?? "")).length;
-    if ((fed && (name === "ssh" ? sshOperands <= 1 : readsInput(args, name))) || args.at(-1) === "-c") reasons.push("piping text into a shell");
+    if ((fed && (name === "ssh" ? sshOperands <= 1 : readsInput(args, name))) || args.at(-1) === "-c") reasons.push(TEXT_INTO_SHELL);
     // `bash -c '...'`, `eval ...`, `ssh host '...'` and `bash <<EOF` run their text: check each tail of it as a script.
     for (let index = 0; index < args.length; index++) reasons.push(...risks(args.slice(index).join(" "), cwd, piped));
     for (const body of heredocs) reasons.push(...risks(body, cwd));
@@ -1286,7 +1299,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
       while (host < args.length && args[host] !== "--" && args[host].startsWith("-")) host += sshTakesValue(args[host]) ? 2 : 1;
       if (args[host] === "--") host++;
       const remote = args.slice(host + 1).join(" ");
-      if (remote && risks(remote, [""]).length) reasons.push("publishing or remote change");
+      if (remote && risks(remote, [""]).length) reasons.push(PUBLISH);
       // `-o ProxyCommand=...` and `LocalCommand` run on this machine, `RemoteCommand` on the other.
       for (let k = 0; k < args.length; k++) {
         const found = /^-[a-zA-Z]*o(.*)$/.exec(args[k]);
@@ -1294,11 +1307,11 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
         const option = /^(Proxy|Local|Remote)Command(?:\s*=\s*|\s+)([\s\S]+)$/i.exec(found[1] || args[k + 1] || "");
         if (!option) continue;
         const inner = risks(option[2], cwd);
-        reasons.push(...(/^remote$/i.test(option[1]) && inner.length ? ["publishing or remote change"] : inner));
+        reasons.push(...(/^remote$/i.test(option[1]) && inner.length ? [PUBLISH] : inner));
       }
     }
   }
-  if (name === "uv" && piped && args.includes("run") && args.slice(args.indexOf("run") + 1).includes("-")) reasons.push("piping text into a shell");
+  if (name === "uv" && piped && args.includes("run") && args.slice(args.indexOf("run") + 1).includes("-")) reasons.push(TEXT_INTO_SHELL);
   const unknown: Cwd = [...cwd, ""];
   for (const tail of runnerTails(name, args)) {
     reasons.push(...commandRisks(tail, [], piped, unknown));
@@ -1309,16 +1322,16 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
     // that may be options or paths. Peeled by each wrapper's option table, so its data words (`env -i jq .`) are not
     // taken for programs.
     const xargsRisks = (wrapped: readonly string[], here: Cwd = cwd) => [
-      ...(SHELLS.has(programOf(wrapped)) || interpreterOf(programOf(wrapped)) ? ["piping text into a shell"] : []),
+      ...(SHELLS.has(programOf(wrapped)) || interpreterOf(programOf(wrapped)) ? [TEXT_INTO_SHELL] : []),
       // Input of unknown length: the second word stands for what follows a value the first one gave (`xargs git -C`).
       ...commandRisks([...wrapped, XARGS_INPUT, XARGS_INPUT], [], false, here)];
     const peeled = peel(words);
     if (peeled) {
       // `env -C dir` runs the command there; a file the wrapper writes (`time -o f`) is checked as a redirect's.
       const inner = peeled.chdir.reduce(moved, cwd);
-      if (peeled.hidden) reasons.push("command hidden in an expansion");
+      if (peeled.hidden) reasons.push(HIDDEN_IN_EXPANSION);
       // A variable set for a wrapper that only runs a script (`env BASH_ENV=x flock f -c '...'`) reaches that script.
-      if (start(peeled.words) === peeled.words.length && peeled.words.some(codeVariable)) reasons.push("setting a variable that runs code");
+      if (start(peeled.words) === peeled.words.length && peeled.words.some(codeVariable)) reasons.push(VARIABLE_RUNS_CODE);
       reasons.push(...peeled.writes.flatMap(({ target, chdir }) => writeRisks(target, chdir.reduce(moved, cwd))));
       for (const script of peeled.scripts) reasons.push(...risks(script, inner, piped));
       if (start(peeled.words) < peeled.words.length) reasons.push(...(peeled.xargs ? xargsRisks(peeled.words, inner) : commandRisks(peeled.words, heredocs, piped, inner)));
@@ -1344,7 +1357,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
   // Text run as a script is shell again: a word marked as quoted data is read afresh, so its marker goes.
   const command = text.replaceAll(LITERAL, "");
   const { commands, closed, complex } = lex(command, 0);
-  const reasons: string[] = complex ? ["command too complex to check"] : [];
+  const reasons: string[] = complex ? [TOO_COMPLEX] : [];
   if (!closed) {
     const words = command.split(/[\s;&|()`'"]+/).filter(Boolean);
     for (let index = 0; index < words.length; index++) reasons.push(...commandRisks(words.slice(index), [], false, cwd));
@@ -1360,10 +1373,10 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
     const runner = codeRunner(item.words);
     if (runner) {
       const fed = pipeline.some((other) => fetches(other.words));
-      const elsewhere = commands.some((other, index) => other !== item && !pipeline.includes(other) && fetches(other.words) && !discarded(other));
+      const elsewhere = commands.some((other) => other !== item && !pipeline.includes(other) && fetches(other.words) && !discarded(other));
       // A script an earlier command of the same pipeline wrote runs the download too (`curl x | (cat > a.sh && sh a.sh)`).
       const file = scriptFile(item.words), saved = file !== undefined && pipeline.some((other) => { const peeled = peel(other.words); return [...writtenBy(other.words).files, ...(peeled ? writtenBy(peeled.words).files : [])].some((target) => baseName(normalized(target)) === baseName(normalized(file))); });
-      if ((fed && (readsCode(item.words) || saved)) || elsewhere) reasons.push("piping a download into a shell");
+      if ((fed && (readsCode(item.words) || saved)) || elsewhere) reasons.push(DOWNLOAD_INTO_SHELL);
     }
     pipeline.push(item);
     // Text an earlier `echo`/`printf` of the pipeline, or a `<(...)`, feeds in is input as a heredoc body is.
@@ -1384,7 +1397,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
     else if (name === "cd" || name === "pushd") here = [...new Set([...here, ...(target === undefined ? moved(here, "~") : target === "-" ? [""] : moved(here, target))])];
     else if (name === "popd") here = [...new Set([...here, ""])];
   }
-  if (commands.some((item) => { const file = scriptFile(item.words); return file !== undefined && writtenNames.has(baseName(normalized(file))); })) reasons.push("running a script the command wrote");
+  if (commands.some((item) => { const file = scriptFile(item.words); return file !== undefined && writtenNames.has(baseName(normalized(file))); })) reasons.push(WROTE_SCRIPT);
   return reasons;
 }
 
@@ -1397,13 +1410,18 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
  */
 export function riskOf(command: string, directory?: string): string | undefined {
   const cwd: Cwd = [resolve(directory ?? process.cwd())];
-  budget = BUDGET;
-  workspace = real(cwd[0]);
+  check.budget = BUDGET;
+  check.workspace = real(cwd[0]);
   let reasons: string[];
   // Nesting deep enough to exhaust the stack is too complex to check, never a pass.
-  try { reasons = risks(command, cwd); } catch (error) { if (error instanceof RangeError) return "command too complex to check"; throw error; }
+  try { reasons = risks(command, cwd); } catch (error) { if (error instanceof RangeError) return TOO_COMPLEX; throw error; }
   // A person-only reason first, so a clearable hard one earlier in the text never hides it from the judges.
   // A file-target reason comes next: it is what keeps a session key from clearing the command.
+  return strongest(reasons);
+}
+
+/** The reason that decides who answers when a call has several: a person-only one, then a hard one, then a file-target one (it keeps a session key from clearing the call), then the first. */
+export function strongest(reasons: readonly string[]): string | undefined {
   return reasons.find((reason) => ALWAYS_ASK.has(reason)) ?? reasons.find((reason) => HARD_REASONS.has(reason)) ?? reasons.find((reason) => FILE_TARGET_REASONS.has(reason)) ?? reasons[0];
 }
 
@@ -1511,12 +1529,12 @@ export function fileRisk(tool: string, path: string, directory?: string): string
   if (!FILE_TOOLS.has(tool) && tool !== "generate_image") return undefined;
   const cwd = real(resolve(directory ?? process.cwd()));
   let file: string;
-  try { file = toolPath(path, cwd); } catch { return "command too complex to check"; }
+  try { file = toolPath(path, cwd); } catch { return TOO_COMPLEX; }
   const home = process.env.HOME ? real(process.env.HOME) : undefined;
   // The always-ask system and startup files first: `/etc/.git/config` is a system file before it is metadata.
   if (home && withinFolded(join(home, "Library"), file) && STARTUP_ITEM.test(file.slice(home.length + 1).split(sep)[1] ?? "")) return SYSTEM_FILE;
   // Before the workspace: Pi running in /etc makes no system file the task's own.
-  if (DEVICE.test(file)) return "disk or system command";
+  if (DEVICE.test(file)) return DISK_SYSTEM;
   if (SYSTEM_DIR.test(file)) return SYSTEM_FILE;
   if (file.split(sep).some(isMetadata)) return METADATA_REASON;
   if (home && withinFolded(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "") && !ownWorkspace(file, cwd)) return HOME_CONFIG;
@@ -1525,47 +1543,4 @@ export function fileRisk(tool: string, path: string, directory?: string): string
   if (file.split(sep).some((part) => /^\.[^.]/.test(part))) return EDIT_HIDDEN;
   if ((tool !== "generate_image" && inRepo(file)) || (tool === "write" && !existsSync(file))) return undefined;
   return tool === "generate_image" ? IMAGE_OUTSIDE : EDIT_OUTSIDE;
-}
-
-/** True when a bash command writes, modifies, or deletes files (excluding pure `/dev/null` and fd-dup redirects such as `2>&1`). */
-export function bashWritesFiles(command: string, depth = 0): boolean {
-  if (depth > 8) return true;
-  let lexed: ReturnType<typeof lex>;
-  try { lexed = lex(command, 0); } catch { return true; }
-  if (!lexed.closed || lexed.complex) return true;
-  return lexed.commands.some((item) => {
-    const peeled = peel(item.words);
-    const words = peeled?.words ?? item.words;
-    const name = programOf(words), args = unredirected(words.slice(start(words) + 1));
-    const redirectFiles = item.words.flatMap((word, index) => {
-      const output = OUTPUT.exec(word);
-      if (!output) return [];
-      const target = output[1] || (item.words[index + 1] ?? "");
-      if (/>&$/.test(word.slice(0, word.length - output[1].length)) && /^(?:\d+|-)$/.test(target)) return [];
-      return [target];
-    });
-    const { files, dirs } = writtenBy(peeled ? peeled.words : unredirected(item.words));
-    const allFiles = [...redirectFiles, ...files, ...(peeled?.writes.map((write) => write.target) ?? [])];
-    if (allFiles.some((target) => { const n = normalized(target); return !!n && !/^\/dev\/(?:null|stdout|stderr|tty)$/.test(n); })) return true;
-    if (dirs.length > 0) return true;
-    if (peeled?.scripts.some((script) => bashWritesFiles(script, depth + 1))) return true;
-    const runner = codeRunner(item.words);
-    if (runner && scriptsOf(runner).some((script) => bashWritesFiles(script, depth + 1))) return true;
-    if (/^(?:rm|rmdir|unlink|shred|touch|truncate|patch|dd)$/.test(name)) return true;
-    if (/^(?:perl|ruby)$/.test(name) && args.some((a) => /^-[^\WIMmeEdDVCxXrFK]*i/.test(a))) return true;
-    // Formatters and linters that rewrite what they read.
-    if (args.some((a) => /^--(?:write|fix)(?:=|$)/.test(a))) return true;
-    if (name === "git") {
-      let index = 0;
-      while (index < args.length && args[index].startsWith("-")) index += GIT_VALUED.has(args[index]) ? 2 : 1;
-      const sub = args[index] ?? "", rest = args.slice(index + 1);
-      if (/^(?:apply|cherry-pick|revert|checkout|restore|mv|rm|merge|pull|am|rebase|switch|clean)$/.test(sub)) return true;
-      if (sub === "stash" && !/^(?:list|show)$/.test(rest[0] ?? "")) return true;
-      if (sub === "reset" && rest.some((a) => names(a, "--hard", "--merge", "--keep"))) return true;
-      if (sub === "worktree" && rest[0] === "remove") return true;
-    }
-    if (/^(?:bsd|g)?tar$/.test(name) && tarExtracts(args)) return true;
-    if (name === "unzip") return true;
-    return false;
-  });
 }
