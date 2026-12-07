@@ -324,6 +324,11 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerCommand("guards", {
     description: "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge the always-ask reasons: [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models|threshold 0.1-1|calibration on|off]",
+    getArgumentCompletions: (prefix) => {
+      const values = ["on", "off", "agent", "review", "decision", "decision default", "always-ask person", "always-ask models", "threshold", "calibration on", "calibration off"];
+      const hits = values.filter((value) => value.startsWith(prefix));
+      return hits.length ? [...hits, ...values.filter((value) => !value.startsWith(prefix))].map((value) => ({ value, label: value })) : null;
+    },
     handler: async (args, ctx) => {
       const word = args.trim();
       if (word === "off" || word === "on") {
