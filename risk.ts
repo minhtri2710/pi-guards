@@ -266,7 +266,15 @@ const sshTakesValue = (arg: string) => { const found = /^-[a-zA-Z]*?([BbcDEeFIiJ
 /** Simple commands checked per riskOf() call; nested shells and wrappers each check every tail, so this bounds the work. */
 const BUDGET = 2_000;
 /** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, and `budget` the simple commands left to check. A /reload loads this file again, so a gate kept across it must see the same cell. */
-const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET }));
+const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[] }));
+
+/**
+ * One path a deletion command (rm, find -delete, rsync --delete) removes, as the guard itself resolves it, for the models that judge the command.
+ * `path` is the real path (a glob's literal directory); `link` says a symlink below the top directory leads elsewhere; `why` says what could not be resolved.
+ */
+export type Target = { arg: string; path?: string; area: "workspace" | "temp" | "home" | "outside" | "unknown"; exists?: boolean; link?: true; why?: string };
+/** Most targets kept per command. */
+const MAX_TARGETS = 20;
 
 // Windows spells programs with .exe in any case: PowerShell.EXE is powershell.
 const interpreterOf = (name: string) => INTERPRETERS.find((program) => program.test(name.replace(/\.exe$/i, "")));
@@ -739,6 +747,48 @@ function inWorkspace(target: string, cwd: Cwd, root = false) {
   });
 }
 
+const realRoots = (...paths: (string | undefined)[]) => paths.flatMap((path) => { try { return path ? [real(path)] : []; } catch { return []; } });
+function areaOf(path: string): Target["area"] {
+  if (withinFolded(check.workspace, path)) return "workspace";
+  if (realRoots("/tmp", process.env.TMPDIR).some((root) => root !== sep && withinFolded(root, path))) return "temp";
+  const home = process.env.HOME?.replace(/\/*$/, "");
+  if (home && [home, ...realRoots(home)].some((root) => withinFolded(root, path))) return "home";
+  return "outside";
+}
+/** `path` with its top directory resolved (/tmp is /private/tmp on macOS), so only a link below it counts as one. */
+const settled = (path: string) => { const [, top = "", ...rest] = path.split("/"); return join(real("/" + top), ...rest); };
+const sameFile = (a: string, b: string) => FOLDS ? a.toLowerCase() === b.toLowerCase() : a === b;
+
+/** True when `word`'s first computed component is only wildcards (`*`, `.*`, `?*`, `[a-z]*`) and `path`, its literal directory, is a temp root. */
+function wholeTempGlob(word: string, literal: string, path: string) {
+  const first = (literal === "." && !word.startsWith("./") ? word : word.slice(literal === "/" ? 1 : literal.length + 1)).split("/")[0];
+  return /^\.?(?:[*?]|\[[^\]]*\])+$/.test(first) && realRoots("/tmp", process.env.TMPDIR).some((root) => sameFile(root, path));
+}
+
+/** What deleting the word `arg` reaches, in each directory the command may run in. */
+function targetsOf(arg: string, cwd: Cwd): Target[] {
+  const word = normalized(arg);
+  if (!word) return [];
+  if (/[$`]/.test(word)) return [{ arg, area: "unknown", why: "expansion" }];
+  const glob = computed(word);
+  // A glob or brace word names what the shell finds in its literal directory: the part before the first computed component.
+  const literal = glob ? (() => { const cut = word.lastIndexOf("/", word.search(/[*?[]|\{[^}]*(?:,|\.\.)/)); return cut < 0 ? "." : cut === 0 ? "/" : word.slice(0, cut); })() : word;
+  return cwd.map((dir): Target => {
+    if (!dir) return { arg, area: "unknown", why: "directory unknown" };
+    try {
+      const lexical = resolve(dir, literal), path = real(lexical);
+      // A wildcard over a whole temp root reaches every program's temp files, so it is not routine cleanup.
+      if (glob) return wholeTempGlob(word, literal, path) ? { arg, area: "unknown", why: "glob over a whole top directory" } : { arg, path, area: areaOf(path), why: "glob" };
+      return { arg, path, area: areaOf(path), exists: existsSync(path), ...(sameFile(path, settled(lexical)) ? {} : { link: true as const }) };
+    } catch (error) { return { arg, area: "unknown", why: `unresolved: ${(error as NodeJS.ErrnoException).code ?? "error"}` }; }
+  });
+}
+function addTarget(target: Target) {
+  if (check.targets.length < MAX_TARGETS && !check.targets.some((known) => JSON.stringify(known) === JSON.stringify(target))) check.targets.push(target);
+}
+/** Records what a deletion command removes; riskOf's walk calls it where it sees one, so the targets come from the same reading of the command. */
+const noteDeletion = (words: readonly string[], cwd: Cwd) => { for (const word of words) for (const target of targetsOf(word, cwd)) addTarget(target); };
+
 function rmRisk(args: readonly string[], cwd: Cwd) {
   const targets: string[] = [];
   let forced = false, operands = false;
@@ -749,6 +799,7 @@ function rmRisk(args: readonly string[], cwd: Cwd) {
     else if (!operands && arg.startsWith("-")) forced ||= /^-[a-zA-Z]*[rRf]/.test(arg) || computed(arg) || names(arg, "--recursive", "--force");
     else targets.push(arg);
   }
+  noteDeletion(targets, cwd);
   // Removing scratch entries under the temp directory, or a named path inside the workspace, is routine; any other target still needs a person.
   const routine = (target: string) => insideTemp(target) || inWorkspace(target, cwd);
   if (forced && !(targets.length && targets.every(routine))) return "recursive or forced rm";
@@ -1195,6 +1246,8 @@ function discarded(fetch: Command) {
   return nowhere;
 }
 
+/** A copy operand on another machine: `host:path`, `user@host:path` or an rsync:// or scp:// URL. */
+const REMOTE_OPERAND = /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/;
 /** Programs that remove, move, truncate or change the mode or owner of the files they name; a mode or owner operand is never a path that exists. */
 const FILE_CHANGERS = /^(?:rm|rmdir|unlink|truncate|shred|chmod|chown|chgrp|mv)$/;
 /** Every reason `words` needs a person; the caller takes the hardest. */
@@ -1233,7 +1286,9 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   if (hit) reasons.push(hit);
   if ((name === "chmod" || name === "chown" || name === "chgrp") && args.some((arg) => /^-[a-zA-Z]*R/.test(arg) || names(arg, "--recursive")) && !(operands.length > 1 && operands.slice(1).every((target) => inWorkspace(target, cwd, true)))) reasons.push("recursive permission change");
   // `--del` is rsync's short name for `--delete-during`. What it deletes is in the destination, the last operand.
-  if (name === "rsync" && args.some((arg) => /^--(?:del$|delete|remove-source-files)/.test(arg)) && !inWorkspace(copyOperands(name, args).at(-1) ?? "", cwd)) reasons.push("recursive or forced rm");
+  const rsyncDeletes = name === "rsync" && args.some((arg) => /^--(?:del$|delete|remove-source-files)/.test(arg));
+  if (rsyncDeletes) { const destination = copyOperands(name, args).at(-1); if (destination !== undefined) { if (REMOTE_OPERAND.test(destination)) addTarget({ arg: destination, area: "unknown", why: "remote" }); else noteDeletion([destination], cwd); } }
+  if (rsyncDeletes && !inWorkspace(copyOperands(name, args).at(-1) ?? "", cwd)) reasons.push("recursive or forced rm");
   // `publish` as the subcommand, past options and the words that may be their values (`npm --otp 1 publish`) and yarn's
   // prefixes (`yarn workspace app npm publish`); a word after a script's name is the script's (`npm test -- --grep publish`).
   const optionLike = (word: string) => word.startsWith("-") || computed(word);
@@ -1241,7 +1296,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && args.some((arg, index) => arg === "publish" && args.slice(0, index).every((word, k) => optionLike(word) || optionLike(args[k - 1] ?? "") || prefix(word, k)))) reasons.push(PUBLISH);
   if (remoteChange(name, args)) reasons.push(PUBLISH);
   // Data sent to another machine: a copy whose destination is host:path, or a file or text fed into a network tool.
-  if ((/^(?:scp|rsync)$/.test(name) && /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/.test((name === "rsync" ? copyOperands(name, args) : operands).at(-1) ?? "")) || (/^(?:nc|ncat|netcat|socat)$/.test(name) && (piped || words.slice(at + 1).some((word) => /^\d*<(?![<(])/.test(word)) || heredocs.length > 0))) reasons.push(PUBLISH);
+  if ((/^(?:scp|rsync)$/.test(name) && REMOTE_OPERAND.test((name === "rsync" ? copyOperands(name, args) : operands).at(-1) ?? "")) || (/^(?:nc|ncat|netcat|socat)$/.test(name) && (piped || words.slice(at + 1).some((word) => /^\d*<(?![<(])/.test(word)) || heredocs.length > 0))) reasons.push(PUBLISH);
   reasons.push(...packageRisks(name, args, cwd));
   if (/^(?:deploy|release|publish)\b/.test(name)) reasons.push(MAY_DEPLOY);
   if (/^(?:bsd|g)?tar$/.test(name) && args.some((arg) => names(arg, "--checkpoint-action", "--to-command", "--rmt-command", "--rsh-command"))) reasons.push("running inline code");
@@ -1271,6 +1326,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
     // The start points come before the first expression; none means `.`, the workspace root.
     const expression = args.findIndex((arg) => /^[-!(]/.test(arg) && !/^-[HLP]$/.test(arg));
     const starts = (expression < 0 ? args : args.slice(0, expression)).filter((arg) => !/^-[HLP]$/.test(arg));
+    if (args.includes("-delete")) noteDeletion(starts.length > 0 ? starts : ["."], cwd);
     if (args.includes("-delete") && !(starts.length > 0 && starts.every((target) => inWorkspace(target, cwd)))) reasons.push("recursive or forced rm");
     // `{}` becomes each path found, so the command acts on paths nobody listed, as a substitution's output does.
     for (let index = 0; index < args.length; index++) if (/^-(?:exec|execdir|ok|okdir)$/.test(args[index])) { const rest = args.slice(index + 1), end = rest.findIndex((arg) => arg === ";" || arg === "+"); reasons.push(...commandRisks((end < 0 ? rest : rest.slice(0, end)).map((arg) => arg === "{}" ? SUBSTITUTED : arg), [], false, /dir$/.test(args[index]) ? [""] : cwd)); }
@@ -1401,6 +1457,25 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
   return reasons;
 }
 
+/** The one walk over `command`: every reason it needs a person, and the paths its deletions reach. */
+function walk(command: string, directory?: string): { reasons: string[]; targets: Target[] } {
+  const cwd: Cwd = [resolve(directory ?? process.cwd())];
+  check.budget = BUDGET;
+  check.workspace = real(cwd[0]);
+  check.targets = [];
+  const reasons = risks(command, cwd);
+  return { reasons, targets: check.targets };
+}
+
+/**
+ * The paths the deletions in `command` (rm, find -delete, rsync --delete) reach, resolved as riskOf's walk sees them:
+ * where each leads, whether it exists, whether a link is on the way, or why it could not be resolved. Context for the
+ * models that judge a flagged command; it flags nothing. Empty when the command deletes nothing.
+ */
+export function deletionTargets(command: string, directory?: string): Target[] {
+  try { return walk(command, directory).targets; } catch (error) { if (error instanceof RangeError) return []; throw error; }
+}
+
 /**
  * Why `command` needs a person's approval, or undefined when it does not; a hard reason wins over any other in the same
  * text. A pattern counts only as a command, so the same words in a message, a quoted argument or a quoted heredoc pass.
@@ -1409,12 +1484,9 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
  * closed. `cwd` is where the command runs, for the packages a runner such as npx finds installed; Pi's by default.
  */
 export function riskOf(command: string, directory?: string): string | undefined {
-  const cwd: Cwd = [resolve(directory ?? process.cwd())];
-  check.budget = BUDGET;
-  check.workspace = real(cwd[0]);
   let reasons: string[];
   // Nesting deep enough to exhaust the stack is too complex to check, never a pass.
-  try { reasons = risks(command, cwd); } catch (error) { if (error instanceof RangeError) return TOO_COMPLEX; throw error; }
+  try { reasons = walk(command, directory).reasons; } catch (error) { if (error instanceof RangeError) return TOO_COMPLEX; throw error; }
   // A person-only reason first, so a clearable hard one earlier in the text never hides it from the judges.
   // A file-target reason comes next: it is what keeps a session key from clearing the command.
   return strongest(reasons);

@@ -12,7 +12,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { Type } from "typebox";
 import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPending, type ApprovalRequest } from "./approval.ts";
-import { commandKeys, fileRisk, ALWAYS_ASK, FILE_TARGET_REASONS, HARD_REASONS, riskOf } from "./risk.ts";
+import { commandKeys, deletionTargets, fileRisk, ALWAYS_ASK, FILE_TARGET_REASONS, HARD_REASONS, riskOf } from "./risk.ts";
 import { CALIBRATION_FILE, calibrationLine, createCalibrationLog, summarize } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
 import { WORKER_MCP_KEY } from "@minhtri2710/pi-durable-shared/guards-host";
@@ -255,14 +255,32 @@ test("the Pi extension confirms the main agent's risky bash and publishes worker
   assert.deepEqual(host.pending("teamwork"), []);
 });
 
+test("deletionTargets gives the guard's own resolution of each path a command deletes, and nothing for other commands", async () => {
+  const dir = await mkdtemp(join(realpathSync(tmpdir()), "guards-targets-"));
+  try {
+    await mkdir(join(dir, "a", "b"), { recursive: true });
+    await symlink(process.cwd(), join(dir, "link"));
+    assert.deepEqual(deletionTargets(`rm -rf ${dir}/a/b`, process.cwd()), [{ arg: `${dir}/a/b`, path: `${dir}/a/b`, area: "temp", exists: true }]);
+    assert.deepEqual(deletionTargets(`rm -rf ${dir}/link/x`, process.cwd()), [{ arg: `${dir}/link/x`, path: join(process.cwd(), "x"), area: "workspace", exists: false, link: true }]);
+    assert.deepEqual(deletionTargets('rm -rf "$TMPDIR/x"', process.cwd()), [{ arg: "$TMPDIR/x", area: "unknown", why: "expansion" }]);
+    assert.deepEqual(deletionTargets(`rm -rf ${dir}/a/*`, process.cwd()), [{ arg: `${dir}/a/*`, path: `${dir}/a`, area: "temp", why: "glob" }]);
+    assert.deepEqual(deletionTargets(`rm -rf ${realpathSync(tmpdir())}/*`, process.cwd()), [{ arg: `${realpathSync(tmpdir())}/*`, area: "unknown", why: "glob over a whole top directory" }]);
+    assert.deepEqual(deletionTargets("git status && ls", process.cwd()), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const fakeJev = (allow: number, fail = false) => {
   const asked: string[] = [];
+  const states: any[] = [];
   const registry = { findOfType: () => ({ id: "jev-latest" }) as any, classify: async (_model: unknown, context: any) => {
     asked.push(context.state.command);
+    states.push(context.state);
     if (fail) return { stopReason: "error", answers: {} } as any;
     return { stopReason: "stop", answers: { verdict: { type: "choice", choice: allow >= 0.5 ? "allow" : "ask", probabilities: { allow, ask: 1 - allow }, confidence: 1 } } } as any;
   } };
-  return { judge: createJevJudge(() => registry), asked };
+  return { judge: createJevJudge(() => registry), asked, states };
 };
 
 test("Jev clears a flagged command above the floor, hard reasons included; always-ask reasons, low scores and failures leave it to a person", async () => {
@@ -277,6 +295,12 @@ test("Jev clears a flagged command above the floor, hard reasons included; alway
   assert.equal((await sure.judge({ command: "git push --force", reason: "pushing to a remote" }))?.allow, true, "a hard reason is judged too");
   for (const reason of ALWAYS_ASK) assert.equal(await sure.judge({ command: "x", reason }), undefined, reason);
   assert.deepEqual(sure.asked, ["rm -rf ../dist", "git push --force"]);
+  // What the guard resolved for the deleted paths reaches the classifier's state, and only when there is any.
+  const targets = [{ arg: "/tmp/a", path: "/private/tmp/a", area: "temp" as const, exists: true }];
+  await sure.judge({ command: "rm -rf /tmp/a", reason: "recursive or forced rm", targets });
+  assert.deepEqual(sure.states.at(-1).targets, targets);
+  assert.ok(!("targets" in sure.states[0]), "no targets, no field");
+  sure.asked.pop();
   assert.equal((await unsure.judge({ command: "git reset --hard x", reason: "history-changing git command" }))?.allow, false);
   assert.equal(await broken.judge({ command: "rm -rf ../dist", reason: "recursive or forced rm" }), undefined);
   assert.equal(await createJevJudge(() => undefined)({ command: "rm -rf ../dist", reason: "recursive or forced rm" }), undefined);
@@ -306,6 +330,10 @@ test("the guard model's first line decides; always-ask reasons, failures and mis
   const allow = fakeAgent("ALLOW: the user asked to push");
   assert.equal((await allow.agent({ command: "git push --force", reason: "pushing to a remote", intent }))?.verdict, "allow");
   assert.deepEqual(allow.sent[0].userMessages, ["push my branch when the tests pass"]);
+  assert.ok(!("targets" in allow.sent[0]), "no targets, no field");
+  const targets = [{ arg: "/tmp/a", path: "/private/tmp/a", area: "temp" as const, exists: true }];
+  await allow.agent({ command: "rm -rf /tmp/a", reason: "recursive or forced rm", targets, intent });
+  assert.deepEqual(allow.sent.pop().targets, targets);
   // A person always answers these, whatever the model says.
   for (const reason of ALWAYS_ASK) assert.equal(await allow.agent({ command: "x", reason, intent }), undefined);
   assert.equal(allow.sent.length, 1);

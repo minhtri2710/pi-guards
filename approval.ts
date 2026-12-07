@@ -8,21 +8,21 @@ import { WORKER_MCP_KEY, type WorkerMcpState } from "@minhtri2710/pi-durable-sha
 import { cascade, speakerOf, type Cascaded, type Memory } from "./cascade.ts";
 import type { CalibrationInput } from "./calibration.ts";
 import type { Judge, Verdict } from "./judge.ts";
-import { fileRisk, FILE_TOOLS, MCP_REASON, riskOf, strongest } from "./risk.ts";
+import { deletionTargets, fileRisk, FILE_TOOLS, MCP_REASON, riskOf, strongest, type Target } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
 export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; reviewer?: AgentJudge; off?: () => boolean; log?: (input: CalibrationInput, once?: string) => void };
 
 /**
  * What a call does, as a person reads it and as the models do (`judged`, without the agent's shell comments), and why
- * it is flagged; undefined when it is not.
+ * it is flagged; undefined when it is not. `targets` is what the guard resolved for each path a shell or test command deletes; absent when it deletes none.
  */
-export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string } | undefined {
+export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[] } | undefined {
   const input = (args ?? {}) as { command?: unknown; path?: unknown; testCommand?: unknown; images?: unknown };
   if (SHELL_TOOLS.has(tool)) {
     const command = String(input.command ?? "");
     const reason = rules.riskOf(command, cwd);
-    return reason ? { command, judged: uncommented(command), reason } : undefined;
+    return reason ? { command, judged: uncommented(command), reason, ...targetsOf(command, cwd) } : undefined;
   }
   if (FILE_TOOLS.has(tool)) {
     const path = String(input.path ?? "");
@@ -33,7 +33,7 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
   if (TEST_COMMAND_TOOLS.has(tool) && typeof input.testCommand === "string" && input.testCommand.trim()) {
     const testCmd = input.testCommand.trim();
     const reason = rules.riskOf(testCmd, cwd);
-    return reason ? { command: `${tool} testCommand: ${testCmd}`, judged: uncommented(testCmd), reason } : undefined;
+    return reason ? { command: `${tool} testCommand: ${testCmd}`, judged: uncommented(testCmd), reason, ...targetsOf(testCmd, cwd) } : undefined;
   }
   if (tool === "generate_image" && Array.isArray(input.images)) {
     const hits: { img: string; reason: string }[] = [];
@@ -50,6 +50,7 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
   }
   return undefined;
 }
+const targetsOf = (command: string, cwd?: string) => { const targets = deletionTargets(command, cwd); return targets.length ? { targets } : {}; };
 /** Tools that run their `command` in a shell: Pi's own and pi-background's. */
 // shortcut: PowerShell text is read by the bash rules, which know its programs (git, rm) but not its syntax; give it a reader of its own once Windows is supported.
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
@@ -93,9 +94,9 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
           // Every call but a read-only one, whatever its arguments: nothing here can read what an MCP tool will do, so Jev and the models that judge it see the tool name only; the person sees the arguments.
           // Never cut: the command is the approval key, so a cut one would let an approval cover calls differing past the cut.
-          const found = isMcpTool(call.name) ? { command: `${call.name} ${JSON.stringify(call.arguments)}`, judged: call.name, reason: MCP_REASON } : flagged(current, call.name, call.arguments, cwd);
+          const found: ReturnType<typeof flagged> = isMcpTool(call.name) ? { command: `${call.name} ${JSON.stringify(call.arguments)}`, judged: call.name, reason: MCP_REASON } : flagged(current, call.name, call.arguments, cwd);
           if (!found) return undefined;
-          const { command, judged: text, reason } = found;
+          const { command, judged: text, reason, targets } = found;
           const key = createHash("sha256").update(command).digest("hex").slice(0, 32);
           const once = `${api.conversationId}:${key}`;
           // What judged the call before a person did, read back from its memos once the person has answered.
@@ -115,7 +116,7 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           // What the worker was asked to do, read when a model needs it.
           const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
             .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse();
-          const { verdict, second } = asked ? {} as Cascaded : await cascade({ judge, agent, reviewer }, { command: text, reason, intent, ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }, memory);
+          const { verdict, second } = asked ? {} as Cascaded : await cascade({ judge, agent, reviewer }, { command: text, reason, intent, ...(targets ? { targets } : {}), ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }, memory);
           if (verdict?.allow) { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, outcome: "allow", by: "jev" }, `${once}:allow`); return undefined; }
           if (second?.verdict === "allow") { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, second: { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome: "allow", by: speakerOf(verdict) }, `${once}:allow`); return undefined; }
           const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${speakerOf(verdict)}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;

@@ -290,7 +290,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     const found = flagged({ riskOf, fileRisk }, event.toolName, event.input, ctx.cwd);
     if (!found) return undefined;
-    const { command, judged: text, reason } = found;
+    const { command, judged: text, reason, targets } = found;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
     const keys = repeatableForSession(event.toolName) && !ALWAYS_ASK.has(reason) && !FILE_TARGET_REASONS.has(reason) ? commandKeys(text) : undefined;
     const keySet = keys?.map((key) => `${reason}\0${key}`);
@@ -298,7 +298,7 @@ export default function (pi: ExtensionAPI) {
     const allowSession = keys ? `Allow ${keys.join(", ")} for this session, whatever the arguments` : EXACT_SESSION;
     // A judge that throws leaves the command to the prompt below, never lets it run.
     const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
-    const { verdict, second } = await cascade({ judge, agent, reviewer }, { command: text, reason, cwd: ctx.cwd, intent, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    const { verdict, second } = await cascade({ judge, agent, reviewer }, { command: text, reason, cwd: ctx.cwd, intent, ...(targets ? { targets } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
     const brief = cut(command);
     const classifierLabel = decisionModel || "Jev";
     const record = (outcome: CalibrationInput["outcome"], by: CalibrationInput["by"], second?: AgentVerdict) => log({ source: "main", tool: event.toolName, reason, command, jev: verdict, decisionModel, second: second && { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome, by });
