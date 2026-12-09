@@ -17,10 +17,9 @@ type Registry = {
 export const CONFIG_FILE = "pi-guards.json";
 /** The two models of pi-guards.json: `agentModel` judges when Jev gave no verdict, `reviewModel` when Jev said ask. */
 export type ModelKey = "agentModel" | "reviewModel";
-/** `judgeAlwaysAsk`: true sends the always-ask reasons through Jev and the models too, instead of straight to a person. */
 /** Keys holding a provider/id: the two chat models, and the classifier that judges first. */
 export type ModelSetting = ModelKey | "decisionModel";
-/** `decisionThreshold`: a number in (0, 1], Jev's `allow` probability needed to run a command unasked. `calibrationLog`: whether each judged command is appended to pi-guards-calibration.jsonl. */
+/** `judgeAlwaysAsk`: true sends the always-ask reasons through Jev and the models too, instead of straight to a person. `decisionThreshold`: a number in (0, 1], Jev's `allow` probability needed to run a command unasked. `calibrationLog`: whether each judged command is appended to pi-guards-calibration.jsonl. */
 export type SettingKey = ModelSetting | "judgeAlwaysAsk" | "decisionThreshold" | "calibrationLog";
 export type SettingValue = string | boolean | number | undefined;
 const isModelName = (value: unknown) => typeof value === "string" && /^[^/\s]+\/\S+$/.test(value);

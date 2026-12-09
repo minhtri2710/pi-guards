@@ -141,7 +141,6 @@ const GCLOUD_CHANGE = new Set(["delete", "deploy", "create", "update", "set-iam-
 const KUBE_VALUED = /^(?:-n|--namespace|--context|--kube-context|--kubeconfig|--cluster|--user|--as|-s|--server)$/;
 /** An aws operation that changes something: the verb of a hyphenated one (`run-instances`), or `publish` and `invoke` whole. */
 const AWS_CHANGE = /^(?:(?:delete|terminate|put|update|create|modify|remove|stop|start|reboot|deregister|register|detach|attach|revoke|authorize|invoke|publish|send|run|purge|disable|enable|reset|restore|cancel|associate|disassociate|tag|untag|add|set|import|execute)-[a-z]|(?:publish|invoke)$)/;
-/** npm-style options before the subcommand that take the next word as their value. */
 /**
  * The directories a command may run in: one normally, more after a `cd` whose scope (a subshell) the text does not
  * show, and "" for one computed from an expansion, where nothing counts as installed.
@@ -149,6 +148,7 @@ const AWS_CHANGE = /^(?:(?:delete|terminate|put|update|create|modify|remove|stop
 type Cwd = readonly string[];
 /** `cwd` moved to `target`, as `cd` and `env -C` do. */
 const moved = (cwd: Cwd, target: string): Cwd => computed(target) ? [""] : cwd.map((dir) => dir && resolve(dir, target.replace(/^~(?=\/|$)/, process.env.HOME ?? "~")));
+/** npm-style options before the subcommand that take the next word as their value. */
 const PM_VALUED = /^(?:-C|--cwd|--dir|--prefix|-w|--workspace|--filter|-F|-p|--package|-c|--call|--cache|--registry|--userconfig|--globalconfig|--loglevel|--node-options|--script-shell|--shell|--location|--tag)$/;
 /** uv's subcommands, so the first one is found past global options and their values. */
 const UV_COMMANDS = new Set(["run", "init", "add", "remove", "version", "sync", "lock", "export", "tree", "format", "tool", "python", "pip", "venv", "build", "publish", "cache", "self", "help", "auth"]);
@@ -157,7 +157,6 @@ const UV_COMMANDS = new Set(["run", "init", "add", "remove", "version", "sync", 
 const CODE_VARIABLE = /^(?:GIT_SSH(?:_COMMAND)?|GIT_PROXY_COMMAND|GIT_EXTERNAL_DIFF|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_(?:COUNT|PARAMETERS|GLOBAL|SYSTEM|KEY_\d+|VALUE_\d+)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|ENV|PROMPT_COMMAND|PERL5OPT|PYTHONSTARTUP|RUBYOPT)\+?=/;
 /** NODE_OPTIONS only loads code with these flags; a memory limit is routine. */
 const codeVariable = (word: string) => CODE_VARIABLE.test(word) || /^NODE_OPTIONS\+?=(?:.*\s)?(?:-r|--require|--import|--loader|--experimental-loader)(?:[\s=]|$)/.test(word);
-/** A hidden entry of the home directory: shell startup files, ssh keys, git and tool config read by later programs. */
 /**
  * A write to a disk device, with a relative target resolved where the command runs. In an unknown directory a relative
  * target counts when it is named like a disk.
@@ -243,6 +242,7 @@ const ownWorkspace = (path: string, ws: string) => {
   const home = real(process.env.HOME);
   return !withinFolded(ws, home) && !(withinFolded(home, ws) && /^\.[^/]*$/.test(ws.slice(home.length + 1)));
 };
+/** A hidden entry of the home directory: shell startup files, ssh keys, git and tool config read by later programs. */
 const homeConfig = (target: string) => {
   const home = process.env.HOME?.replace(/\/*$/, "");
   // ~/.cache holds only what its programs can fetch or build again.
@@ -659,13 +659,13 @@ function unwrap(name: string, args: readonly string[]): Unwrapped | undefined {
   return result;
 }
 
+/** A file a wrapper writes, with the `env -C` directories of the layers outside it, where its relative path resolves. */
+type Write = { target: string; chdir: readonly string[] };
 /**
  * The command `words` runs once its wrappers are peeled, with the assignments before each layer kept in front (so
  * `env LD_PRELOAD=x command ls` keeps its variable), the scripts wrappers run, and whether xargs adds words read from its
  * input. Undefined when a wrapper's options are not all in its table: the caller then checks every tail.
  */
-/** A file a wrapper writes, with the `env -C` directories of the layers outside it, where its relative path resolves. */
-type Write = { target: string; chdir: readonly string[] };
 function peel(command: readonly string[]): { words: readonly string[]; scripts: string[]; writes: Write[]; chdir: string[]; xargs: boolean; hidden: boolean } | undefined {
   let words: readonly string[] = unredirected(command);
   const scripts: string[] = [], writes: Write[] = [], chdir: string[] = [], assignments: string[] = [];
@@ -691,7 +691,6 @@ function peel(command: readonly string[]): { words: readonly string[]; scripts: 
 }
 /** A word xargs reads from its input. */
 const XARGS_INPUT = "$xargs";
-/** The bodies of `<<< body`, which the command reads as its input, as a heredoc's. */
 /** The word stdin is redirected from (`< a.sh`, `0< a.sh`, `< <(...)`); not a heredoc, here-string, `<&` or `<>`. */
 const stdinFrom = (words: readonly string[]) => {
   for (let index = 0; index < words.length; index++) {
@@ -700,6 +699,7 @@ const stdinFrom = (words: readonly string[]) => {
   }
   return undefined;
 };
+/** The bodies of `<<< body`, which the command reads as its input, as a heredoc's. */
 const hereStrings = (words: readonly string[]) => words.flatMap((word, index) => /^0*<<<$/.test(word) && index + 1 < words.length ? [words[index + 1]] : []);
 const programOf = (words: readonly string[]) => baseName(words[start(words)] ?? "");
 /**
@@ -1115,11 +1115,6 @@ function fetches(words: readonly string[], depth = 0): boolean {
 // The host must end at a port, a path or the end: `localhost:80@evil.com` names evil.com.
 const LOCAL_URL = /^(?:https?:\/\/)?(?:localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:[/?#]|$)/i;
 /**
- * curl and wget options whose value is no host (a file, a header, data, a number), so it is skipped. Any other option
- * counts as a flag, and a word after it as an operand: a value taken for a host only makes a fetch look remote. Options
- * whose value is a host (`--url`, `-x`, `--proxy`) are not here, so their value is an operand too.
- */
-/**
  * Options that make where a fetch goes unknowable from its words: curl's redirects (a local server may send it
  * anywhere) and the files curl and wget read options or URLs from. A fetch with one is remote.
  */
@@ -1128,6 +1123,11 @@ const FETCH_UNKNOWN: Readonly<Record<string, { short: string; long: RegExp }>> =
   wget: { short: "iBrmpH", long: /^--(?:input-file|base|config|execute|recursive|mirror|page-requisites|span-hosts)(?:=|$)/ },
 };
 const WGET_UNKNOWN = ["--input-file", "--base", "--config", "--execute", "--recursive", "--mirror", "--page-requisites", "--span-hosts"];
+/**
+ * curl and wget options whose value is no host (a file, a header, data, a number), so it is skipped. Any other option
+ * counts as a flag, and a word after it as an operand: a value taken for a host only makes a fetch look remote. Options
+ * whose value is a host (`--url`, `-x`, `--proxy`) are not here, so their value is an operand too.
+ */
 const FETCH_VALUED: Readonly<Record<string, { short: string; hostShort: string; long: ReadonlySet<string> }>> = {
   // `hostShort` options take a value that names where to connect or what to fetch (`-xhttp://proxy`, wget's `-e`
   // command, `-i` URL list, `-B` base URL, `-D` domains), so their value is an operand.
@@ -1188,11 +1188,6 @@ function optionValues(args: readonly string[], short: string, longs: readonly st
   }
   return values;
 }
-/**
- * The files `words` writes: its redirects wherever they stand, tee's files, a copy's or link's destination (and the
- * source's name inside it, as `cp .zshrc ~` writes), `sed -i`'s files, a download's output; and the directories it
- * writes into (`tar -C`, `unzip -d`, `cp -t`).
- */
 /** Options of install and rsync that take the next word as their value, so it is no file operand. */
 const COPY_VALUED = { install: /^(?:--(?:suffix|target-directory|mode|owner|group)|-[a-zA-Z]*[StmogS])$/, rsync: /^(?:--(?:exclude|include|filter|exclude-from|include-from|files-from|rsh|port|bwlimit|backup-dir|suffix|compare-dest|copy-dest|link-dest|partial-dir|temp-dir|chmod|chown|usermap|groupmap|max-size|min-size|timeout|log-file|rsync-path|out-format|info|debug|iconv|password-file|read-batch|write-batch|only-write-batch|remote-option|block-size|max-delete|modify-window|checksum-choice|skip-compress|address|sockopts|stop-after|stop-at)|-[a-zA-Z]*[efMTBhP])$/ };
 /** The file operands of cp, mv, ln, install and rsync: the values of options such as -t, -m, -o and --exclude are no files. */
@@ -1208,6 +1203,11 @@ function copyOperands(name: string, args: readonly string[]) {
   }
   return kept;
 }
+/**
+ * The files `words` writes: its redirects wherever they stand, tee's files, a copy's or link's destination (and the
+ * source's name inside it, as `cp .zshrc ~` writes), `sed -i`'s files, a download's output; and the directories it
+ * writes into (`tar -C`, `unzip -d`, `cp -t`).
+ */
 function writtenBy(words: readonly string[]): { files: string[]; dirs: string[] } {
   const name = programOf(words), args = unredirected(words.slice(start(words) + 1));
   const operands = args.filter((arg) => !arg.startsWith("-") && !REDIRECT.test(arg));
@@ -1601,13 +1601,13 @@ const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.to
 // /var/folders holds each user's temp and cache directories, not system files.
 const SYSTEM_DIR = new RegExp(String.raw`^\/(?:etc|bin|sbin|usr|opt|var(?!\/folders\/)|boot|lib\w*|System|Library|Applications|private\/(?:etc|var(?!\/folders\/)))(?:\/|$)`, FOLDS ? "i" : "");
 
+/** Errors that say a path (or a directory above it) does not exist, as opposed to one that cannot be read. */
+const MISSING = new Set(["ENOENT", "ENOTDIR"]);
 /**
  * The real path of a target, following symlinks of the part that exists, a dangling one included (a write through it
  * creates its target); the rest is appended as written. Any other failure (a loop, no permission) throws: such a path
  * is never taken for the plain path it is spelled as.
  */
-/** Errors that say a path (or a directory above it) does not exist, as opposed to one that cannot be read. */
-const MISSING = new Set(["ENOENT", "ENOTDIR"]);
 function real(target: string, links = 0): string {
   try { return realpathSync(target); } catch (error) {
     if (!MISSING.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
