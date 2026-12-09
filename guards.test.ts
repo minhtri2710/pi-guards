@@ -2423,3 +2423,15 @@ test("a session key is not offered when any reason of a command is always-ask or
   assert.ok(offered[1].includes("Allow git push, rm for this session, whatever the arguments"));
 });
 
+
+test("the calibration summary masks curl user:password, glued mysql passwords and MYSQL_PWD, and keeps what is no secret", () => {
+  const secret = "s3cretvalue";
+  const leaking = [`curl -u alice:${secret} https://x.example`, `curl --user alice:${secret} x`, `curl --user=alice:${secret} x`, `curl -ualice:${secret} x`, `curl -sSu alice:${secret} x`, `curl --proxy-user bob:${secret} x`, `curl --proxy-user=bob:${secret} x`, `mysql -u root -p${secret} db`, `mysql -uroot -p${secret} db`, `mysqldump -p${secret} db | gzip`, `PGPASSWORD=${secret} psql db`, `MYSQL_PWD=${secret} mysql db`];
+  for (const command of leaking) {
+    const line = summarize(command);
+    assert.ok(!line.includes(secret), line);
+    assert.ok(line.includes("***"), line);
+  }
+  assert.equal(summarize(`curl -u alice:${secret} https://x.example`), "curl -u alice:*** https://x.example");
+  for (const command of ["curl -u alice https://x.example", "mysql -p db", "mysql -u root db", "mkdir -p out/dir", "tar -pxf a.tar", "ls -p", "curl -u https://x.example"]) assert.equal(summarize(command), command);
+});
