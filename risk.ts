@@ -808,6 +808,41 @@ function rmRisk(args: readonly string[], cwd: Cwd) {
   return undefined;
 }
 
+/** Git options whose value runs as a shell command, by subcommand. `glued` options take a value only when attached (`-Ocmd`, `--opt=cmd`). */
+const GIT_SHELL_OPTIONS: Readonly<Record<string, { short?: string; longs: readonly string[]; glued?: boolean }>> = {
+  rebase: { short: "x", longs: ["--exec"] },
+  difftool: { short: "x", longs: ["--extcmd"] },
+  grep: { short: "O", longs: ["--open-files-in-pager"], glued: true },
+  fetch: { longs: ["--upload-pack"] },
+  pull: { longs: ["--upload-pack"] },
+  clone: { short: "u", longs: ["--upload-pack"] },
+  "ls-remote": { longs: ["--upload-pack", "--exec"] },
+  push: { longs: ["--receive-pack", "--exec"] },
+};
+
+/** The values of the options of `sub` that run a command, in every form: `-x cmd`, `-xcmd`, `--opt=cmd`, `--opt cmd`, a unique `--opt` prefix. */
+function gitShellValues(sub: string, rest: readonly string[]): string[] {
+  const spec = GIT_SHELL_OPTIONS[sub];
+  const values: string[] = [];
+  if (!spec) return values;
+  for (let index = 0; index < rest.length; index++) {
+    const arg = rest[index];
+    if (arg === "--") break;
+    if (arg.startsWith("--")) {
+      if (!names(arg, ...spec.longs)) continue;
+      const eq = arg.indexOf("=");
+      if (eq >= 0) values.push(arg.slice(eq + 1));
+      else if (!spec.glued && index + 1 < rest.length) values.push(rest[++index]);
+    } else if (spec.short && /^-[a-zA-Z]/.test(arg)) {
+      const at = arg.indexOf(spec.short, 1);
+      if (at < 0) continue;
+      if (at + 1 < arg.length) values.push(arg.slice(at + 1));
+      else if (!spec.glued && index + 1 < rest.length) values.push(rest[++index]);
+    }
+  }
+  return values;
+}
+
 function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   let index = 0, config = false;
   while (index < args.length && args[index].startsWith("-")) {
@@ -826,7 +861,9 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   const foreach = sub === "submodule" ? rest.indexOf("foreach") : -1;
   if (foreach >= 0) { const script = rest.slice(foreach + 1); while (script[0]?.startsWith("-")) script.shift(); return [...inline, ...risks(script.join(" "), cwd)]; }
   if (sub === "bisect" && rest[0] === "run") return [...inline, ...commandRisks(rest.slice(1), [], false, cwd)];
-  if (config) return inline;
+  // `rebase --exec`, `fetch --upload-pack` and the like run their value as a command.
+  const ran = gitShellValues(sub, rest).flatMap((value) => risks(value, cwd));
+  if (config || ran.length) return [...inline, ...ran];
   const has = (pattern: RegExp) => rest.some((arg) => pattern.test(arg));
   const named = (...longs: string[]) => rest.some((arg) => names(arg, ...longs));
   // Short flags of every word, so `-df` counts as `-d -f`.
@@ -843,6 +880,8 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   if (sub === "push" && (forced || flags.includes("d") || named("--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune") || rest.some((arg) => /^[+:]/.test(arg)))) return [PUSH];
   // A setting such as core.fsmonitor, core.hooksPath or an alias runs commands in later, ordinary git commands.
   // `git config get` and `list` (git 2.46+) only read.
+  // `--unset`, `--remove-section` and the like change a setting with a single operand.
+  if (sub === "config" && (named("--unset", "--unset-all", "--remove-section", "--rename-section", "--replace-all", "--add") || /^(?:unset|remove-section|rename-section)$/.test(rest[0] ?? ""))) return ["changing git config"];
   if (sub === "config" && !/^(?:get|list)$/.test(rest[0] ?? "") && !has(/^(?:--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|--name-only)$/) && rest.filter((arg) => !arg.startsWith("-")).length >= 2) return ["changing git config"];
   if ((sub === "checkout" && (flags.includes("f") || named("--force"))) || (sub === "switch" && (flags.includes("f") || named("--force", "--discard-changes")))) return ["discarding uncommitted changes"];
   return [];
