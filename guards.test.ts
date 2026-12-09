@@ -2410,3 +2410,16 @@ test("git config changes through unset, remove, rename, replace and add are flag
   for (const command of ["git config --get x", "git config get x", "git config --list", "git config list"]) assert.equal(riskOf(command), undefined, command);
 });
 
+
+test("a session key is not offered when any reason of a command is always-ask or names a file, only when none is", async () => {
+  const offered: string[][] = [];
+  const ui = { select: async (_title: string, options: string[]) => { offered.push(options); return "Deny this time"; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const main = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
+  await main.call("git push -f; rm -rf ~");
+  await main.call("git push -f; rm -rf dist");
+  assert.equal(riskOf("git push -f; rm -rf ~"), "pushing to a remote");
+  assert.ok(!offered[0].some((option) => option.includes("whatever the arguments")), "rm -rf ~ hides behind the push reason");
+  assert.ok(offered[0].includes("Allow this exact command for this session"));
+  assert.ok(offered[1].includes("Allow git push, rm for this session, whatever the arguments"));
+});
+

@@ -8,7 +8,7 @@ import { WORKER_MCP_KEY, type WorkerMcpState } from "@minhtri2710/pi-durable-sha
 import { cascade, speakerOf, type Cascaded, type Memory } from "./cascade.ts";
 import type { CalibrationInput } from "./calibration.ts";
 import type { Judge, Verdict } from "./judge.ts";
-import { deletionTargets, fileRisk, FILE_TOOLS, MCP_REASON, riskOf, strongest, type Target } from "./risk.ts";
+import { deletionTargets, fileRisk, FILE_TOOLS, MCP_REASON, needsExactText, reasonsOf, riskOf, strongest, type Target } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
 export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; reviewer?: AgentJudge; off?: () => boolean; log?: (input: CalibrationInput, once?: string) => void };
@@ -16,24 +16,25 @@ export type Rules = { riskOf(command: string, cwd?: string): string | undefined;
 /**
  * What a call does, as a person reads it and as the models do (`judged`, without the agent's shell comments), and why
  * it is flagged; undefined when it is not. `targets` is what the guard resolved for each path a shell or test command deletes; absent when it deletes none.
+ * `exact` is set when any reason the call has, not only the strongest, is person-only or names a file: no program key may cover it.
  */
-export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[] } | undefined {
+export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[]; exact?: true } | undefined {
   const input = (args ?? {}) as { command?: unknown; path?: unknown; testCommand?: unknown; images?: unknown };
   if (SHELL_TOOLS.has(tool)) {
     const command = String(input.command ?? "");
     const reason = rules.riskOf(command, cwd);
-    return reason ? { command, judged: uncommented(command), reason, ...targetsOf(command, cwd) } : undefined;
+    return reason ? { command, judged: uncommented(command), reason, ...targetsOf(command, cwd), ...exactOf(command, cwd) } : undefined;
   }
   if (FILE_TOOLS.has(tool)) {
     const path = String(input.path ?? "");
     const command = `${tool} ${path}`;
     const reason = rules.fileRisk(tool, path, cwd);
-    return reason ? { command, judged: command, reason } : undefined;
+    return reason ? { command, judged: command, reason, ...(needsExactText([reason]) ? { exact: true as const } : {}) } : undefined;
   }
   if (TEST_COMMAND_TOOLS.has(tool) && typeof input.testCommand === "string" && input.testCommand.trim()) {
     const testCmd = input.testCommand.trim();
     const reason = rules.riskOf(testCmd, cwd);
-    return reason ? { command: `${tool} testCommand: ${testCmd}`, judged: uncommented(testCmd), reason, ...targetsOf(testCmd, cwd) } : undefined;
+    return reason ? { command: `${tool} testCommand: ${testCmd}`, judged: uncommented(testCmd), reason, ...targetsOf(testCmd, cwd), ...exactOf(testCmd, cwd) } : undefined;
   }
   if (tool === "generate_image" && Array.isArray(input.images)) {
     const hits: { img: string; reason: string }[] = [];
@@ -45,11 +46,12 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
     if (hits.length) {
       const reason = strongest(hits.map((hit) => hit.reason))!;
       const command = `generate_image ${hits.map((hit) => hit.img).join(" ")}`;
-      return { command, judged: command, reason };
+      return { command, judged: command, reason, ...(needsExactText(hits.map((hit) => hit.reason)) ? { exact: true as const } : {}) };
     }
   }
   return undefined;
 }
+const exactOf = (command: string, cwd?: string) => needsExactText(reasonsOf(command, cwd)) ? { exact: true as const } : {};
 const targetsOf = (command: string, cwd?: string) => { const targets = deletionTargets(command, cwd); return targets.length ? { targets } : {}; };
 /** Tools that run their `command` in a shell: Pi's own and pi-background's. */
 // shortcut: PowerShell text is read by the bash rules, which know its programs (git, rm) but not its syntax; give it a reader of its own once Windows is supported.

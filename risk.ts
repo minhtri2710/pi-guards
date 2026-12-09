@@ -1523,13 +1523,17 @@ export function deletionTargets(command: string, directory?: string): Target[] {
  * closed. `cwd` is where the command runs, for the packages a runner such as npx finds installed; Pi's by default.
  */
 export function riskOf(command: string, directory?: string): string | undefined {
-  let reasons: string[];
-  // Nesting deep enough to exhaust the stack is too complex to check, never a pass.
-  try { reasons = walk(command, directory).reasons; } catch (error) { if (error instanceof RangeError) return TOO_COMPLEX; throw error; }
-  // A person-only reason first, so a clearable hard one earlier in the text never hides it from the judges.
-  // A file-target reason comes next: it is what keeps a session key from clearing the command.
-  return strongest(reasons);
+  return strongest(reasonsOf(command, directory));
 }
+
+/** Every reason `command` needs a person, in the order the walk found them; `riskOf` shows the strongest. */
+export function reasonsOf(command: string, directory?: string): string[] {
+  // Nesting deep enough to exhaust the stack is too complex to check, never a pass.
+  try { return walk(command, directory).reasons; } catch (error) { if (error instanceof RangeError) return [TOO_COMPLEX]; throw error; }
+}
+
+/** True when any of `reasons` is person-only or names a file: a session key for the program would clear the command it hides, so only its exact text may be allowed. */
+export const needsExactText = (reasons: readonly string[]) => reasons.some((reason) => ALWAYS_ASK.has(reason) || FILE_TARGET_REASONS.has(reason));
 
 /** The reason that decides who answers when a call has several: a person-only one, then a hard one, then a file-target one (it keeps a session key from clearing the call), then the first. */
 export function strongest(reasons: readonly string[]): string | undefined {

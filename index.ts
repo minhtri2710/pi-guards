@@ -8,7 +8,7 @@ import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableFo
 import { type AgentVerdict, CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
-import { ALWAYS_ASK, commandKeys, FILE_TARGET_REASONS, fileRisk, riskOf } from "./risk.ts";
+import { commandKeys, fileRisk, riskOf } from "./risk.ts";
 
 const MESSAGE_TYPE = "guards-pending";
 const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
@@ -290,9 +290,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     const found = flagged({ riskOf, fileRisk }, event.toolName, event.input, ctx.cwd);
     if (!found) return undefined;
-    const { command, judged: text, reason, targets } = found;
+    const { command, judged: text, reason, targets, exact } = found;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
-    const keys = repeatableForSession(event.toolName) && !ALWAYS_ASK.has(reason) && !FILE_TARGET_REASONS.has(reason) ? commandKeys(text) : undefined;
+    const keys = repeatableForSession(event.toolName) && !exact ? commandKeys(text) : undefined;
     const keySet = keys?.map((key) => `${reason}\0${key}`);
     if (allowedForSession.has(command) || (keySet && keySet.every((key) => allowedKeys.has(key))) || off) return undefined;
     const allowSession = keys ? `Allow ${keys.join(", ")} for this session, whatever the arguments` : EXACT_SESSION;
