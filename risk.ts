@@ -43,8 +43,14 @@ export const ALWAYS_ASK: ReadonlySet<string> = new Set([PRIVILEGE, DISK_SYSTEM, 
  */
 const OPTS = String.raw`(?:\s+[-+]\S+(?:\s+(?![-+])\S+)?)*`;
 const risky = (source: string, flags?: string) => new RegExp(source.replaceAll("<opts>", OPTS), flags);
-/** The home directory as a mount source names it: `~`, `$HOME`, `${HOME}` or its absolute path, read once at load. */
-const HOME_SOURCE = String.raw`~|\$HOME|\$\{HOME\}` + (process.env.HOME?.replace(/\/*$/, "") ? `|${process.env.HOME.replace(/\/*$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : "");
+/** The home directory as a mount source names it: `~`, `$HOME`, `${HOME}` or its absolute path, read from HOME at each check as the other home rules are. */
+const homeSource = (home = process.env.HOME?.replace(/\/*$/, "")) => String.raw`~|\$HOME|\$\{HOME\}` + (home ? `|${home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : "");
+/**
+ * A container given the host: the Docker socket, /etc or the home directory mounted (by -v or --mount), the host's process
+ * or network namespace, or all capabilities. Built for HOME at each check, so it is tested beside RISKY, not in it.
+ * Case-insensitive: Docker takes `cap_sys_admin` and `CAP_SYS_ADMIN` alike, and macOS paths ignore case.
+ */
+const hostMountPattern = (home = homeSource()) => risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${home})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${home})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`, "i");
 /** Tested on one simple command, from its program on. git, rm and the programs below have their own checks. */
 const RISKY: readonly [RegExp, string][] = [
   [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, PRIVILEGE],
@@ -59,9 +65,6 @@ const RISKY: readonly [RegExp, string][] = [
   [risky(String.raw`^(?:(?:npm|pnpm|yarn|bun)<opts>\s+(?:run(?:-script)?<opts>\s+)?|make<opts>\s+)(?:\S+:)?(?:deploy|release|publish)(?::\S+)?(?:\s|$)`), MAY_DEPLOY],
   // A container with the host's privileges or its root directory mounted reaches everything the host does.
   [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s--privileged\b|\s(?:-v\s*=?\s*|--volume(?:\s+|=))/(?::|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=/(?:,|\s|$))`), PRIVILEGE],
-  // The Docker socket, /etc or the home directory mounted (by -v or --mount), the host's process or network namespace, or all capabilities, hand the container the host.
-  // Case-insensitive: Docker takes `cap_sys_admin` and `CAP_SYS_ADMIN` alike, and macOS paths ignore case.
-  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${HOME_SOURCE})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`, "i"), PRIVILEGE],
   [risky(String.raw`^(?:docker|podman)<opts>\s+(?:(?:system|volume|image|container|network|builder)\s+prune|volume\s+rm|compose<opts>\s+down\b.*\s(?:-v|--volumes)\b)`), "deleting data"],
   [/^(?:dropdb|dropuser)\b|^redis-cli\b.*\s(?:flushall|flushdb)\b|^(?:psql|mysql|mariadb|sqlite3)\b.*\b(?:drop\s+(?:table|database|schema)|truncate\s|delete\s+from)\b/i, "deleting data"],
   [/^alias\b/, "defining an alias"],
@@ -1321,7 +1324,8 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   if (name === "rm") { const risk = rmRisk(args, cwd); if (risk) reasons.push(risk); }
   else if (name === "git") reasons.push(...gitRisk(args, cwd));
   if (/^(?:psql|mysql|mariadb|sqlite3|redis-cli)$/.test(name) && heredocs.some((body) => DELETING_STDIN.test(body))) reasons.push("deleting data");
-  const hit = RISKY.find(([pattern]) => pattern.test([name, ...args].join(" ")))?.[1];
+  const line = [name, ...args].join(" ");
+  const hit = RISKY.find(([pattern]) => pattern.test(line))?.[1] ?? (hostMountPattern().test(line) ? PRIVILEGE : undefined);
   if (hit) reasons.push(hit);
   if ((name === "chmod" || name === "chown" || name === "chgrp") && args.some((arg) => /^-[a-zA-Z]*R/.test(arg) || names(arg, "--recursive")) && !(operands.length > 1 && operands.slice(1).every((target) => inWorkspace(target, cwd, true)))) reasons.push("recursive permission change");
   // `--del` is rsync's short name for `--delete-during`. What it deletes is in the destination, the last operand.

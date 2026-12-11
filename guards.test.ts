@@ -2471,3 +2471,14 @@ test("an aborted prompt drops its abort listener when the prompt answers first, 
   } finally { await writeFile(config, JSON.stringify({ agentModel: null })); rmSync(file, { force: true }); }
 });
 
+test("a container mounting the home directory is read against HOME as it is at the check, not at load", () => {
+  const saved = process.env.HOME;
+  try {
+    process.env.HOME = "/home/someone-else";
+    assert.equal(riskOf("docker run -v /home/someone-else:/h alpine sh"), "privilege escalation");
+    assert.equal(riskOf("podman run --mount type=bind,src=/home/someone-else/.ssh,dst=/k alpine sh"), "privilege escalation");
+    assert.equal(riskOf("docker run -v /home/before/x:/h alpine sh"), undefined);
+    process.env.HOME = "/home/before";
+    assert.equal(riskOf("docker run -v /home/before/x:/h alpine sh"), "privilege escalation");
+  } finally { process.env.HOME = saved; }
+});
