@@ -2448,3 +2448,26 @@ test("allowing a teamwork_workflow testCommand's program for the session does no
   assert.equal(offered.length, 2, "bash asks on its own");
 });
 
+test("an aborted prompt drops its abort listener when the prompt answers first, and leaves no person answer in the calibration log", async () => {
+  const { untilAborted } = await import("./index.ts");
+  const signal = new AbortController().signal;
+  const counted = signal as AbortSignal & { listeners?: number };
+  let listeners = 0;
+  const add = signal.addEventListener.bind(signal), remove = signal.removeEventListener.bind(signal);
+  counted.addEventListener = ((...args: Parameters<AbortSignal["addEventListener"]>) => { listeners++; add(...args); }) as never;
+  counted.removeEventListener = ((...args: Parameters<AbortSignal["removeEventListener"]>) => { listeners--; remove(...args); }) as never;
+  for (let i = 0; i < 3; i++) assert.equal(await untilAborted(Promise.resolve("Allow"), signal), "Allow");
+  assert.equal(listeners, 0, "every listener was removed");
+  const file = join(AGENT_DIR, CALIBRATION_FILE), config = join(AGENT_DIR, "pi-guards.json");
+  await writeFile(config, JSON.stringify({ agentModel: null, calibrationLog: true }));
+  rmSync(file, { force: true });
+  try {
+    const own = new AbortController();
+    const ui = { select: (_title: string, _options: string[], options: { signal: AbortSignal }) => new Promise<undefined>((resolve) => { own.abort(); options.signal.addEventListener("abort", () => resolve(undefined), { once: true }); }), notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+    const { handlers } = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
+    const outcome = await handlers.tool_call({ toolName: "bash", input: { command: "rm -rf ../x" } }, { hasUI: true, ui, cwd: "/w", sessionManager: { getEntries: () => [], getBranch: () => [] }, signal: own.signal });
+    assert.match(outcome.reason, /did not allow/);
+    await assert.rejects(readFile(file, "utf8"), /ENOENT/, "nothing is logged for an aborted turn");
+  } finally { await writeFile(config, JSON.stringify({ agentModel: null })); rmSync(file, { force: true }); }
+});
+

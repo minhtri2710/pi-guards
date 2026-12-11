@@ -26,6 +26,13 @@ const shown = (command: string) => command.split("\n").map(replaceControlCharact
 const cut = (command: string) => { const flat = replaceControlCharacters(command).replace(/\s+/g, " "); return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat; };
 /** A model's text for the terminal, the guard model's reason or advice built from it: one line, no control characters. */
 const plain = (text: string) => replaceControlCharacters(text);
+/** `turn`, or undefined as soon as `signal` aborts; the abort listener goes with whichever settles first. */
+export async function untilAborted<T>(turn: Promise<T | undefined>, signal?: AbortSignal): Promise<T | undefined> {
+  if (!signal) return turn;
+  let stop = () => {};
+  const aborted = new Promise<undefined>((done) => { stop = () => done(undefined); if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true }); });
+  try { return await Promise.race([turn, aborted]); } finally { signal.removeEventListener("abort", stop); }
+}
 type Pending = { host: string; harness: Harness; token: SignalToken<Decision>; request: ApprovalRequest };
 
 /**
@@ -312,8 +319,9 @@ export default function (pi: ExtensionAPI) {
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
     const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; return ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), DENY_SESSION], { blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
-    const choice = await (ctx.signal ? Promise.race([turn, new Promise<undefined>((done) => { if (ctx.signal!.aborted) done(undefined); else ctx.signal!.addEventListener("abort", () => done(undefined), { once: true }); })]) : turn);
-    record(choice === ALLOW || choice === allowSession ? "allow" : "deny", "person", second);
+    const choice = await untilAborted(turn, ctx.signal);
+    // An aborted turn is no one's answer: the calibration log keeps only what a person chose.
+    if (!ctx.signal?.aborted) record(choice === ALLOW || choice === allowSession ? "allow" : "deny", "person", second);
     if (choice === ALLOW) return undefined;
     if (choice === allowSession) { if (keySet) keySet.forEach((key) => allowedKeys.add(key)); else allowedForSession.add(command); return undefined; }
     if (choice === DENY_SESSION) {
