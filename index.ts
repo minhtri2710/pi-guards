@@ -4,7 +4,7 @@ import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-wo
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { GUARDS_KEY, type GuardsHost, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
 import { cascade } from "./cascade.ts";
-import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, repeatableForSession, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
+import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, sessionKind, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
 import { type AgentVerdict, CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
@@ -292,8 +292,9 @@ export default function (pi: ExtensionAPI) {
     if (!found) return undefined;
     const { command, judged: text, reason, targets, exact } = found;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
-    const keys = repeatableForSession(event.toolName) && !exact ? commandKeys(text) : undefined;
-    const keySet = keys?.map((key) => `${reason}\0${key}`);
+    const kind = sessionKind(event.toolName);
+    const keys = kind && !exact ? commandKeys(text) : undefined;
+    const keySet = keys?.map((key) => `${kind}\0${reason}\0${key}`);
     if (allowedForSession.has(command) || (keySet && keySet.every((key) => allowedKeys.has(key))) || off) return undefined;
     const allowSession = keys ? `Allow ${keys.join(", ")} for this session, whatever the arguments` : EXACT_SESSION;
     // A judge that throws leaves the command to the prompt below, never lets it run.
@@ -309,7 +310,7 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.hasUI) { record("deny", "no ui", second); return { block: true, reason: `Blocked without a UI to confirm (${reason}).` }; }
     const advice = (verdict ? `\n${classifierLabel} says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\n${speaker}: ${plain(second.why)}` : "");
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
-    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; return ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(repeatableForSession(event.toolName) ? [allowSession] : []), DENY_SESSION], { blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); });
+    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; return ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), DENY_SESSION], { blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await (ctx.signal ? Promise.race([turn, new Promise<undefined>((done) => { if (ctx.signal!.aborted) done(undefined); else ctx.signal!.addEventListener("abort", () => done(undefined), { once: true }); })]) : turn);
     record(choice === ALLOW || choice === allowSession ? "allow" : "deny", "person", second);

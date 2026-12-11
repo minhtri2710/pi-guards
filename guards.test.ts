@@ -2435,3 +2435,16 @@ test("the calibration summary masks curl user:password, glued mysql passwords an
   assert.equal(summarize(`curl -u alice:${secret} https://x.example`), "curl -u alice:*** https://x.example");
   for (const command of ["curl -u alice https://x.example", "mysql -p db", "mysql -u root db", "mkdir -p out/dir", "tar -pxf a.tar", "ls -p", "curl -u https://x.example"]) assert.equal(summarize(command), command);
 });
+
+test("allowing a teamwork_workflow testCommand's program for the session does not allow the same program in bash", async () => {
+  const offered: string[][] = [];
+  const ui = { select: async (_title: string, options: string[]) => { offered.push(options); return options.find((option) => option.startsWith("Allow rm for this session")) ?? "Deny this time"; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const { handlers } = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
+  const ctx = { hasUI: true, ui, cwd: "/w", sessionManager: { getEntries: () => [], getBranch: () => [] } };
+  assert.equal(await handlers.tool_call({ toolName: "teamwork_workflow", input: { mode: "single", testCommand: "rm -rf ../build", tasks: [] } }, ctx), undefined);
+  assert.equal(await handlers.tool_call({ toolName: "teamwork_workflow", input: { mode: "single", testCommand: "rm -rf ../out", tasks: [] } }, ctx), undefined);
+  assert.equal(offered.length, 1, "the same kind is allowed for the session");
+  assert.equal(await handlers.tool_call({ toolName: "bash", input: { command: "rm -rf ../build" } }, ctx), undefined);
+  assert.equal(offered.length, 2, "bash asks on its own");
+});
+
