@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { realpathSync, rmSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { BACKGROUND_CONTEXT as C } from "@earendil-works/chord/context";
@@ -16,7 +17,14 @@ import { commandKeys, deletionTargets, fileRisk, ALWAYS_ASK, FILE_TARGET_REASONS
 import { CALIBRATION_FILE, calibrationLine, createCalibrationLog, summarize } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
 import { WORKER_MCP_KEY } from "@minhtri2710/pi-durable-shared/guards-host";
+import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { createAgentJudge, parseVerdict, readAgentModel, readDecisionModel, readCalibrationLog, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, writeSetting } from "./agent.ts";
+
+/**
+ * Where fixtures that stand for a user's files outside the workspace live: the system temp directory, which these tests
+ * take out of TMPDIR, unless it is /tmp (Linux, the sandbox guest), which risk.ts always counts as scratch space; then HOME.
+ */
+const OUTSIDE = (() => { const temp = realpathSync(tmpdir()), tmp = realpathSync("/tmp"); return temp === tmp || temp.startsWith(tmp + "/") ? realpathSync(homedir()) : temp; })();
 
 // Tests never read the real agent directory: the guard model is off unless a test configures one.
 const AGENT_DIR = await mkdtemp(join(tmpdir(), "guards-agent-"));
@@ -982,7 +990,11 @@ test("an open worker prompt closes when its call is answered elsewhere, shows no
 });
 
 test("a host running its own pi-durable copy is answered through its own signal token", async () => {
-  const other = await import(new URL("../pi-teamwork/node_modules/@earendil-works/pi-durable/dist/index.js", import.meta.url).href);
+  // Another extension's install of the same package: its files at another path, its dependencies resolved beside it.
+  const install = await mkdtemp(join(tmpdir(), "pi-guards-durable-copy-"));
+  await cp(join(import.meta.dirname, "node_modules/@earendil-works/pi-durable"), join(install, "pi-durable"), { recursive: true });
+  await symlink(join(import.meta.dirname, "node_modules"), join(install, "node_modules"));
+  const other = await import(join(install, "pi-durable/dist/index.js"));
   assert.notEqual(other.defineSignal, defineSignal);
   const { default: guards } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
@@ -1011,6 +1023,7 @@ test("a host running its own pi-durable copy is answered through its own signal 
   handlers.session_shutdown({});
   ran.length = 0;
   await harness.close(C);
+  await rm(install, { recursive: true, force: true });
 });
 
 test("after a reload a worker's gate kept by the harness checks commands with the reloaded rules", async () => {
@@ -1207,7 +1220,7 @@ test("a queued worker prompt whose call woke briefly when its turn came is asked
 });
 
 test("an edit or write asks outside the workspace unless a repository or a new file makes it safe; metadata, home and system files always ask", async () => {
-  const root = await mkdtemp(join(tmpdir(), "file-risk-")), temp = process.env.TMPDIR;
+  const root = await mkdtemp(join(OUTSIDE, "file-risk-")), temp = process.env.TMPDIR;
   // The fixture stands for a directory outside the workspace, so the temp directory must not cover it.
   process.env.TMPDIR = "/nonexistent-temp";
   try {
@@ -1233,7 +1246,7 @@ test("an edit or write asks outside the workspace unless a repository or a new f
       ["read", "/etc/hosts", undefined],
     ];
     for (const [tool, path, reason] of cases) assert.equal(fileRisk(tool, path, work), reason, `${tool} ${path}`);
-    process.env.TMPDIR = temp;
+    process.env.TMPDIR = root;
     assert.equal(fileRisk("edit", join(loose, "notes.txt"), work), undefined, "the temp directory is scratch space");
     // The main agent is asked about a flagged file change; one inside the workspace runs.
     const { default: guards } = await import("./index.ts");
@@ -1429,7 +1442,7 @@ test("remote, data and checkout changes ask; reads of the same programs and an o
 });
 
 test("a command that changes an existing file outside the workspace asks, as the edit and write tools do", async () => {
-  const root = await mkdtemp(join(tmpdir(), "shell-risk-")), temp = process.env.TMPDIR;
+  const root = await mkdtemp(join(OUTSIDE, "shell-risk-")), temp = process.env.TMPDIR;
   // As in the file-tool test: the fixture stands for a directory outside the workspace and the temp directory.
   process.env.TMPDIR = "/nonexistent-temp";
   try {
@@ -1442,7 +1455,7 @@ test("a command that changes an existing file outside the workspace asks, as the
       [`echo x > ${loose}/new.txt`, undefined], [`cat ${loose}/notes.txt`, undefined], [`rm ${repo}/a.ts`, undefined], ["rm a.ts", undefined], ["echo x > a.ts", undefined], ["npm test > /dev/null 2>&1", undefined],
     ];
     for (const [command, expected] of cases) assert.equal(riskOf(command, work), expected, command);
-    process.env.TMPDIR = temp;
+    process.env.TMPDIR = root;
     assert.equal(riskOf(`rm ${loose}/notes.txt`, work), undefined, "the temp directory is scratch space");
   } finally {
     process.env.TMPDIR = temp;
@@ -1461,7 +1474,7 @@ test("security audit fixes: testCommand, generate_image, opaque-code hard reason
   assert.equal(flagged({ riskOf, fileRisk }, "generate_image", { prompt: "x", images: ["/etc/hosts"] })?.reason, "writing a system or startup file");
   assert.equal(flagged({ riskOf, fileRisk }, "generate_image", { prompt: "x", images: ["~/.ssh/id_ed25519"] })?.reason, "changing a home config file");
   assert.equal(flagged({ riskOf, fileRisk }, "generate_image", { prompt: "x", images: ["local.png"] }, process.cwd()), undefined);
-  const imgRoot = await mkdtemp(join(tmpdir(), "guards-img-")), savedTmp = process.env.TMPDIR;
+  const imgRoot = await mkdtemp(join(OUTSIDE, "guards-img-")), savedTmp = process.env.TMPDIR;
   process.env.TMPDIR = "/nonexistent-temp";
   try {
     const workDir = join(imgRoot, "work"), otherRepo = join(imgRoot, "other"), looseDir = join(imgRoot, "loose");
@@ -1880,7 +1893,7 @@ test("rsync and install find their destination past valued options, tar its mode
   assert.equal(riskOf("tar -v -cf /etc/hosts ."), "writing a system or startup file");
   assert.equal(riskOf("f=rf; rm -$f ../src"), "recursive or forced rm");
   assert.equal(riskOf("git checkout -fq main"), "discarding uncommitted changes");
-  if (process.platform === "darwin") assert.equal(riskOf("tar -xzf x.tgz -C /USERS/" + process.env.USER), "changing a home config file");
+  if (process.platform === "darwin") assert.equal(riskOf("tar -xzf x.tgz -C " + process.env.HOME!.toUpperCase()), "changing a home config file");
   for (const safe of ["rsync -a --exclude node_modules src/ ./out/", "install -m 755 tool ./bin/tool", "tar -v -cf out.tar .", "git restore --staged file.ts", "git restore --stag file.ts", "git checkout -q main"]) assert.equal(riskOf(safe), undefined, safe);
 });
 
@@ -2332,10 +2345,60 @@ test("a call parked before the session starts is asked once it starts", async ()
 });
 
 
-test("a file-target reason is not hidden by a milder one, so no session key clears it", () => {
+test("an edit in a worker's worktree, as swarm and teamwork create it, needs no approval", async () => {
+  const root = realpathSync(await mkdtemp(join(tmpdir(), "guards-worktree-")));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null", ...args], { cwd: join(root, "repo") });
+  try {
+    await mkdir(join(root, "repo", "pkg"), { recursive: true });
+    await writeFile(join(root, "repo", "pkg", "a.ts"), "x");
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "first");
+    const tree = await createWorktree(join(root, "repo", "pkg"), "swarm", "tree-1");
+    assert.equal(fileRisk("edit", join(tree.cwd, "src.ts"), tree.cwd), undefined);
+    assert.equal(fileRisk("edit", join(tree.cwd, "a.ts"), tree.cwd), undefined);
+    await tree.undo();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a HOME reached through a symlink is home both ways: a workspace link to its config or startup items asks", async () => {
+  const saved = process.env.HOME;
+  const root = realpathSync(await mkdtemp(join(tmpdir(), "guards-linked-home-"))), home = join(root, "real-home"), ws = join(root, "work");
+  try {
+    for (const dir of [join(home, "Library", "LaunchAgents"), ws]) await mkdir(dir, { recursive: true });
+    await writeFile(join(home, ".zshrc"), "x");
+    await symlink(home, join(root, "home"));
+    process.env.HOME = join(root, "home");
+    await symlink(join(home, ".zshrc"), join(ws, "rc"));
+    await symlink(join(home, "Library", "LaunchAgents", "x.plist"), join(ws, "agent"));
+    assert.equal(riskOf("echo x > ./rc", ws), "changing a home config file");
+    assert.equal(riskOf("echo x > ./agent", ws), "writing a system or startup file");
+    assert.equal(riskOf("tar -xzf x.tgz -C " + home, ws), "changing a home config file");
+  } finally {
+    process.env.HOME = saved;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+/** Runs `body` with HOME a fresh directory holding Documents, outside every temp root, as a user's home is. */
+async function withHome<T>(body: () => T | Promise<T>): Promise<T> {
+  const saved = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+  const home = realpathSync(await mkdtemp(join(OUTSIDE, "guards-home-")));
+  await mkdir(join(home, "Documents"));
+  process.env.HOME = home;
+  process.env.TMPDIR = "/nonexistent-temp";
+  try { return await body(); } finally {
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+test("a file-target reason is not hidden by a milder one, so no session key clears it", () => withHome(() => {
   const reason = riskOf("rm -rf node_modules; rm -rf ~/Documents");
   assert.ok(reason !== undefined && FILE_TARGET_REASONS.has(reason), String(reason));
-});
+}));
 
 test("commandKeys keeps the group or runner word, so one allowed command does not clear its destructive sibling", () => {
   assert.notDeepEqual(commandKeys("gh repo create x"), commandKeys("gh repo delete x --yes"));
@@ -2411,7 +2474,7 @@ test("git config changes through unset, remove, rename, replace and add are flag
 });
 
 
-test("a session key is not offered when any reason of a command is always-ask or names a file, only when none is", async () => {
+test("a session key is not offered when any reason of a command is always-ask or names a file, only when none is", () => withHome(async () => {
   const offered: string[][] = [];
   const ui = { select: async (_title: string, options: string[]) => { offered.push(options); return "Deny this time"; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   const main = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
@@ -2421,7 +2484,7 @@ test("a session key is not offered when any reason of a command is always-ask or
   assert.ok(!offered[0].some((option) => option.includes("whatever the arguments")), "rm -rf ~ hides behind the push reason");
   assert.ok(offered[0].includes("Allow this exact command for this session"));
   assert.ok(offered[1].includes("Allow git push, rm for this session, whatever the arguments"));
-});
+}));
 
 
 test("the calibration summary masks curl user:password, glued mysql passwords and MYSQL_PWD, and keeps what is no secret", () => {
