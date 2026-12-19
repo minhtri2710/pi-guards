@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync } from "node:fs";
+import { appendFileSync, closeSync, constants as fsConstants, fchmodSync, lstatSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { AgentVerdict } from "./agent.ts";
@@ -35,7 +35,7 @@ const GLUED_DB_PASSWORD = /(\b(?:mysql\w*|mariadb\w*|mycli)\b[^|;&]*?\s-p)(?!\s|
 
 /** One line of a command, control characters and credentials out, cut to a summary: the log never holds the whole command. */
 export function summarize(command: string): string {
-  const flat = command.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " ").trim()
+  const flat = command.replace(/[\p{Cf}\u0000-\u001f\u007f-\u009f]+/gu, " ").replace(/\s+/g, " ").trim()
     .replace(URL_AUTH, "$1***@").replace(USER_PASSWORD, "$1***").replace(GLUED_DB_PASSWORD, "$1***").replace(SCHEME_CREDENTIAL, "$1 ***").replace(TOKEN_SHAPES, "***").replace(NAMED_SECRET, (_all, name: string, glue: string) => `${name}${glue.trim() ? glue : " "}***`);
   return flat.length > SUMMARY_CHARS ? `${flat.slice(0, SUMMARY_CHARS - 1)}…` : flat;
 }
@@ -69,12 +69,25 @@ export function createCalibrationLog(enabled: () => boolean, file: () => string 
       if (!enabled()) return;
       if (once !== undefined) {
         if (seen.has(once)) return;
-        if (seen.size >= 1000) seen.clear();
+        if (seen.size >= 1000) {
+          const oldest = seen.values().next().value;
+          if (oldest !== undefined) seen.delete(oldest);
+        }
         seen.add(once);
       }
       const path = file();
-      appendFileSync(path, `${calibrationLine(input)}\n`, { mode: 0o600 });
-      chmodSync(path, 0o600);
+      try {
+        if (!lstatSync(path).isFile()) return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+      }
+      const fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
+      try {
+        fchmodSync(fd, 0o600);
+        appendFileSync(fd, `${calibrationLine(input)}\n`);
+      } finally {
+        closeSync(fd);
+      }
     } catch {}
   };
 }

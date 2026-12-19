@@ -242,8 +242,12 @@ const writesOutside = (written: string, cwd: Cwd) => {
 const ownWorkspace = (path: string, ws: string) => {
   if (!ws || !withinFolded(ws, path)) return false;
   if (!process.env.HOME) return true;
-  const home = real(process.env.HOME);
-  return !withinFolded(ws, home) && !(withinFolded(home, ws) && /^\.[^/]*$/.test(ws.slice(home.length + 1)));
+  try {
+    const home = real(process.env.HOME);
+    return !withinFolded(ws, home) && !(withinFolded(home, ws) && /^\.[^/]*$/.test(ws.slice(home.length + 1)));
+  } catch {
+    return false;
+  }
 };
 /**
  * HOME as written and with its symlinks resolved (/var is /private/var on macOS): a path that followed a link is
@@ -930,7 +934,7 @@ function packageRisks(name: string, args: readonly string[], cwd: Cwd): string[]
     if (later > 0) sub = later;
   }
   const subName = sub < 0 ? "" : args[sub];
-  if (/^(?:pnpm|yarn)$/.test(name) && subName === "dlx") return [DOWNLOADED_PACKAGE];
+  if (name === "pnpx" || (/^(?:pnpm|yarn)$/.test(name) && subName === "dlx")) return [DOWNLOADED_PACKAGE];
   if (name === "npx" || name === "bunx" || (name === "npm" && /^(?:exec|x)$/.test(subName)) || (name === "bun" && subName === "x")) {
     // The runner's own options come before the package; later words belong to the program it runs, as `npx tsc -p .`.
     let at = -1;
@@ -1512,8 +1516,12 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
 function walk(command: string, directory?: string): { reasons: string[]; targets: Target[] } {
   const cwd: Cwd = [resolve(directory ?? process.cwd())];
   check.budget = BUDGET;
-  check.workspace = real(cwd[0]);
   check.targets = [];
+  try {
+    check.workspace = real(cwd[0]);
+  } catch {
+    return { reasons: [TOO_COMPLEX], targets: [] };
+  }
   const reasons = risks(command, cwd);
   return { reasons, targets: check.targets };
 }
@@ -1637,7 +1645,7 @@ function real(target: string, links = 0): string {
 /** The path a file tool reaches, as Pi resolves it: `@` and `~` expanded, Unicode spaces normalized, a `file://` URL read, relative to `cwd`. */
 export function toolPath(path: string, cwd: string): string {
   let value = path.replace(/^@/, "").replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
-  if (/^file:\/\//.test(value)) value = fileURLToPath(value);
+  if (/^file:\/\//i.test(value)) value = fileURLToPath(value);
   const home = process.env.HOME || homedir();
   if (home && (value === "~" || value.startsWith("~/"))) value = join(home, value.slice(2));
   return real(resolve(cwd, value));
@@ -1654,10 +1662,14 @@ const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname
  */
 export function fileRisk(tool: string, path: string, directory?: string): string | undefined {
   if (!FILE_TOOLS.has(tool) && tool !== "generate_image") return undefined;
-  const cwd = real(resolve(directory ?? process.cwd()));
+  let cwd: string;
   let file: string;
-  try { file = toolPath(path, cwd); } catch { return TOO_COMPLEX; }
-  const home = process.env.HOME ? real(process.env.HOME) : undefined;
+  let home: string | undefined;
+  try {
+    cwd = real(resolve(directory ?? process.cwd()));
+    file = toolPath(path, cwd);
+    home = process.env.HOME ? real(process.env.HOME) : undefined;
+  } catch { return TOO_COMPLEX; }
   // The always-ask system and startup files first: `/etc/.git/config` is a system file before it is metadata.
   if (home && withinFolded(join(home, "Library"), file) && STARTUP_ITEM.test(file.slice(home.length + 1).split(sep)[1] ?? "")) return SYSTEM_FILE;
   // Before the workspace: Pi running in /etc makes no system file the task's own.

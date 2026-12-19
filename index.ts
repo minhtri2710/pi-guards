@@ -207,7 +207,26 @@ export default function (pi: ExtensionAPI) {
       const prefixes = options?.untrustedPrefixes ?? [], key = JSON.stringify([host, prefixes]);
       return byHost.get(key) ?? byHost.set(key, [createApprovalExtension(() => slot[RULES] ?? { riskOf, fileRisk }, prefixes)]).get(key)!;
     },
-    opened: (host, harness, signals) => { void follow(host, harness, signals).then((attached) => { if (attached && started) refresh(); }).catch(() => {}); },
+    opened: (host, harness, signals) => {
+      void follow(host, harness, signals)
+        .then((attached) => { if (attached && started) refresh(); })
+        .catch((error) => {
+          if (hosts.get(host)?.harness === harness) {
+            hosts.get(host)!.stop();
+            hosts.delete(host);
+          }
+          if (!hosts.has(host)) {
+            if (started) refresh();
+            for (const subscriber of subscribers) subscriber(host);
+          }
+          const message = `pi-guards: could not watch ${plain(host)} for approvals: ${plain(error instanceof Error ? error.message : String(error))}.`;
+          if (ui) {
+            try { ui.notify(message, "error"); } catch { console.error(message); }
+          } else {
+            console.error(message);
+          }
+        });
+    },
     closed: (host) => { if (!hosts.has(host)) return; hosts.get(host)!.stop(); hosts.delete(host); if (started) refresh(); for (const subscriber of subscribers) subscriber(host); },
     // The command as hosts show it: a worker's text reaches their terminal output through here.
     pending: (host) => (hosts.get(host)?.parked ?? []).map((request): ParkedCall => ({ taskId: request.taskId, conversationId: request.conversationId, command: shown(request.command), reason: request.reason })),

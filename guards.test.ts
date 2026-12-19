@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { realpathSync, rmSync } from "node:fs";
-import { cp, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -2544,4 +2544,81 @@ test("a container mounting the home directory is read against HOME as it is at t
     process.env.HOME = "/home/before";
     assert.equal(riskOf("docker run -v /home/before/x:/h alpine sh"), "privilege escalation");
   } finally { process.env.HOME = saved; }
+});
+
+test("pnpx is flagged as a downloaded package run as code", () => {
+  assert.equal(riskOf("pnpx cowsay hi"), "running a downloaded package");
+  assert.equal(riskOf("pnpx --yes some-pkg"), riskOf("pnpm dlx some-pkg"));
+});
+
+test("host.opened surfaces watchPending failure, notifies UI, and cleans up host entry", async () => {
+  const notices: string[] = [];
+  const ui = { select: async () => "Deny this time", notify: (msg: string) => notices.push(msg), setWidget: () => {}, setStatus: () => {} };
+  await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
+  const host = (globalThis as any)[Symbol.for("pi-guards.host")];
+  const brokenHarness = { get taskGraph() { throw new Error("graph\u001b[31mbroken"); } };
+  let subscribed = 0;
+  const unsub = host.subscribe("broken-host", () => { subscribed++; });
+  try {
+    host.opened("broken-host", brokenHarness, defineSignal);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(notices.some((msg) => msg.includes("could not watch broken-host") && !msg.includes("\u001b")), JSON.stringify(notices));
+    assert.deepEqual(host.pending("broken-host"), []);
+    // Reopening the same broken host retries instead of thinking it is still attached.
+    const countBefore = notices.length;
+    host.opened("broken-host", brokenHarness, defineSignal);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(notices.length > countBefore);
+    assert.ok(subscribed >= 1);
+  } finally {
+    unsub();
+    host.closed("broken-host");
+  }
+});
+
+test("fileRisk handles uppercase FILE:// URLs and fails closed on ELOOP in cwd or HOME", async () => {
+  assert.equal(fileRisk("edit", "FILE:///etc/passwd"), fileRisk("edit", "file:///etc/passwd"));
+  const dir = await mkdtemp(join(tmpdir(), "guards-loop-"));
+  const loopA = join(dir, "a");
+  const loopB = join(dir, "b");
+  const savedHome = process.env.HOME;
+  try {
+    await symlink(loopB, loopA);
+    await symlink(loopA, loopB);
+    assert.equal(riskOf("ls", loopA), "command too complex to check");
+    assert.equal(fileRisk("edit", "foo.ts", loopA), "command too complex to check");
+    process.env.HOME = loopA;
+    assert.equal(fileRisk("edit", "foo.ts", dir), "command too complex to check");
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("calibration strips bidi/format chars, evicts FIFO at 1000 seen keys, and refuses symlink writes", async () => {
+  assert.equal(summarize("echo a\u202eb\u200bc"), "echo a b c");
+  const dir = await mkdtemp(join(tmpdir(), "guards-cal-fifo-"));
+  try {
+    const file = join(dir, CALIBRATION_FILE);
+    const log = createCalibrationLog(() => true, () => file);
+    const input = { source: "worker" as const, tool: "bash", reason: "r", command: "rm -rf ../x", outcome: "allow" as const, by: "person" as const };
+    for (let i = 0; i < 1001; i++) log(input, `k${i}`);
+    log(input, "k1000"); // still retained
+    log(input, "k1"); // still retained
+    assert.equal((await readFile(file, "utf8")).trim().split("\n").length, 1001);
+    log(input, "k0"); // oldest entry was evicted FIFO
+    assert.equal((await readFile(file, "utf8")).trim().split("\n").length, 1002);
+
+    const target = join(dir, "victim.txt");
+    const link = join(dir, "cal-link.jsonl");
+    await writeFile(target, "keep\n");
+    await chmod(target, 0o644);
+    await symlink(target, link);
+    const symlinkLog = createCalibrationLog(() => true, () => link);
+    symlinkLog(input);
+    assert.equal(await readFile(target, "utf8"), "keep\n");
+    assert.equal((await stat(target)).mode & 0o777, 0o644);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
