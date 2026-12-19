@@ -202,7 +202,7 @@ const normalized = (target: string) => {
  * metadata and Pi's project config, home startup items, and system directories.
  */
 function writesProtected(written: string, cwd: Cwd): string[] {
-  const target = normalized(written), home = process.env.HOME?.replace(/\/*$/, "");
+  const target = normalized(written);
   // A target xargs reads from its input may be any file; its home and device risks already say so.
   if (target.includes(XARGS_INPUT)) return [];
   const named = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : target);
@@ -211,7 +211,7 @@ function writesProtected(written: string, cwd: Cwd): string[] {
   // Only the part the command names: a project that lives under a dot directory is not metadata itself.
   // A relative target after `cd .git` is named by the directory it resolves to; the workspace itself is no metadata.
   if (target.split("/").some(isMetadata) || paths.some((path) => (within(check.workspace, path) ? path.slice(check.workspace.length) : path).split("/").some(isMetadata))) reasons.push(METADATA_REASON);
-  if (home && paths.some((path) => withinFolded(join(home, "Library"), path) && STARTUP_ITEM.test(path.slice(home.length + 1).split("/")[1] ?? ""))) reasons.push(SYSTEM_FILE);
+  if (paths.some((path) => homeRoots().some((home) => withinFolded(join(home, "Library"), path) && STARTUP_ITEM.test(path.slice(home.length + 1).split("/")[1] ?? "")))) reasons.push(SYSTEM_FILE);
   // Wherever the command runs: running in /etc makes no system file the task's own.
   else if (paths.some((path) => SYSTEM_DIR.test(path))) reasons.push(SYSTEM_FILE);
   return reasons;
@@ -245,16 +245,24 @@ const ownWorkspace = (path: string, ws: string) => {
   const home = real(process.env.HOME);
   return !withinFolded(ws, home) && !(withinFolded(home, ws) && /^\.[^/]*$/.test(ws.slice(home.length + 1)));
 };
+/**
+ * HOME as written and with its symlinks resolved (/var is /private/var on macOS): a path that followed a link is
+ * spelled the resolved way, so both spellings are home.
+ */
+const homeRoots = () => {
+  const home = process.env.HOME?.replace(/\/*$/, "");
+  if (!home) return [];
+  try { const resolved = real(home); return resolved === home ? [home] : [home, resolved]; } catch { return [home]; }
+};
 /** A hidden entry of the home directory: shell startup files, ssh keys, git and tool config read by later programs. */
 const homeConfig = (target: string) => {
-  const home = process.env.HOME?.replace(/\/*$/, "");
   // ~/.cache holds only what its programs can fetch or build again.
   if (/^(?:~[\w.-]*|\$HOME|\$\{HOME\})\/\.(?!cache\/)/.test(target)) return true;
-  if (!home) return false;
   const candidate = FOLDS ? target.toLowerCase() : target;
-  const slashPrefix = FOLDS ? `${home.toLowerCase()}/.` : `${home}/.`;
-  const cachePrefix = FOLDS ? `${home.toLowerCase()}/.cache/` : `${home}/.cache/`;
-  return candidate.startsWith(slashPrefix) && !candidate.startsWith(cachePrefix);
+  return homeRoots().some((home) => {
+    const root = FOLDS ? home.toLowerCase() : home;
+    return candidate.startsWith(`${root}/.`) && !candidate.startsWith(`${root}/.cache/`);
+  });
 };
 /** `name@version`, `@scope/name@version`: a package npx and its kind fetch instead of the project's copy. */
 const PINNED_PACKAGE = /^(?:@[^/\s]+\/)?[^@/\s-][^@/\s]*@/;
@@ -1306,9 +1314,9 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   reasons.push(...files.flatMap((target) => writeRisks(target, cwd)));
   if (name === "shred" && operands.some((arg) => writesDevice(arg, cwd))) reasons.push(DISK_SYSTEM);
   // Extracting into a directory may write any file there: home itself counts as its config.
-  const home = process.env.HOME?.replace(/\/*$/, "");
   // macOS paths compare without case, as everywhere else in this file.
-  const sameHome = (path: string) => home !== undefined && (FOLDS ? path.toLowerCase() === home.toLowerCase() : path === home);
+  const homes = homeRoots();
+  const sameHome = (path: string) => homes.some((home) => FOLDS ? path.toLowerCase() === home.toLowerCase() : path === home);
   if (dirs.some((dir) => { const target = normalized(dir); return sameHome(target) || /^(?:~|\$HOME|\$\{HOME\})\/?$/.test(target) || writesHome(target, cwd) || cwd.some((at) => at !== "" && sameHome(resolve(at, target))); })) reasons.push(HOME_CONFIG);
   reasons.push(...dirs.flatMap((dir) => writesProtected(dir, cwd)));
   // Removing ssh keys or a shell's startup file changes what later programs do as much as writing one.
