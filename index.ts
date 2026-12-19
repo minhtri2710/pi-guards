@@ -84,6 +84,7 @@ export default function (pi: ExtensionAPI) {
     const all = pending();
     const listed = new Set(all.map(keyOf));
     for (const key of asked) if (!listed.has(key)) { asked.delete(key); answered.delete(key); }
+    for (const key of answered) if (!listed.has(key)) answered.delete(key);
     ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${cut(item.request.command)}`)] : undefined);
     for (const item of all) ask(item);
     // A prompt whose call left the list (answered elsewhere, cancelled, its host closed) or whose host now
@@ -101,8 +102,8 @@ export default function (pi: ExtensionAPI) {
   // Kept until the call leaves the list: a call is listed as parked only after its gate reports it, and may still
   // be listed for a moment after its answer, so presence in pending() cannot tell when to forget it.
   const asked = new Set<string>(), answered = new Set<string>();
-  // Hosts whose own view answers their calls, with how many holds each has.
-  const watched = new Map<string, number>();
+  // Hosts whose own view answers their calls, with one hold token per active watch.
+  const watched = new Map<string, Set<symbol>>();
   // The open prompt of each call, closed when the call is answered or leaves the list.
   const prompting = new Map<string, AbortController>();
   const keyOf = (item: Pending) => `${id(item)}:${item.request.key}`;
@@ -227,7 +228,14 @@ export default function (pi: ExtensionAPI) {
           }
         });
     },
-    closed: (host) => { if (!hosts.has(host)) return; hosts.get(host)!.stop(); hosts.delete(host); if (started) refresh(); for (const subscriber of subscribers) subscriber(host); },
+    closed: (host) => {
+      const hadWatch = watched.delete(host);
+      if (!hosts.has(host)) { if (hadWatch && started) refresh(); return; }
+      hosts.get(host)!.stop();
+      hosts.delete(host);
+      if (started) refresh();
+      for (const subscriber of subscribers) subscriber(host);
+    },
     // The command as hosts show it: a worker's text reaches their terminal output through here.
     pending: (host) => (hosts.get(host)?.parked ?? []).map((request): ParkedCall => ({ taskId: request.taskId, conversationId: request.conversationId, command: shown(request.command), reason: request.reason })),
     subscribe: (host, listener) => { const subscriber = (changed: string) => { if (changed === host) listener(); }; subscribers.add(subscriber); return () => void subscribers.delete(subscriber); },
@@ -236,14 +244,18 @@ export default function (pi: ExtensionAPI) {
       return item ? answerCall(item, allow, note) : "not_found";
     },
     watch: (host) => {
-      watched.set(host, (watched.get(host) ?? 0) + 1);
+      const token = Symbol();
+      let holds = watched.get(host);
+      if (!holds) { holds = new Set(); watched.set(host, holds); }
+      holds.add(token);
       if (started) refresh();
       let held = true;
       return () => {
         if (!held) return;
         held = false;
-        const left = (watched.get(host) ?? 1) - 1;
-        if (left > 0) watched.set(host, left); else watched.delete(host);
+        const current = watched.get(host);
+        if (!current?.delete(token)) return;
+        if (!current.size) watched.delete(host);
         if (started) refresh();
       };
     },
@@ -299,6 +311,7 @@ export default function (pi: ExtensionAPI) {
     life.abort();
     for (const { stop } of hosts.values()) stop();
     hosts.clear();
+    watched.clear();
     ui?.setWidget("guards-pending", undefined);
     ui = undefined;
     // Kept across /reload for the gates the harnesses keep; the next instance sets it again.

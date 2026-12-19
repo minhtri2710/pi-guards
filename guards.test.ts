@@ -2622,3 +2622,79 @@ test("calibration strips bidi/format chars, evicts FIFO at 1000 seen keys, and r
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("host.watch disposer is once-only and stale watches are cleared on host.closed and session_shutdown", async () => {
+  let selects = 0;
+  const ui = {
+    select: (_title: string, _options: string[], opts: { signal: AbortSignal }) => {
+      selects++;
+      return new Promise<undefined>((resolve) => opts.signal.addEventListener("abort", () => resolve(undefined), { once: true }));
+    },
+    input: async () => "",
+    notify: () => {},
+    setWidget: () => {},
+    setStatus: () => {},
+  };
+  const name = "watch-lifecycle";
+  const { handlers, host, parkedWorker, session } = await reproStart(name, ui);
+  const openParked = async () => {
+    const { harness, submit } = await parkedWorker();
+    host.opened(name, harness, defineSignal);
+    await submit();
+    while (!host.pending(name)[0]) await new Promise((resolve) => setTimeout(resolve, 10));
+    return harness;
+  };
+  const closeParked = async (harness: Harness) => {
+    const [parked] = host.pending(name);
+    if (parked) await host.decide(name, parked.taskId, false);
+    host.closed(name);
+    await harness.close(C);
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 80));
+  session();
+  let h1: Harness | undefined, h2: Harness | undefined, h3: Harness | undefined;
+  try {
+    // Idempotent once-only disposer: calling dispose1 twice must not release dispose2.
+    const dispose1 = host.watch(name);
+    const dispose2 = host.watch(name);
+    h1 = await openParked();
+    await settle();
+    assert.equal(selects, 0, "prompt suppressed while watched");
+    dispose1();
+    dispose1();
+    await settle();
+    assert.equal(selects, 0, "double-calling dispose1 must not drop dispose2");
+
+    // host.closed clears leaked dispose2 so reopening prompts again; stale dispose2 must not drop dispose3.
+    await closeParked(h1); h1 = undefined;
+    const dispose3 = host.watch(name);
+    dispose2();
+    h2 = await openParked();
+    await settle();
+    assert.equal(selects, 0, "stale dispose2 after host.closed must not drop dispose3");
+    dispose3();
+    await settle();
+    assert.equal(selects, 1, "releasing dispose3 allows the prompt");
+
+    // Unreleased watch cleared by host.closed alone.
+    host.watch(name);
+    await closeParked(h2); h2 = undefined;
+    h2 = await openParked();
+    await settle();
+    assert.equal(selects, 2, "host.closed clears unreleased watch so reopened host prompts");
+
+    // Unreleased watch cleared by session_shutdown.
+    host.watch(name);
+    await closeParked(h2); h2 = undefined;
+    handlers.session_shutdown({ reason: "reload" });
+    session();
+    h3 = await openParked();
+    await settle();
+    assert.equal(selects, 3, "session_shutdown clears unreleased watch so next session prompts");
+  } finally {
+    if (h1) await closeParked(h1);
+    if (h2) await closeParked(h2);
+    if (h3) await closeParked(h3);
+    handlers.session_shutdown({});
+  }
+});
