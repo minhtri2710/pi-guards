@@ -63,9 +63,9 @@ const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow"]);
  * text (a file tool's key holds the path, not what is written). A session allowance holds for its own kind only.
  */
 export const sessionKind = (tool: string): "shell" | "testCommand" | undefined => SHELL_TOOLS.has(tool) ? "shell" : TEST_COMMAND_TOOLS.has(tool) ? "testCommand" : undefined;
-/** Pi names a server's tool `mcp__<server>__<tool>`; workers reach them only through pi-swarm and pi-teamwork's own connections. */
+/** Pi names a server's tool `mcp__<server>__<tool>`; workers reach them only through durable workers' (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) own connections. */
 const isMcpTool = (tool: string) => tool.startsWith("mcp__");
-/** A worker MCP tool its server marks `readOnlyHint`, as pi-swarm and pi-teamwork's connections publish them. */
+/** A worker MCP tool its server marks `readOnlyHint`, as durable workers' (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) connections publish them. */
 const isReadOnlyMcp = (tool: string) => ((globalThis as Record<symbol, WorkerMcpState | undefined>)[WORKER_MCP_KEY])?.readOnly?.has(tool) === true;
 const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || tool === "generate_image";
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; at: number; advice?: string };

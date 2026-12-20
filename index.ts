@@ -37,7 +37,7 @@ type Pending = { host: string; harness: Harness; token: SignalToken<Decision>; r
 
 /**
  * Pi extension. The main agent's risky bash calls ask for confirmation, and are blocked without a UI. Pi extensions
- * that run Durable workers (pi-teamwork, pi-swarm) find the worker guards on globalThis: an approval gate on every
+ * that run Durable workers (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) find the worker guards on globalThis: an approval gate on every
  * worker. Reviews and tests of a worker's work are the host's, not the guards'. A prompt asks about each worker's
  * parked command in any of those harnesses (Esc denies), and a widget lists them until they are answered. Parked calls are followed from each Harness's task graph, not polled.
  */
