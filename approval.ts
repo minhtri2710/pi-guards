@@ -21,7 +21,7 @@ export type Rules = { riskOf(command: string, cwd?: string): string | undefined;
  * `exact` is set when any reason the call has, not only the strongest, is person-only or names a file: no program key may cover it.
  */
 export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[]; exact?: true } | undefined {
-  const input = (args ?? {}) as { command?: unknown; path?: unknown; testCommand?: unknown; images?: unknown; action?: unknown; checks?: unknown };
+  const input = (args ?? {}) as { command?: unknown; path?: unknown; testCommand?: unknown; images?: unknown; action?: unknown; checks?: unknown; repo?: unknown };
   if (SHELL_TOOLS.has(tool)) {
     const command = String(input.command ?? "");
     const reason = rules.riskOf(command, cwd);
@@ -40,12 +40,14 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
   }
   if (CHECK_TOOLS.has(tool) && input.action === "verify" && Array.isArray(input.checks)) {
     const checks = input.checks.filter((check): check is string => typeof check === "string" && check.trim() !== "").map((check) => check.trim());
-    const reasons = checks.flatMap((check) => { const reason = rules.riskOf(check, cwd); return reason ? [reason] : []; });
-    if (!reasons.length) return undefined;
-    // Every check, risky or not, is in the key: an approval covers this exact list, run in this order.
-    const command = `${tool} verify checks: ${checks.join(" ; ")}`;
-    const targets = checks.flatMap((check) => deletionTargets(check, cwd));
-    return { command, judged: checks.map(uncommented).join("\n"), reason: strongest(reasons)!, ...(targets.length ? { targets } : {}), ...(needsExactText(checks.flatMap((check) => reasonsOf(check, cwd))) ? { exact: true as const } : {}) };
+    const repo = typeof input.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined;
+    const dirs = [cwd];
+    const found = checks.flatMap((check) => dirs.flatMap((dir) => { const reason = rules.riskOf(check, dir); return reason ? [reason] : []; }));
+    if (!found.length) return undefined;
+    // Every check, risky or not, and the repository are in the key, serialized so that no other list reads the same: an approval covers this exact list, run in this order, there.
+    const command = `${tool} verify${repo ? ` in ${JSON.stringify(repo)}` : ""} checks: ${JSON.stringify(checks)}`;
+    const targets = checks.flatMap((check) => deletionTargets(check, dirs[0]));
+    return { command, judged: checks.map(uncommented).join("\n"), reason: strongest(found)!, ...(targets.length ? { targets } : {}), ...(needsExactText(checks.flatMap((check) => dirs.flatMap((dir) => reasonsOf(check, dir)))) ? { exact: true as const } : {}) };
   }
   if (tool === "generate_image" && Array.isArray(input.images)) {
     const hits: { img: string; reason: string }[] = [];
