@@ -262,6 +262,23 @@ export default function (pi: ExtensionAPI) {
   };
   (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = host;
 
+  // Restores branch-scoped state (/guards off|on, its status text, and headless notices already on this branch).
+  const restoreBranch = (ctx: ExtensionContext, recordFlag: boolean) => {
+    const branch = ctx.sessionManager.getBranch();
+    const saved = branch.filter((entry) => entry.type === "custom" && entry.customType === STATE).at(-1);
+    const wasOff = (saved as { data?: { off?: boolean } } | undefined)?.data?.off === true;
+    // A recorded choice wins over the flag, so /guards on survives a /reload or a resume of a session that started with --guards-off.
+    off = saved ? wasOff : pi.getFlag("guards-off") === true;
+    if (recordFlag && off && !saved) pi.appendEntry(STATE, { off });
+    show(ctx);
+    told.clear();
+    // Notices this branch already holds, from an earlier run or instance, are not sent again.
+    for (const entry of branch) if (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE) {
+      const details = entry.details as Partial<ApprovalRequest> & { id?: string } | undefined;
+      if (details?.id && details.key) told.add(`${details.id}:${details.key}`);
+    }
+  };
+
   pi.on("session_start", (_event, ctx) => {
     ui = ctx.hasUI ? ctx.ui : undefined;
     started = true;
@@ -285,25 +302,21 @@ export default function (pi: ExtensionAPI) {
     try { decisionModel = readDecisionModel(); } catch (error) { decisionModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; Jev judges.`, "warning"); }
     if (decisionModel && !ctx.modelRegistry.findOfType("classifier", decisionModel.slice(0, decisionModel.indexOf("/")), decisionModel.slice(decisionModel.indexOf("/") + 1))) { ctx.ui?.notify?.(`pi-guards: decision model ${decisionModel} is not an available classifier; no classifier judges, so flagged commands go to the models or a person. Fix decisionModel in pi-guards.json.`, "warning"); }
     slot[RULES] = { riskOf, fileRisk, judge, agent, reviewer, off: () => off, log };
-    const saved = ctx.sessionManager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === STATE).at(-1);
-    const wasOff = (saved as { data?: { off?: boolean } } | undefined)?.data?.off === true;
-    // A recorded choice wins over the flag, so /guards on survives a /reload or a resume of a session that started with --guards-off.
-    off = saved ? wasOff : pi.getFlag("guards-off") === true;
-    if (off && !saved) pi.appendEntry(STATE, { off });
-    show(ctx);
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
     allowedForSession.clear();
     allowedKeys.clear();
-    told.clear();
     asked.clear();
     answered.clear();
-    // Notices this session already holds, from an earlier run or instance, are not sent again.
-    for (const entry of ctx.sessionManager.getEntries()) if (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE) {
-      const details = entry.details as Partial<ApprovalRequest> & { id?: string } | undefined;
-      if (details?.id && details.key) told.add(`${details.id}:${details.key}`);
-    }
+    restoreBranch(ctx, true);
     refresh();
+  });
+  pi.on("session_tree", (_event, ctx) => {
+    restoreBranch(ctx, false);
+    if (!ui) {
+      asked.clear();
+      refresh();
+    }
   });
   pi.on("session_shutdown", (event) => {
     started = false;

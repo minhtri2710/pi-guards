@@ -842,7 +842,7 @@ test("without a UI a parked worker command is told to the main agent once, and h
   const restart = (entries: unknown[]) => {
     const next: Record<string, Function> = {};
     guards({ on: (name: string, fn: Function) => { next[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {}, sendMessage: (message: unknown, options: unknown) => sent.push({ message, options }) } as any);
-    next.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => entries, getBranch: () => [] } });
+    next.session_start({}, { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => entries, getBranch: () => entries } });
     const host = (globalThis as any)[Symbol.for("pi-guards.host")];
     host.opened("headless", harness, defineSignal);
     return { next, host };
@@ -1586,6 +1586,58 @@ test("--guards-off starts a session off and records it; a recorded off entry res
   const reloaded = await switchable({ flag: true, branch: [{ type: "custom", customType: "pi-guards-state", data: { off: true } }, { type: "custom", customType: "pi-guards-state", data: { off: false } }] });
   assert.match((await reloaded.call("rm -rf ../dist")).reason, /denied this command/);
   assert.deepEqual(reloaded.entries, []);
+});
+
+test("session_tree restores /guards off|on, status, and headless told notices from the active branch", async () => {
+  const { default: guards } = await import("./index.ts");
+  const handlers: Record<string, Function> = {}, status: (string | undefined)[] = [], sent: any[] = [];
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {}, sendMessage: (message: unknown, options: unknown) => sent.push({ message, options }) } as any);
+  let branch: any[] = [{ type: "custom", customType: "pi-guards-state", data: { off: true } }];
+  const ui = { select: async () => "Deny this time", notify: () => {}, setWidget: () => {}, setStatus: (_key: string, text?: string) => status.push(text) };
+  const sessionManager = { getEntries: () => [], getBranch: () => branch };
+  const ctx = { hasUI: true, ui, cwd: "/w", modelRegistry: { findOfType: () => undefined, find: () => undefined, hasConfiguredAuth: () => true }, sessionManager };
+  handlers.session_start({}, ctx);
+  assert.equal(await handlers.tool_call({ toolName: "bash", input: { command: "rm -rf ../dist" } }, ctx), undefined);
+  assert.deepEqual(status, ["guards off"]);
+  // Switching to a branch without the off entry restores guards on and clears status.
+  branch = [];
+  handlers.session_tree({}, ctx);
+  assert.match((await handlers.tool_call({ toolName: "bash", input: { command: "rm -rf ../dist" } }, ctx)).reason, /did not allow/);
+  assert.deepEqual(status, ["guards off", undefined]);
+  // Switching back to a branch with off: true turns guards off again.
+  branch = [{ type: "custom", customType: "pi-guards-state", data: { off: true } }];
+  handlers.session_tree({}, ctx);
+  assert.equal(await handlers.tool_call({ toolName: "bash", input: { command: "rm -rf ../dist" } }, ctx), undefined);
+  assert.deepEqual(status, ["guards off", undefined, "guards off"]);
+  handlers.session_shutdown({});
+
+  // Headless: a notice told on an abandoned branch does not suppress telling the active branch after session_tree.
+  const headless: Record<string, Function> = {};
+  guards({ on: (name: string, fn: Function) => { headless[name] = fn; }, registerCommand: () => {}, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {}, sendMessage: (message: unknown, options: unknown) => sent.push({ message, options }) } as any);
+  let headlessBranch: any[] = [];
+  const headlessCtx = { hasUI: false, modelRegistry: { findOfType: () => undefined }, sessionManager: { getEntries: () => [], getBranch: () => headlessBranch } };
+  headless.session_start({}, headlessCtx);
+  const host = (globalThis as any)[Symbol.for("pi-guards.host")];
+  const { harness, worker } = await setup(host.extensions("tree-headless")[0], [call("bash", { command: "rm -rf ../build" }), fauxAssistantMessage("removed")]);
+  host.opened("tree-headless", harness, defineSignal);
+  const submission = await (await worker()).submit({ type: "input", content: "clean" }, C);
+  let parked;
+  while (!(parked = host.pending("tree-headless")[0])) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(sent.length, 1);
+  // Active branch now holds the notice: switching to a branch that still has it does not re-send.
+  headlessBranch = [{ type: "custom_message", ...sent[0].message }];
+  headless.session_tree({}, headlessCtx);
+  assert.equal(sent.length, 1);
+  // Switching to another branch that does not hold the notice tells the active branch.
+  headlessBranch = [];
+  headless.session_tree({}, headlessCtx);
+  assert.equal(sent.length, 2);
+  assert.equal(await host.decide("tree-headless", parked.taskId, true), "delivered");
+  assert.equal((await submission.wait(C)).status, "done");
+  host.closed("tree-headless");
+  headless.session_shutdown({});
+  ran.length = 0;
+  await harness.close(C);
 });
 
 test("with the guards off a worker's unanswered flagged call runs, but a person's deny still blocks it", async () => {
