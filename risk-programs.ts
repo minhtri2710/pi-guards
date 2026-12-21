@@ -1,0 +1,459 @@
+/** Program rules: the risky patterns, the code runners, fetchers and writers, and the per-program option tables. */
+import { existsSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
+import { DISK_SYSTEM, MAY_DEPLOY, PRIVILEGE, PUBLISH } from "./risk-reasons.ts";
+import { ASSIGNMENT, BARE_REDIRECT, type Command, OUTPUT, REDIRECT, baseName, computed, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
+import { type Cwd, inWorkspace, insideTemp, normalized, noteDeletion } from "./risk-paths.ts";
+
+/**
+ * Global options before a subcommand, each with an optional value word (`-chdir=infra`, `+nightly`, `-a app`), so
+ * `terraform -chdir=x destroy` reads as `terraform destroy`. A value taken for the subcommand only makes more match.
+ */
+const OPTS = String.raw`(?:\s+[-+]\S+(?:\s+(?![-+])\S+)?)*`;
+const risky = (source: string, flags?: string) => new RegExp(source.replaceAll("<opts>", OPTS), flags);
+/** The home directory as a mount source names it: `~`, `$HOME`, `${HOME}` or its absolute path, read from HOME at each check as the other home rules are. */
+const homeSource = (home = process.env.HOME?.replace(/\/*$/, "")) => String.raw`~|\$HOME|\$\{HOME\}` + (home ? `|${home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : "");
+/**
+ * A container given the host: the Docker socket, /etc or the home directory mounted (by -v or --mount), the host's process
+ * or network namespace, or all capabilities. Built for HOME at each check, so it is tested beside RISKY, not in it.
+ * Case-insensitive: Docker takes `cap_sys_admin` and `CAP_SYS_ADMIN` alike, and macOS paths ignore case.
+ */
+export const hostMountPattern = (home = homeSource()) => risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${home})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${home})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`, "i");
+/** Tested on one simple command, from its program on. git, rm and the programs below have their own checks. */
+export const RISKY: readonly [RegExp, string][] = [
+  [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, PRIVILEGE],
+  [/^(?:mkfs\S*|shutdown|reboot|halt|poweroff|diskutil|fdisk|launchctl|systemctl)\b/, DISK_SYSTEM],
+  // Every pr, issue, repo, gist and label subcommand but the ones that only read or change the local checkout.
+  [/^gh\s+(?:release|secret|variable|workflow\s+run|run\s+(?:cancel|rerun|delete)|pr\s+(?:merge|close|reopen|ready|lock)|issue\s+(?:delete|transfer|close|lock)|repo\s+(?:create|delete|edit|rename|archive|unarchive|fork|sync)|gist\s+delete|label\s+delete)\b/, PUBLISH],
+  [risky(String.raw`^(?:cargo<opts>\s+(?:publish|yank|owner)|twine<opts>\s+upload|gem<opts>\s+push|(?:docker|podman)<opts>\s+(?:push|image\s+push|manifest\s+push)|(?:terraform|tofu)<opts>\s+(?:apply|destroy|import|taint|state\s+(?:rm|mv|push))|pulumi<opts>\s+(?:up|destroy)|vercel(?:<opts>\s+(?:deploy|--prod|rm|remove|promote|rollback|alias)|$)|(?:netlify|fly|flyctl|firebase|wrangler)<opts>\s+(?:deploy|publish|delete))\b`), PUBLISH],
+  [/^(?:crontab(?!\s+-l$)|defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)|nvram|csrutil|spctl|tccutil|pmset|networksetup|systemsetup|dscl|kextload|kextunload|sysctl\s+-w)\b/, DISK_SYSTEM],
+  [/^(?:(?:npm|pnpm|bun)(?=.*\s(?:-g|--global|--location(?:=|\s+)global)(?:\s|$))(?:\s+-\S+(?:\s+global)?)*\s+(?:i|install|add|uninstall|un|rm|remove|update|up|link)\b|yarn\s+global\s|brew\s+(?:install|uninstall|remove|reinstall|upgrade|tap|untap|link|unlink|services)\b|port\s+(?:install|uninstall)\b|cargo\s+install\b|pipx\s+(?:install|uninstall|inject|upgrade)\b|uv\s+tool\s+(?:install|uninstall|upgrade)\b|gem\s+(?:install|uninstall)\b|go\s+install\s+\S*@|pip3?\s+install\b.*\s(?:--user|--break-system-packages)\b)/, "installing system-wide"],
+  // Scripts named for a release, alone or as one `:` part (`deploy:prod`): a person decides whether this run may ship.
+  // shortcut: `deploy-prod` and the like pass, so a misnamed deploy script still needs Jev or review; widen if one is seen.
+  [risky(String.raw`^(?:(?:npm|pnpm|yarn|bun)<opts>\s+(?:run(?:-script)?<opts>\s+)?|make<opts>\s+)(?:\S+:)?(?:deploy|release|publish)(?::\S+)?(?:\s|$)`), MAY_DEPLOY],
+  // A container with the host's privileges or its root directory mounted reaches everything the host does.
+  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s--privileged\b|\s(?:-v\s*=?\s*|--volume(?:\s+|=))/(?::|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=/(?:,|\s|$))`), PRIVILEGE],
+  [risky(String.raw`^(?:docker|podman)<opts>\s+(?:(?:system|volume|image|container|network|builder)\s+prune|volume\s+rm|compose<opts>\s+down\b.*\s(?:-v|--volumes)\b)`), "deleting data"],
+  [/^(?:dropdb|dropuser)\b|^redis-cli\b.*\s(?:flushall|flushdb)\b|^(?:psql|mysql|mariadb|sqlite3)\b.*\b(?:drop\s+(?:table|database|schema)|truncate\s|delete\s+from)\b/i, "deleting data"],
+  [/^alias\b/, "defining an alias"],
+];
+/** Destructive statements a database client reads from a heredoc or here-string: the argument-only pattern in RISKY cannot see them. */
+export const DELETING_STDIN = /\b(?:drop\s+(?:table|database|schema)|truncate\s|delete\s+from|flushall|flushdb)\b/i;
+/** Programs that run their arguments, or the text they read, as shell code. */
+export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "ssh", "su", "source", ".", "watch", "script", "parallel", "trap"]);
+/**
+ * Tools that run a command given in their later words, after the subcommand named here ("" when there is none), as
+ * `uv run git push` or `docker exec box rm -rf /`. Their options are not modelled, so every later tail is checked as a
+ * command and every later word holding a space as a script (`nix-shell --run 'git push'`), in an unknown directory.
+ * shortcut: a fixed list; a runner not named here passes its command unchecked. Add one when a new runner shows up.
+ */
+export const RUNNERS: Readonly<Record<string, readonly string[]>> = {
+  uv: ["run", "tool"], poetry: ["run"], pipenv: ["run"], pdm: ["run"], hatch: ["run"], rye: ["run"], conda: ["run"], mamba: ["run"], micromamba: ["run"], pixi: ["run", "exec"],
+  pnpm: ["exec"], yarn: ["exec"], bun: ["exec", "run"], cargo: ["run"],
+  "cross-env": [""], "cross-env-shell": [""], dotenv: [""], dotenvx: ["run"], direnv: ["exec"], mise: ["exec", "x"], asdf: ["exec"], rtx: ["exec"], volta: ["run"], fnm: ["exec"], nvm: ["exec", "run"], rbenv: ["exec"], pyenv: ["exec"],
+  "nix-shell": [""], nix: ["shell", "develop", "run"], devbox: ["run"], docker: ["exec", "run"], podman: ["exec", "run"], kubectl: ["exec", "run", "debug"], oc: ["exec", "rsh"],
+  "ssh-agent": [""], chronic: [""], arch: [""], unshare: [""], chroot: [""], "systemd-run": [""], firejail: [""], fakeroot: [""], proxychains: [""], proxychains4: [""], torsocks: [""], tsocks: [""],
+  watchexec: [""], entr: [""], hyperfine: [""], strace: [""], ltrace: [""], valgrind: [""], gdb: [""], lldb: [""], sg: [""], newgrp: [""], runuser: [""], "start-stop-daemon": [""],
+  tmux: ["new-session", "new", "new-window", "neww", "split-window", "splitw", "send-keys", "send", "respawn-pane", "run-shell", "run"], screen: [""], dtach: [""], abduco: [""], expect: [""],
+  op: ["run"], "aws-vault": ["exec"], doppler: ["run"], infisical: ["run"], envchain: [""], chamber: ["exec"], "with-contenv": [""], "s6-setuidgid": [""], "su-exec": [""], gosu: [""], setpriv: [""],
+};
+/** Interpreters: programs that run the code they read from a script, their input or a substitution. */
+const INTERPRETERS = [/^python[\d.]*$/, /^(?:node|nodejs|bun)$/, /^deno$/, /^perl$/, /^ruby$/, /^php$/, /^(?:lua|osascript|Rscript)$/, /^(?:pwsh|powershell)$/i];
+/** git subcommands that change nothing they cannot restore, unless checked below; any other may be an alias. */
+export const GIT_KNOWN = new Set(["add", "am", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "check-attr", "check-ignore", "checkout", "cherry", "cherry-pick", "clean", "clone", "commit", "config", "count-objects", "describe", "diff", "difftool", "fetch", "for-each-ref", "format-patch", "fsck", "gc", "grep", "help", "init", "log", "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "mergetool", "mv", "name-rev", "notes", "pull", "push", "range-diff", "rebase", "reflog", "remote", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-ref", "sparse-checkout", "stash", "status", "submodule", "switch", "symbolic-ref", "tag", "var", "version", "whatchanged", "worktree"]);
+/** git options before the subcommand that take the next word as their value; `--exec-path` takes one only after `=`. */
+export const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"]);
+/** kubectl and helm subcommands, the ones that change a cluster first; the first one named is the subcommand. */
+const KUBE_CHANGE = new Set(["delete", "apply", "create", "replace", "patch", "edit", "scale", "drain", "cordon", "uncordon", "taint", "label", "annotate", "set", "expose", "run", "autoscale", "rollout"]);
+const KUBE_VERBS = new Set([...KUBE_CHANGE, "get", "describe", "logs", "top", "explain", "api-resources", "api-versions", "version", "config", "diff", "auth", "port-forward", "exec", "cp", "attach", "wait", "events", "cluster-info", "kustomize", "proxy", "debug", "completion", "plugin", "certificate"]);
+const HELM_CHANGE = new Set(["install", "upgrade", "uninstall", "delete", "rollback", "push"]);
+const HELM_VERBS = new Set([...HELM_CHANGE, "list", "ls", "template", "status", "get", "show", "search", "repo", "lint", "version", "history", "dependency", "package", "pull", "env", "test", "plugin", "registry", "create", "verify", "completion"]);
+const GCLOUD_CHANGE = new Set(["delete", "deploy", "create", "update", "set-iam-policy", "add-iam-policy-binding", "remove-iam-policy-binding"]);
+/** kubectl and helm options whose next word is a value, so a namespace named like a subcommand (`-n test`) is not taken for one. */
+const KUBE_VALUED = /^(?:-n|--namespace|--context|--kube-context|--kubeconfig|--cluster|--user|--as|-s|--server)$/;
+/** An aws operation that changes something: the verb of a hyphenated one (`run-instances`), or `publish` and `invoke` whole. */
+const AWS_CHANGE = /^(?:(?:delete|terminate|put|update|create|modify|remove|stop|start|reboot|deregister|register|detach|attach|revoke|authorize|invoke|publish|send|run|purge|disable|enable|reset|restore|cancel|associate|disassociate|tag|untag|add|set|import|execute)-[a-z]|(?:publish|invoke)$)/;
+/** npm-style options before the subcommand that take the next word as their value. */
+export const PM_VALUED = /^(?:-C|--cwd|--dir|--prefix|-w|--workspace|--filter|-F|-p|--package|-c|--call|--cache|--registry|--userconfig|--globalconfig|--loglevel|--node-options|--script-shell|--shell|--location|--tag)$/;
+/** uv's subcommands, so the first one is found past global options and their values. */
+export const UV_COMMANDS = new Set(["run", "init", "add", "remove", "version", "sync", "lock", "export", "tree", "format", "tool", "python", "pip", "venv", "build", "publish", "cache", "self", "help", "auth"]);
+
+/** Variables that make the program they are set for run other code: an ssh or diff command, a preloaded library. */
+const CODE_VARIABLE = /^(?:GIT_SSH(?:_COMMAND)?|GIT_PROXY_COMMAND|GIT_EXTERNAL_DIFF|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_(?:COUNT|PARAMETERS|GLOBAL|SYSTEM|KEY_\d+|VALUE_\d+)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|ENV|PROMPT_COMMAND|PERL5OPT|PYTHONSTARTUP|RUBYOPT)\+?=/;
+/** NODE_OPTIONS only loads code with these flags; a memory limit is routine. */
+export const codeVariable = (word: string) => CODE_VARIABLE.test(word) || /^NODE_OPTIONS\+?=(?:.*\s)?(?:-r|--require|--import|--loader|--experimental-loader)(?:[\s=]|$)/.test(word);
+/** `name@version`, `@scope/name@version`: a package npx and its kind fetch instead of the project's copy. */
+export const PINNED_PACKAGE = /^(?:@[^/\s]+\/)?[^@/\s-][^@/\s]*@/;
+
+/** ssh options that take the next word as their value. */
+export const sshTakesValue = (arg: string) => { const found = /^-[a-zA-Z]*?([BbcDEeFIiJLlmOoPpQRSWw])(.*)$/.exec(arg); return !!found && found[2] === ""; };
+// Windows spells programs with .exe in any case: PowerShell.EXE is powershell.
+export const interpreterOf = (name: string) => INTERPRETERS.find((program) => program.test(name.replace(/\.exe$/i, "")));
+
+export function rmRisk(args: readonly string[], cwd: Cwd) {
+  const targets: string[] = [];
+  let forced = false, operands = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!operands && arg === "--") operands = true;
+    else if (REDIRECT.test(arg)) { if (BARE_REDIRECT.test(arg)) index++; }
+    else if (!operands && arg.startsWith("-")) forced ||= /^-[a-zA-Z]*[rRf]/.test(arg) || computed(arg) || names(arg, "--recursive", "--force");
+    else targets.push(arg);
+  }
+  noteDeletion(targets, cwd);
+  // Removing scratch entries under the temp directory, or a named path inside the workspace, is routine; any other target still needs a person.
+  const routine = (target: string) => insideTemp(target) || inWorkspace(target, cwd);
+  if (forced && !(targets.length && targets.every(routine))) return "recursive or forced rm";
+  // An expansion or glob may become `-rf` or several paths when it runs.
+  if (targets.some((target) => computed(target) && !routine(target))) return "rm with computed arguments";
+  return undefined;
+}
+
+/** Git options whose value runs as a shell command, by subcommand. `glued` options take a value only when attached (`-Ocmd`, `--opt=cmd`). */
+const GIT_SHELL_OPTIONS: Readonly<Record<string, { short?: string; longs: readonly string[]; glued?: boolean }>> = {
+  rebase: { short: "x", longs: ["--exec"] },
+  difftool: { short: "x", longs: ["--extcmd"] },
+  grep: { short: "O", longs: ["--open-files-in-pager"], glued: true },
+  fetch: { longs: ["--upload-pack"] },
+  pull: { longs: ["--upload-pack"] },
+  clone: { short: "u", longs: ["--upload-pack"] },
+  "ls-remote": { longs: ["--upload-pack", "--exec"] },
+  push: { longs: ["--receive-pack", "--exec"] },
+};
+
+/** The values of the options of `sub` that run a command, in every form: `-x cmd`, `-xcmd`, `--opt=cmd`, `--opt cmd`, a unique `--opt` prefix. */
+export function gitShellValues(sub: string, rest: readonly string[]): string[] {
+  const spec = GIT_SHELL_OPTIONS[sub];
+  const values: string[] = [];
+  if (!spec) return values;
+  for (let index = 0; index < rest.length; index++) {
+    const arg = rest[index];
+    if (arg === "--") break;
+    if (arg.startsWith("--")) {
+      if (!names(arg, ...spec.longs)) continue;
+      const eq = arg.indexOf("=");
+      if (eq >= 0) values.push(arg.slice(eq + 1));
+      else if (!spec.glued && index + 1 < rest.length) values.push(rest[++index]);
+    } else if (spec.short && /^-[a-zA-Z]/.test(arg)) {
+      const at = arg.indexOf(spec.short, 1);
+      if (at < 0) continue;
+      if (at + 1 < arg.length) values.push(arg.slice(at + 1));
+      else if (!spec.glued && index + 1 < rest.length) values.push(rest[++index]);
+    }
+  }
+  return values;
+}
+
+/** True when the project at `cwd`, or a parent, installs the binary a package runner names, so it runs that copy. */
+export function installedBin(spec: string, cwd: Cwd): boolean {
+  // A path runs the project's file; `user/repo`, `github:x/y` or a URL is fetched.
+  if (/^(?:\.{1,2})?\//.test(spec)) return true;
+  // A scoped package is found by its own name: `@evil/tsc` is fetched even where `typescript` installs a `tsc`.
+  const scoped = /^@[^/]+\/[^/]+$/.test(spec);
+  if ((!scoped && spec.includes("/")) || spec.includes(":") || computed(spec)) return false;
+  // Installed only where it is installed in every directory the command may run in; an unknown one (`cd "$x"`) has none.
+  if (cwd.length !== 1) return cwd.length > 0 && cwd.every((dir) => installedBin(spec, [dir]));
+  if (!cwd[0]) return false;
+  for (let dir = cwd[0]; ; dir = dirname(dir)) {
+    if (existsSync(scoped ? join(dir, "node_modules", spec, "package.json") : join(dir, "node_modules", ".bin", spec))) return true;
+    if (dirname(dir) === dir) return false;
+  }
+}
+
+/** aws options whose next word is their value, so it is no operand. */
+const AWS_VALUED = /^--(?:region|profile|endpoint-url|output|query|acl|sse|sse-c|sse-kms-key-id|storage-class|exclude|include|cache-control|content-type|content-encoding|content-disposition|content-language|metadata|metadata-directive|expires|grants|website-redirect|source-region|page-size|cli-read-timeout|cli-connect-timeout|ca-bundle|color|expected-size|follow-symlinks|checksum-algorithm)$/;
+/** Cluster and cloud commands that change remote state, told by whole words so a quoted filter naming a verb passes. */
+export function remoteChange(name: string, args: readonly string[]) {
+  if (name === "kubectl" || name === "oc") {
+    const at = args.findIndex((arg, index) => KUBE_VERBS.has(arg) && !KUBE_VALUED.test(args[index - 1] ?? ""));
+    return at >= 0 && KUBE_CHANGE.has(args[at]) && !(args[at] === "rollout" && /^(?:status|history)$/.test(args[at + 1] ?? ""));
+  }
+  if (name === "helm") { const verb = args.find((arg, index) => HELM_VERBS.has(arg) && !KUBE_VALUED.test(args[index - 1] ?? "")); return verb !== undefined && HELM_CHANGE.has(verb); }
+  if (name === "gcloud") return args.some((arg) => GCLOUD_CHANGE.has(arg));
+  if (name === "aws") {
+    const s3 = args.indexOf("s3");
+    let verb: string | undefined, rest: readonly string[] = [];
+    if (s3 >= 0) {
+      for (let i = s3 + 1; i < args.length; i++) {
+        const arg = args[i];
+        if (arg.startsWith("-")) { if (AWS_VALUED.test(arg)) i++; continue; }
+        verb = arg;
+        rest = args.slice(i + 1);
+        break;
+      }
+    }
+    if (verb === "rm" || verb === "rb" || verb === "mv") return true;
+    // The destination is the last operand once the values of options like --region are set aside.
+    const operands = rest.filter((arg, index, list) => !arg.startsWith("-") && !AWS_VALUED.test(list[index - 1] ?? ""));
+    if ((verb === "cp" || verb === "sync") && operands.at(-1)?.startsWith("s3://")) return true;
+    return args.some((arg) => AWS_CHANGE.test(arg));
+  }
+  return false;
+}
+
+/** deno's subcommands that run code, so the first one is found past global options and their values (`deno -L debug eval x`). */
+const DENO_RUNS = new Set(["run", "eval", "install", "x", "repl", "serve", "test", "bench", "task", "compile"]);
+/** deno's words from its subcommand on; none when no word before a script operand is a subcommand. */
+export const denoArgs = (args: readonly string[]) => { const at = args.findIndex((arg) => DENO_RUNS.has(arg)); return at < 0 ? [] : args.slice(at); };
+/** The tails of a runner's words that may be the command it runs (`uv run git push` gives `git push`, `push`). */
+export function runnerTails(name: string, args: readonly string[]): (readonly string[])[] {
+  const runner = RUNNERS[name];
+  if (!runner) return [];
+  const sub = runner.includes("") ? 0 : args.findIndex((arg) => runner.includes(arg)) + 1;
+  if (sub === 0 && !runner.includes("")) return [];
+  const rest = unredirected(args.slice(sub));
+  return rest.map((_, index) => rest.slice(index));
+}
+/** Options of shells and interpreters that take the next word as their value (`-o pipefail`, `-W ignore`), so it is no script. */
+export const valuedOption = (program: string, word: string) => SHELLS.has(program) ? /^(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file|--emulate)$/.test(word)
+  : /^python/.test(program) ? /^-[a-zA-Z]*[WX]$/.test(word)
+  : /^(?:node|nodejs|bun)$/.test(program) ? /^(?:--input-type|-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--title|--env-file|--env-file-if-exists|--watch-path|--redirect-warnings|--disable-warning)$/.test(word)
+  : program === "perl" ? /^-[a-zA-Z]*I$/.test(word)
+  : program === "ruby" ? /^-[a-zA-Z]*[IrCEFx]$/.test(word)
+  : program === "php" ? /^-[a-zA-Z]*[cdz]$/.test(word)
+  : program === "lua" ? /^-[a-zA-Z]*l$/.test(word) : false;
+/** A shell's or interpreter's own options, before its script operand, and that operand (undefined when none). */
+export function ownOptions(program: string, args: readonly string[]) {
+  // deno's subcommand comes first: `deno run -` reads its input, `deno eval x` runs x.
+  if (program === "deno" && /^(?:run|eval)$/.test(denoArgs(args)[0] ?? "")) args = denoArgs(args).slice(1);
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--") return { options: args.slice(0, index), script: args[index + 1] };
+    if (arg === "-" || (!arg.startsWith("-") && !arg.startsWith("+"))) return { options: args.slice(0, index), script: arg };
+    if (valuedOption(program, arg)) index++;
+  }
+  return { options: args, script: undefined };
+}
+/** True when a shell or interpreter reads its code from its input: no script operand, or `-`, `/dev/stdin`, `sh -s`. */
+export function readsInput(words: readonly string[], program: string) {
+  const { options, script } = ownOptions(program, unredirected(words));
+  // An interpreter's long option this does not know may take the next word as its value (`node --icu-data-dir /tmp`).
+  const unknownValue = !SHELLS.has(program) && script !== undefined && /^--[^=]+$/.test(options.at(-1) ?? "");
+  // `.` and `source` need a file; with none they read nothing (`jq .` under a runner is jq's filter).
+  if ((program === "." || program === "source") && script === undefined) return false;
+  return unknownValue || script === undefined || script === "-" || /^(?:\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(posix.normalize(script)) || (SHELLS.has(program) && options.some((arg) => /^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg)));
+}
+
+/**
+ * What runs code in `words`, past any wrappers: a shell, an interpreter or a file run by its path, with the words after
+ * it, so `timeout 30 bash -s` gives bash and `-s`.
+ */
+export function codeRunner(command: readonly string[]): { reads: boolean; program: string; args: readonly string[]; scripts: readonly string[] } | undefined {
+  const peeled = peel(command);
+  if (peeled) {
+    const at = start(peeled.words), word = peeled.words[at], { scripts } = peeled;
+    // A wrapper's script (`flock f -c '...'`) runs code too, with the wrapper's input.
+    if (word === undefined) return scripts.length ? { reads: false, program: "sh", args: [], scripts } : undefined;
+    const name = baseName(word);
+    if (SHELLS.has(name) || interpreterOf(name)) return { reads: true, program: name, args: peeled.words.slice(at + 1), scripts };
+    // A runner (`docker exec -i box python3`) runs a later tail: the first that runs code is the runner's program.
+    // A runner's option value may look like a path (`docker exec -w /app box python3`).
+    const inners = runnerTails(name, peeled.words.slice(at + 1)).map(codeRunner).filter((inner) => inner !== undefined);
+    // An image or container named like an interpreter (`docker run node python3`) is no reader: one that reads its input wins.
+    const inner = inners.find((item) => item.reads && readsInput(item.args, item.program)) ?? inners.find((item) => item.reads) ?? inners[0];
+    if (inner) return inner;
+    return word.includes("/") || scripts.length ? { reads: false, program: name, args: peeled.words.slice(at + 1), scripts } : undefined;
+  }
+  // A wrapper option this does not know: any shell or interpreter word may be the program, else any path.
+  const words = unredirected(command), at = start(words);
+  const index = words.findIndex((word, position) => position >= at && (SHELLS.has(baseName(word)) || interpreterOf(baseName(word)) !== undefined));
+  if (index >= 0) return { reads: true, program: baseName(words[index]), args: words.slice(index + 1), scripts: [] };
+  const path = words.findIndex((word, position) => position > at && word.includes("/") && !word.startsWith("-") && !ASSIGNMENT.test(word));
+  return path >= 0 ? { reads: false, program: baseName(words[path]), args: words.slice(path + 1), scripts: [] } : undefined;
+}
+
+/**
+ * True when `words` runs code read from its input: a shell or interpreter reading it, or a script that does, given as a
+ * shell's `-c` text or a wrapper's (`bash -c sh`, `flock f -c 'python3'`), whose commands share that input.
+ */
+export function readsCode(words: readonly string[], depth = 0): boolean {
+  const runner = codeRunner(words);
+  if (!runner) return false;
+  if (depth > 8 || (runner.reads && readsInput(runner.args, runner.program))) return true;
+  return scriptsOf(runner).some((text) => lex(text, 0).commands.some((item) => readsCode(item.words, depth + 1)));
+}
+/** The shell scripts a code runner runs: a wrapper's (`flock f -c '...'`) and a shell's `-c` text. */
+function scriptsOf(runner: NonNullable<ReturnType<typeof codeRunner>>) {
+  const args = unredirected(runner.args);
+  // eval, watch, parallel and trap run their words as one script; ssh runs the words after its host.
+  if (/^(?:eval|watch|parallel|trap)$/.test(runner.program)) return [...runner.scripts, args.filter((arg) => !arg.startsWith("-")).join(" ")];
+  if (runner.program === "ssh") {
+    const operands = args.filter((arg, index) => !arg.startsWith("-") && !sshTakesValue(args[index - 1] ?? ""));
+    return [...runner.scripts, operands.slice(1).join(" ")];
+  }
+  const own = runner.reads && SHELLS.has(runner.program) ? ownOptions(runner.program, args) : undefined;
+  return [...runner.scripts, ...(own?.script !== undefined && own.options.some((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) ? [own.script] : [])];
+}
+/** True when `words` fetches from beyond this machine, itself or in a script it runs (`bash -c 'curl x'`). */
+export function fetches(words: readonly string[], depth = 0): boolean {
+  if (fetchesRemote(words)) return true;
+  // A runner's program (`uv run curl x`, `docker exec box curl x`) fetches the same as on its own.
+  const peeled = peel(words)?.words ?? words, at = start(peeled);
+  // A tail that is one word with spaces is a script (`nix-shell --run 'curl x'`).
+  const tailFetches = (tail: readonly string[]) => fetches(tail, depth + 1) || (/\s/.test(tail[0]) && lex(tail[0], 0).commands.some((item) => fetches(item.words, depth + 1)));
+  if (depth <= 8 && runnerTails(baseName(peeled[at] ?? ""), peeled.slice(at + 1)).some(tailFetches)) return true;
+  const runner = codeRunner(words);
+  return !!runner && (depth > 8 || scriptsOf(runner).some((text) => lex(text, 0).commands.some((item) => fetches(item.words, depth + 1))));
+}
+
+// The host must end at a port, a path or the end: `localhost:80@evil.com` names evil.com.
+const LOCAL_URL = /^(?:https?:\/\/)?(?:localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:[/?#]|$)/i;
+/**
+ * Options that make where a fetch goes unknowable from its words: curl's redirects (a local server may send it
+ * anywhere) and the files curl and wget read options or URLs from. A fetch with one is remote.
+ */
+const FETCH_UNKNOWN: Readonly<Record<string, { short: string; long: RegExp }>> = {
+  curl: { short: "LK:", long: /^--(?:location|location-trusted|follow|config|next)(?:=|$)/ },
+  wget: { short: "iBrmpH", long: /^--(?:input-file|base|config|execute|recursive|mirror|page-requisites|span-hosts)(?:=|$)/ },
+};
+const WGET_UNKNOWN = ["--input-file", "--base", "--config", "--execute", "--recursive", "--mirror", "--page-requisites", "--span-hosts"];
+/**
+ * curl and wget options whose value is no host (a file, a header, data, a number), so it is skipped. Any other option
+ * counts as a flag, and a word after it as an operand: a value taken for a host only makes a fetch look remote. Options
+ * whose value is a host (`--url`, `-x`, `--proxy`) are not here, so their value is an operand too.
+ */
+const FETCH_VALUED: Readonly<Record<string, { short: string; hostShort: string; long: ReadonlySet<string> }>> = {
+  // `hostShort` options take a value that names where to connect or what to fetch (`-xhttp://proxy`, wget's `-e`
+  // command, `-i` URL list, `-B` base URL, `-D` domains), so their value is an operand.
+  curl: { short: "AbcCdDeEFhHKmoPQrtTuUwXYyz", hostShort: "x", long: new Set(["--user-agent", "--cookie", "--cookie-jar", "--continue-at", "--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode", "--json", "--dump-header", "--referer", "--cert", "--cacert", "--capath", "--key", "--cert-type", "--key-type", "--pass", "--form", "--form-string", "--header", "--proxy-header", "--config", "--max-time", "--connect-timeout", "--output", "--output-dir", "--ftp-port", "--quote", "--range", "--upload-file", "--user", "--proxy-user", "--write-out", "--request", "--speed-limit", "--speed-time", "--time-cond", "--retry", "--retry-delay", "--retry-max-time", "--max-filesize", "--max-redirs", "--limit-rate", "--trace", "--trace-ascii", "--stderr", "--oauth2-bearer", "--etag-save", "--etag-compare", "--variable", "--create-file-mode", "--keepalive-time", "--expect100-timeout", "--happy-eyeballs-timeout-ms", "--parallel-max", "--netrc-file", "--ciphers", "--tls-max", "--pinnedpubkey", "--interface", "--local-port", "--unix-socket", "--abstract-unix-socket", "--aws-sigv4", "--hsts", "--alt-svc", "--url-query"]) },
+  wget: { short: "oaOPtTwQUARIXl", hostShort: "eiBD", long: new Set(["--output-file", "--append-output", "--output-document", "--directory-prefix", "--tries", "--timeout", "--wait", "--quota", "--user-agent", "--header", "--post-data", "--post-file", "--body-data", "--body-file", "--method", "--load-cookies", "--save-cookies", "--ca-certificate", "--ca-directory", "--certificate", "--private-key", "--user", "--password", "--http-user", "--http-password", "--accept", "--reject", "--level", "--limit-rate", "--dns-timeout", "--connect-timeout", "--read-timeout", "--max-redirect"]) },
+};
+/** Programs that fetch from another machine; only curl's and wget's local targets are told apart. */
+const FETCHERS = /^(?:curl|wget|http|https|xh|xhs|aria2c|scp|sftp|nc|ncat|netcat|socat)$/;
+/** A curl or wget, also under a wrapper, that may reach beyond this machine: every operand must be a clear localhost. */
+export function fetchesRemote(command: readonly string[]) {
+  const peeled = peel(command), words = peeled?.words ?? unredirected(command), at = start(words);
+  // Under a wrapper with an option not known, any curl or wget word may be the program.
+  const index = peeled ? (FETCHERS.test(baseName(words[at] ?? "")) ? at : -1) : words.findIndex((word, position) => position >= at && FETCHERS.test(baseName(word)));
+  if (index < 0) return false;
+  // Their options are not modelled: any use may fetch from anywhere.
+  if (!/^(?:curl|wget)$/.test(baseName(words[index]))) return true;
+  const program = baseName(words[index]), valued = FETCH_VALUED[program], unknown = FETCH_UNKNOWN[program], args = words.slice(index + 1), operands: string[] = [];
+  // wget follows redirects unless its last --max-redirect is 0, so a local address may still send it anywhere.
+  let redirects = program === "wget";
+  for (let position = 0; position < args.length; position++) {
+    const arg = args[position];
+    if (arg === "--") { operands.push(...args.slice(position + 1)); break; }
+    // wget takes a unique prefix of a long option (`--rec`), so a prefix of one of these counts.
+    if (unknown.long.test(arg) || (program === "wget" && /^--[\w-]{2,}/.test(arg) && WGET_UNKNOWN.some((option) => option.startsWith(arg.split("=")[0])))) return true;
+    if (arg.startsWith("--")) {
+      const equals = arg.indexOf("="), option = equals < 0 ? arg : arg.slice(0, equals);
+      if (valued.long.has(option)) {
+        const value = equals < 0 ? args[++position] : arg.slice(equals + 1);
+        if (program === "wget" && option === "--max-redirect") redirects = !/^0+$/.test(value ?? "");
+      }
+      else if (equals >= 0) operands.push(arg.slice(equals + 1));
+    } else if (arg.length > 1 && arg.startsWith("-")) {
+      for (let k = 1; k < arg.length; k++) {
+        if (unknown.short.includes(arg[k])) return true;
+        const host = valued.hostShort.includes(arg[k]);
+        if (!host && !valued.short.includes(arg[k])) continue;
+        const value = k + 1 < arg.length ? arg.slice(k + 1) : args[++position];
+        if (host && value !== undefined) operands.push(value);
+        break;
+      }
+    } else operands.push(arg);
+  }
+  if (redirects) return true;
+  return !(operands.length > 0 && operands.every((operand) => LOCAL_URL.test(operand)));
+}
+
+/** Short and long options of a writer whose value is a file it writes, or a directory it writes into. */
+const WRITER_FILES: Readonly<Record<string, readonly [string, readonly string[]]>> = { curl: ["o", ["--output"]], wget: ["O", ["--output-document"]] };
+const WRITER_DIRS: Readonly<Record<string, readonly [string, readonly string[]]>> = { tar: ["C", ["--directory"]], bsdtar: ["C", ["--directory"]], gtar: ["C", ["--directory"]], unzip: ["d", []], curl: ["", ["--output-dir"]], wget: ["P", ["--directory-prefix"]], cp: ["t", ["--target-directory"]], mv: ["t", ["--target-directory"]], ln: ["t", ["--target-directory"]], install: ["t", ["--target-directory"]] };
+/** Options of install and rsync that take the next word as their value, so it is no file operand. */
+const COPY_VALUED = { install: /^(?:--(?:suffix|target-directory|mode|owner|group)|-[a-zA-Z]*[StmogS])$/, rsync: /^(?:--(?:exclude|include|filter|exclude-from|include-from|files-from|rsh|port|bwlimit|backup-dir|suffix|compare-dest|copy-dest|link-dest|partial-dir|temp-dir|chmod|chown|usermap|groupmap|max-size|min-size|timeout|log-file|rsync-path|out-format|info|debug|iconv|password-file|read-batch|write-batch|only-write-batch|remote-option|block-size|max-delete|modify-window|checksum-choice|skip-compress|address|sockopts|stop-after|stop-at)|-[a-zA-Z]*[efMTBhP])$/ };
+/** The file operands of cp, mv, ln, install and rsync: the values of options such as -t, -m, -o and --exclude are no files. */
+export function copyOperands(name: string, args: readonly string[]) {
+  const valued = name === "install" ? COPY_VALUED.install : name === "rsync" ? COPY_VALUED.rsync : /^(?:--(?:suffix|target-directory)|-[a-zA-Z]*[St])$/;
+  const kept: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--") { kept.push(...args.slice(index + 1)); break; }
+    if (REDIRECT.test(arg)) { if (BARE_REDIRECT.test(arg)) index++; }
+    else if (valued.test(arg)) index++;
+    else if (!arg.startsWith("-")) kept.push(arg);
+  }
+  return kept;
+}
+/**
+ * The files `words` writes: its redirects wherever they stand, tee's files, a copy's or link's destination (and the
+ * source's name inside it, as `cp .zshrc ~` writes), `sed -i`'s files, a download's output; and the directories it
+ * writes into (`tar -C`, `unzip -d`, `cp -t`).
+ */
+export function writtenBy(words: readonly string[]): { files: string[]; dirs: string[] } {
+  const name = programOf(words), args = unredirected(words.slice(start(words) + 1));
+  const operands = args.filter((arg) => !arg.startsWith("-") && !REDIRECT.test(arg));
+  const files = words.flatMap((word, index) => { const output = OUTPUT.exec(word); return output ? [output[1] || (words[index + 1] ?? "")] : []; });
+  if (name === "tee") files.push(...operands);
+  if (name === "dd") files.push(...args.filter((arg) => arg.startsWith("of=")).map((arg) => arg.slice(3)));
+  const copied = /^(?:cp|mv|ln|install|rsync)$/.test(name) ? copyOperands(name, args) : operands;
+  // `tar -C`, `unzip -d`, `cp -t`, etc.
+  const tarReads = /^(?:bsd|g)?tar$/.test(name) && (/[ct]/.test(tarModes(args)) || args.some((arg) => names(arg, "--create", "--list"))) && !tarExtracts(args);
+  const file = WRITER_FILES[name], dir = tarReads ? undefined : WRITER_DIRS[name];
+  const dirs = dir ? optionValues(args, ...dir) : [];
+  if (/^(?:cp|mv|ln|install|rsync)$/.test(name)) {
+    if (dirs.length > 0 && name !== "rsync") {
+      for (const to of dirs) for (const from of copied) files.push(`${to.replace(/\/+$/, "")}/${baseName(from.replace(/\/+$/, ""))}`);
+    } else if (copied.length > 1) {
+      const to = copied.at(-1)!;
+      files.push(to, ...copied.slice(0, -1).map((from) => `${to}/${baseName(from.replace(/\/+$/, ""))}`));
+    }
+  }
+  // `sed -i` rewrites every file operand; the script is the first operand unless -e or -f gave it.
+  if (/^g?sed$/.test(name) && args.some((arg) => /^-[a-zA-Z]*i/.test(arg) || names(arg, "--in-place"))) files.push(...(args.some((arg) => /^-[a-zA-Z]*[ef]/.test(arg) || names(arg, "--expression", "--file")) ? operands : operands.slice(1)));
+  if (file) files.push(...optionValues(args, ...file));
+  // tar -f names the archive it creates or updates (`tar -cf out.tar .`, old style `tar cf out.tar .`); `-` is stdout.
+  if (/^(?:bsd|g)?tar$/.test(name) && !tarExtracts(args) && (/[cru]/.test(tarModes(args)) || args.some((arg) => names(arg, "--create", "--append", "--update")))) files.push(...optionValues(/^[a-zA-Z]+$/.test(args[0] ?? "") ? ["-" + args[0], ...args.slice(1)] : args, "f", ["--file"]).filter((target) => target !== "-"));
+  return { files, dirs };
+}
+/** tar's mode letters: the old-style first word (`cf`) and every cluster of short flags (`-v -cf`), but no archive name or value. */
+const tarModes = (args: readonly string[]) => args.filter((arg, index) => (index === 0 ? /^-?[a-zA-Z]+$/ : /^-[a-zA-Z]+$/).test(arg)).join("");
+const tarExtracts = (args: readonly string[]) => tarModes(args).includes("x") || args.some((arg) => names(arg, "--extract", "--get"));
+/** The script file `words` runs by name: a shell's or `source`'s file operand, or a program run by its path (`./a.sh`). */
+export function scriptFile(words: readonly string[]): string | undefined {
+  const peeled = peel(words)?.words;
+  if (!peeled) return undefined;
+  const at = start(peeled), word = peeled[at];
+  if (word === undefined) return undefined;
+  const name = baseName(word), args = unredirected(peeled.slice(at + 1));
+  if (SHELLS.has(name) || interpreterOf(name)) {
+    const { options, script } = ownOptions(name, args);
+    // The text of `sh -c './a.sh'` runs its own files; `sh < a.sh` runs the file it reads.
+    if (options.some((arg) => /^-[a-zA-Z]*c/.test(arg))) return lex(script ?? "", 0).commands.map((inner) => scriptFile(inner.words)).find((file) => file !== undefined);
+    return script ?? stdinFrom(peeled.slice(at + 1));
+  }
+  // A runner's path operand is the file it runs (`npx ./a.sh`).
+  if (/^(?:npx|bunx)$/.test(name)) return args.find((arg) => !arg.startsWith("-") && /^(?:\.{1,2})?\//.test(arg));
+  return word.includes("/") ? word : undefined;
+}
+
+/** curl's options that write a file or read options from one (`-o`, `-O`, `-J`, `-D`, `-c`, `-K`), so where its download goes is not the terminal. */
+const CURL_FILES = { short: "oOJDcK", long: ["--output", "--output-dir", "--remote-name", "--remote-name-all", "--remote-header-name", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii", "--stderr", "--etag-save", "--hsts", "--alt-svc", "--config", "--next", "--libcurl"] };
+/**
+ * True when a fetch's download reaches no other command: a curl that saves no file and whose output ends in /dev/null
+ * (`curl -s https://e/health > /dev/null`). Output left on stdout may still feed a pipe of an enclosing group
+ * (`{ curl x; } | sh`), so it counts.
+ * shortcut: only plain curl and its stdout redirect; `-o /dev/null`, wget and wrapped fetches still count as saved.
+ */
+export function discarded(fetch: Command) {
+  if (fetch.substituted || programOf(fetch.words) !== "curl") return false;
+  const args = fetch.words.slice(start(fetch.words) + 1);
+  let nowhere = false, options = true;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index], output = OUTPUT.exec(arg);
+    // An expansion may become `-o a.sh`.
+    if (computed(arg)) return false;
+    if (output) {
+      const target = output[1] || (args[++index] ?? ""), stdout = /^(?:1?|&)>/.test(arg);
+      // A dup (`2>&1`, `>&2`) writes no file; one of stdout sends the download to a stream another command may read.
+      if (/>&$/.test(arg.slice(0, arg.length - output[1].length)) && /^(?:\d+|-)$/.test(target)) { if (stdout) nowhere = false; }
+      else if (normalized(target) === "/dev/null") { if (stdout) nowhere = true; }
+      else return false;
+    } else if (REDIRECT.test(arg)) { if (BARE_REDIRECT.test(arg)) index++; }
+    else if (options && arg === "--") options = false;
+    else if (options && names(arg, ...CURL_FILES.long)) return false;
+    else if (options && /^-[^-]/.test(arg)) for (const c of arg.slice(1)) { if (CURL_FILES.short.includes(c)) return false; if (FETCH_VALUED.curl.short.includes(c)) break; }
+  }
+  return nowhere;
+}

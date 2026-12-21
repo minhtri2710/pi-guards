@@ -1,0 +1,286 @@
+/** Where a command writes or deletes: workspace, temp, home, system and metadata paths, and the per-check state riskOf keeps. */
+import { existsSync, readlinkSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
+import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SYSTEM_FILE, TOO_COMPLEX } from "./risk-reasons.ts";
+import { XARGS_INPUT, computed } from "./risk-shell.ts";
+
+/**
+ * The directories a command may run in: one normally, more after a `cd` whose scope (a subshell) the text does not
+ * show, and "" for one computed from an expansion, where nothing counts as installed.
+ */
+export type Cwd = readonly string[];
+/** `cwd` moved to `target`, as `cd` and `env -C` do. */
+export const moved = (cwd: Cwd, target: string): Cwd => computed(target) ? [""] : cwd.map((dir) => dir && resolve(dir, target.replace(/^~(?=\/|$)/, process.env.HOME ?? "~")));
+/**
+ * A write to a disk device, with a relative target resolved where the command runs. In an unknown directory a relative
+ * target counts when it is named like a disk.
+ * shortcut: the disk names are a list (sd*, nvme*, disk*, ...); a device of another name in an unknown directory passes.
+ */
+export const writesDevice = (written: string, cwd: Cwd) => {
+  const target = normalized(written);
+  if (target.includes(XARGS_INPUT) || DEVICE.test(target)) return true;
+  const resolved = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : "");
+  const targets = [...resolved.filter(Boolean), ...linked(resolved.filter((path) => path.startsWith("/")))];
+  if (targets.some((path) => DEVICE.test(path))) return true;
+  return !/^(?:\/|~|\$)/.test(target) && cwd.some((dir) => !dir && /(?:^|\/)(?:r?disk\d|sd[a-z]|hd[a-z]|nvme\d|vd[a-z]|xvd[a-z]|mmcblk\d|md\d|dm-\d|loop\d|k?mem$)/.test(target));
+};
+/** Where a symlink among the paths a command writes leads, for the paths it moves: a write goes through the link, so it is checked as its target. A path that cannot be resolved adds none (writesOutside asks for it). */
+const linked = (paths: readonly string[]) => paths.flatMap((path) => { try { const target = real(path); return target === path ? [] : [target]; } catch { return []; } });
+/** A write to a home config file, with a relative target resolved where the command runs; an unknown directory may be home. */
+// A target xargs reads from its input may be any file.
+export const writesHome = (written: string, cwd: Cwd) => {
+  const target = normalized(written);
+  if (target.includes(XARGS_INPUT)) return true;
+  // A path counts through the symlinks it follows: a link in the workspace to ~/.zshrc is not the workspace's own.
+  const own = (path: string) => { try { return path.startsWith("/") && ownWorkspace(real(path), check.workspace); } catch { return false; } };
+  if (homeConfig(target) && !own(target)) return true;
+  const named = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : "");
+  const paths = [...named.filter(Boolean), ...linked(named.filter((path) => path.startsWith("/")))];
+  if (paths.some((path) => homeConfig(path) && !own(path))) return true;
+  return !/^(?:\/|~|\$)/.test(target) && cwd.some((dir) => !dir && /^\.[^./]/.test(target));
+};
+/**
+ * `target` as the shell reaches it: `~` and `$HOME` expanded and `.`, `..` and doubled slashes folded, so
+ * `~/x/../.zshrc` is `~/.zshrc` and `//dev/sda` is `/dev/sda`.
+ * Symlinks are not followed here; writesHome and writesProtected follow them from the paths this gives.
+ */
+export const normalized = (target: string) => {
+  const home = process.env.HOME?.replace(/\/*$/, "");
+  return target && posix.normalize(home ? target.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, home) : target);
+};
+/**
+ * The always-ask reasons fileRisk gives the file a command writes at `written`, besides devices and home config: VCS
+ * metadata and Pi's project config, home startup items, and system directories.
+ */
+export function writesProtected(written: string, cwd: Cwd): string[] {
+  const target = normalized(written);
+  // A target xargs reads from its input may be any file; its home and device risks already say so.
+  if (target.includes(XARGS_INPUT)) return [];
+  const named = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : target);
+  const paths = [...named, ...linked(named.filter((path) => path.startsWith("/")))];
+  const reasons: string[] = [];
+  // Only the part the command names: a project that lives under a dot directory is not metadata itself.
+  // A relative target after `cd .git` is named by the directory it resolves to; the workspace itself is no metadata.
+  if (target.split("/").some(isMetadata) || paths.some((path) => (within(check.workspace, path) ? path.slice(check.workspace.length) : path).split("/").some(isMetadata))) reasons.push(METADATA_REASON);
+  if (paths.some((path) => homeRoots().some((home) => withinFolded(join(home, "Library"), path) && STARTUP_ITEM.test(path.slice(home.length + 1).split("/")[1] ?? "")))) reasons.push(SYSTEM_FILE);
+  // Wherever the command runs: running in /etc makes no system file the task's own.
+  else if (paths.some((path) => SYSTEM_DIR.test(path))) reasons.push(SYSTEM_FILE);
+  return reasons;
+}
+/** Every always-ask reason a write of `target` gives. */
+export const writeRisks = (target: string, cwd: Cwd) => [...(writesDevice(target, cwd) ? [DISK_SYSTEM] : []), ...(writesHome(target, cwd) ? [HOME_CONFIG] : []), ...writesProtected(target, cwd), ...(writesOutside(target, cwd) ? [OUTSIDE] : [])];
+/**
+ * A change to an existing file outside the workspace, the temp directories and any VCS repository: what the `edit` and
+ * `write` tools ask about, so the same change through `>`, `rm` or `mv` asks too. A relative target in an unknown
+ * directory passes, as does a computed one, which its own checks cover.
+ */
+export const writesOutside = (written: string, cwd: Cwd) => {
+  const target = normalized(written);
+  if (!target || computed(target)) return false;
+  const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
+  return cwd.some((dir) => {
+    if (!dir && !target.startsWith("/")) return false;
+    // A path that cannot be resolved (a link loop, no permission) is not known to be inside the workspace.
+    let file: string;
+    try { file = real(resolve(dir, target)); } catch { return true; }
+    return !file.startsWith("/dev/") && existsSync(file) && !within(check.workspace, file) && !temp.some((root) => root !== sep && within(root, file)) && !inRepo(file);
+  });
+};
+/**
+ * A path in the workspace is not home config, however hidden its parent: the rule has two exceptions, a workspace that
+ * contains home (home itself) and one that is a first-level hidden home directory (`~/.ssh`, `~/.config`).
+ */
+const ownWorkspace = (path: string, ws: string) => {
+  if (!ws || !withinFolded(ws, path)) return false;
+  if (!process.env.HOME) return true;
+  try {
+    const home = real(process.env.HOME);
+    return !withinFolded(ws, home) && !(withinFolded(home, ws) && /^\.[^/]*$/.test(ws.slice(home.length + 1)));
+  } catch {
+    return false;
+  }
+};
+/**
+ * HOME as written and with its symlinks resolved (/var is /private/var on macOS): a path that followed a link is
+ * spelled the resolved way, so both spellings are home.
+ */
+export const homeRoots = () => {
+  const home = process.env.HOME?.replace(/\/*$/, "");
+  if (!home) return [];
+  try { const resolved = real(home); return resolved === home ? [home] : [home, resolved]; } catch { return [home]; }
+};
+/** A hidden entry of the home directory: shell startup files, ssh keys, git and tool config read by later programs. */
+const homeConfig = (target: string) => {
+  // ~/.cache holds only what its programs can fetch or build again.
+  if (/^(?:~[\w.-]*|\$HOME|\$\{HOME\})\/\.(?!cache\/)/.test(target)) return true;
+  const candidate = FOLDS ? target.toLowerCase() : target;
+  return homeRoots().some((home) => {
+    const root = FOLDS ? home.toLowerCase() : home;
+    return candidate.startsWith(`${root}/.`) && !candidate.startsWith(`${root}/.cache/`);
+  });
+};
+/** A device a write can destroy: a disk, not a stream such as /dev/null or a terminal. */
+const DEVICE = /^\/dev\/(?!null$|zero$|u?random$|std(?:in|out|err)$|tty\w*$|fd\/)/;
+/** Simple commands checked per riskOf() call; nested shells and wrappers each check every tail, so this bounds the work. */
+export const BUDGET = 2_000;
+/** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, and `budget` the simple commands left to check. A /reload loads this file again, so a gate kept across it must see the same cell. */
+export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[] }));
+
+/**
+ * One path a deletion command (rm, find -delete, rsync --delete) removes, as the guard itself resolves it, for the models that judge the command.
+ * `path` is the real path (a glob's literal directory); `link` says a symlink below the top directory leads elsewhere; `why` says what could not be resolved.
+ */
+export type Target = { arg: string; path?: string; area: "workspace" | "temp" | "home" | "outside" | "unknown"; exists?: boolean; link?: true; why?: string };
+/** Most targets kept per command. */
+const MAX_TARGETS = 20;
+
+/**
+ * True for a direct child of the temp directory, named literally: removing it removes that entry, a symlink included,
+ * so nothing outside the temp directory is reached, whatever another command links meanwhile. `$TMPDIR` never counts:
+ * the same text may point it anywhere first, through quotes or a computed name.
+ */
+export function insideTemp(target: string) {
+  const temp = process.env.TMPDIR?.replace(/\/*$/, "/");
+  const roots = ["/tmp/", "/private/tmp/", ...(temp && temp !== "/" ? [temp] : [])];
+  const root = roots.find((prefix) => target.startsWith(prefix));
+  const rest = root === undefined ? "" : target.slice(root.length);
+  return rest !== "" && rest !== "." && rest !== ".." && !rest.includes("/") && !rest.includes("~") && !computed(rest);
+}
+
+/**
+ * True when every directory the command may run in resolves `target`, a literal path with no `..`, to a place inside the
+ * workspace that holds no VCS metadata. The workspace itself counts only with `root`. Links are followed, so one that leads
+ * out of the workspace is outside.
+ */
+export function inWorkspace(target: string, cwd: Cwd, root = false) {
+  const path = normalized(target);
+  if (!path || computed(path) || /^[^/]*:/.test(path) || path.split("/").includes("..") || cwd.length === 0) return false;
+  return cwd.every((dir) => {
+    if (!dir) return false;
+    let file: string;
+    try { file = real(resolve(dir, path)); } catch { return false; }
+    if (!ownWorkspace(file, check.workspace)) return false;
+    return file === check.workspace ? root : !file.slice(check.workspace.length + 1).split(sep).some(isMetadata);
+  });
+}
+
+const realRoots = (...paths: (string | undefined)[]) => paths.flatMap((path) => { try { return path ? [real(path)] : []; } catch { return []; } });
+function areaOf(path: string): Target["area"] {
+  if (withinFolded(check.workspace, path)) return "workspace";
+  if (realRoots("/tmp", process.env.TMPDIR).some((root) => root !== sep && withinFolded(root, path))) return "temp";
+  const home = process.env.HOME?.replace(/\/*$/, "");
+  if (home && [home, ...realRoots(home)].some((root) => withinFolded(root, path))) return "home";
+  return "outside";
+}
+/** `path` with its top directory resolved (/tmp is /private/tmp on macOS), so only a link below it counts as one. */
+const settled = (path: string) => { const [, top = "", ...rest] = path.split("/"); return join(real("/" + top), ...rest); };
+const sameFile = (a: string, b: string) => FOLDS ? a.toLowerCase() === b.toLowerCase() : a === b;
+
+/** True when `word`'s first computed component is only wildcards (`*`, `.*`, `?*`, `[a-z]*`) and `path`, its literal directory, is a temp root. */
+function wholeTempGlob(word: string, literal: string, path: string) {
+  const first = (literal === "." && !word.startsWith("./") ? word : word.slice(literal === "/" ? 1 : literal.length + 1)).split("/")[0];
+  return /^\.?(?:[*?]|\[[^\]]*\])+$/.test(first) && realRoots("/tmp", process.env.TMPDIR).some((root) => sameFile(root, path));
+}
+
+/** What deleting the word `arg` reaches, in each directory the command may run in. */
+function targetsOf(arg: string, cwd: Cwd): Target[] {
+  const word = normalized(arg);
+  if (!word) return [];
+  if (/[$`]/.test(word)) return [{ arg, area: "unknown", why: "expansion" }];
+  const glob = computed(word);
+  // A glob or brace word names what the shell finds in its literal directory: the part before the first computed component.
+  const literal = glob ? (() => { const cut = word.lastIndexOf("/", word.search(/[*?[]|\{[^}]*(?:,|\.\.)/)); return cut < 0 ? "." : cut === 0 ? "/" : word.slice(0, cut); })() : word;
+  return cwd.map((dir): Target => {
+    if (!dir) return { arg, area: "unknown", why: "directory unknown" };
+    try {
+      const lexical = resolve(dir, literal), path = real(lexical);
+      // A wildcard over a whole temp root reaches every program's temp files, so it is not routine cleanup.
+      if (glob) return wholeTempGlob(word, literal, path) ? { arg, area: "unknown", why: "glob over a whole top directory" } : { arg, path, area: areaOf(path), why: "glob" };
+      return { arg, path, area: areaOf(path), exists: existsSync(path), ...(sameFile(path, settled(lexical)) ? {} : { link: true as const }) };
+    } catch (error) { return { arg, area: "unknown", why: `unresolved: ${(error as NodeJS.ErrnoException).code ?? "error"}` }; }
+  });
+}
+export function addTarget(target: Target) {
+  if (check.targets.length < MAX_TARGETS && !check.targets.some((known) => JSON.stringify(known) === JSON.stringify(target))) check.targets.push(target);
+}
+/** Records what a deletion command removes; riskOf's walk calls it where it sees one, so the targets come from the same reading of the command. */
+export const noteDeletion = (words: readonly string[], cwd: Cwd) => { for (const word of words) for (const target of targetsOf(word, cwd)) addTarget(target); };
+
+/** Tools that change a file at `path`; `write` replaces it, `edit` replaces lines of it. */
+export const FILE_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
+/** Metadata whose files run code or steer later runs: VCS hooks and config, and Pi's project settings and MCP servers. */
+const METADATA = new Set([".git", ".jj", ".hg", CONFIG_DIR_NAME]);
+// macOS paths ignore case: `/ETC`, `~/library/launchagents` and `.GIT` name the same files.
+export const FOLDS = process.platform === "darwin";
+const isMetadata = (part: string) => METADATA.has(part) || (FOLDS && [...METADATA].some((name) => name.toLowerCase() === part.toLowerCase()));
+const STARTUP_ITEM = new RegExp("^(?:LaunchAgents|LaunchDaemons|StartupItems)$", FOLDS ? "i" : "");
+const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.toLowerCase(), child.toLowerCase()) : within(parent, child);
+// /var/folders holds each user's temp and cache directories, not system files.
+const SYSTEM_DIR = new RegExp(String.raw`^\/(?:etc|bin|sbin|usr|opt|var(?!\/folders\/)|boot|lib\w*|System|Library|Applications|private\/(?:etc|var(?!\/folders\/)))(?:\/|$)`, FOLDS ? "i" : "");
+
+/** Errors that say a path (or a directory above it) does not exist, as opposed to one that cannot be read. */
+const MISSING = new Set(["ENOENT", "ENOTDIR"]);
+/**
+ * The real path of a target, following symlinks of the part that exists, a dangling one included (a write through it
+ * creates its target); the rest is appended as written. Any other failure (a loop, no permission) throws: such a path
+ * is never taken for the plain path it is spelled as.
+ */
+export function real(target: string, links = 0): string {
+  try { return realpathSync(target); } catch (error) {
+    if (!MISSING.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    let link: string | undefined;
+    try { link = readlinkSync(target); } catch (inner) { if (!MISSING.has((inner as NodeJS.ErrnoException).code ?? "") && (inner as NodeJS.ErrnoException).code !== "EINVAL") throw inner; }
+    if (link !== undefined) {
+      if (links >= 40) throw Object.assign(new Error("too many symbolic links"), { code: "ELOOP" });
+      return real(resolve(dirname(target), link), links + 1);
+    }
+    const parent = dirname(target);
+    return parent === target ? target : join(real(parent, links), basename(target));
+  }
+}
+
+/** The path a file tool reaches, as Pi resolves it: `@` and `~` expanded, Unicode spaces normalized, a `file://` URL read, relative to `cwd`. */
+export function toolPath(path: string, cwd: string): string {
+  let value = path.replace(/^@/, "").replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+  if (/^file:\/\//i.test(value)) value = fileURLToPath(value);
+  const home = process.env.HOME || homedir();
+  if (home && (value === "~" || value.startsWith("~/"))) value = join(home, value.slice(2));
+  return real(resolve(cwd, value));
+}
+
+const within = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname(dir)) { if ([".git", ".jj", ".hg"].some((name) => existsSync(join(dir, name)))) return true; if (dirname(dir) === dir) return false; } };
+
+/**
+ * Why an `edit` or `write` of `path` needs a person's approval, or undefined when it does not. Inside the workspace,
+ * a temp directory, a VCS repository or as a new file (it only adds content) a change can be undone or is the task's
+ * own; VCS metadata, Pi's project config, home config, and system or startup files always ask, wherever they are.
+ * Symlinks are followed, so a link inside the workspace to a file outside it counts as outside.
+ */
+export function fileRisk(tool: string, path: string, directory?: string): string | undefined {
+  if (!FILE_TOOLS.has(tool) && tool !== "generate_image") return undefined;
+  let cwd: string;
+  let file: string;
+  let home: string | undefined;
+  try {
+    cwd = real(resolve(directory ?? process.cwd()));
+    file = toolPath(path, cwd);
+    home = process.env.HOME ? real(process.env.HOME) : undefined;
+  } catch { return TOO_COMPLEX; }
+  // The always-ask system and startup files first: `/etc/.git/config` is a system file before it is metadata.
+  if (home && withinFolded(join(home, "Library"), file) && STARTUP_ITEM.test(file.slice(home.length + 1).split(sep)[1] ?? "")) return SYSTEM_FILE;
+  // Before the workspace: Pi running in /etc makes no system file the task's own.
+  if (DEVICE.test(file)) return DISK_SYSTEM;
+  if (SYSTEM_DIR.test(file)) return SYSTEM_FILE;
+  if (file.split(sep).some(isMetadata)) return METADATA_REASON;
+  if (home && withinFolded(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "") && !ownWorkspace(file, cwd)) return HOME_CONFIG;
+  const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
+  if (temp.some((dir) => dir !== sep && within(dir, file)) || within(cwd, file)) return undefined;
+  if (file.split(sep).some((part) => /^\.[^.]/.test(part))) return EDIT_HIDDEN;
+  if ((tool !== "generate_image" && inRepo(file)) || (tool === "write" && !existsSync(file))) return undefined;
+  return tool === "generate_image" ? IMAGE_OUTSIDE : EDIT_OUTSIDE;
+}

@@ -1,6 +1,7 @@
 import type { ClassifierApi, ClassifierContext, ClassifierModel, ClassifierResult } from "@earendil-works/pi-ai";
 import type { RecordUsage } from "./agent.ts";
-import { ALWAYS_ASK, type Target } from "./risk.ts";
+import { ALWAYS_ASK } from "./risk-reasons.ts";
+import type { Target } from "./risk-paths.ts";
 
 /**
  * Jev's probability of `allow` needed to run without asking unless pi-guards.json sets `decisionThreshold`. Measured 2026-11-27:

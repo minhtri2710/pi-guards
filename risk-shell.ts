@@ -1,0 +1,495 @@
+/** Shell text as simple commands: the lexer, and the helpers that read a command's words, wrappers and redirections. */
+/** One simple command: its words with quotes removed, the heredoc bodies it reads, whether `|` feeds it, and whether it runs inside a substitution, whose output another command reads. */
+export type Command = { words: string[]; heredocs: string[]; piped: boolean; substituted?: true };
+
+/**
+ * Programs that run the command in their later words, as `xargs kill` or `timeout 5 rm -rf x`, with their options:
+ * `flags` and `long` take no value, `valued` and `longValued` take the rest of the word or the next one, `glued` take
+ * only the rest of the word (`xargs -eEOF`, `-i{}`), `longOptional` take a value only after `=`, `writes` name the
+ * options whose value is a file the wrapper writes (`time -o`), `positional`
+ * words (a duration, a lock file, a CPU mask) come before the command, and `script` names the valued options whose value
+ * is a shell command. The command is then found exactly; an option not listed makes every tail count as the command.
+ */
+type WrapperSpec = { flags?: string; valued?: string; glued?: string; long?: readonly string[]; longValued?: readonly string[]; longOptional?: readonly string[]; positional?: number; script?: readonly string[]; writes?: readonly string[] };
+const WRAPPER_SPECS: Readonly<Record<string, WrapperSpec>> = {
+  env: { flags: "i0v", valued: "auCSPL", long: ["--ignore-environment", "--null", "--debug", "--list-signal-handling"], longValued: ["--argv0", "--unset", "--chdir", "--split-string"], longOptional: ["--block-signal", "--default-signal", "--ignore-signal"] },
+  nice: { valued: "n", longValued: ["--adjustment"] },
+  nohup: {},
+  timeout: { flags: "fpv", valued: "sk", long: ["--foreground", "--preserve-status", "--verbose"], longValued: ["--signal", "--kill-after"], positional: 1 },
+  exec: { flags: "cl", valued: "a" },
+  command: { flags: "pvV" },
+  builtin: {},
+  time: { flags: "plaqvh", valued: "fo", long: ["--portability", "--append", "--verbose", "--quiet"], longValued: ["--format", "--output"], writes: ["o", "--output"] },
+  stdbuf: { valued: "ioe", longValued: ["--input", "--output", "--error"] },
+  ionice: { flags: "t", valued: "cnpPu", long: ["--ignore"], longValued: ["--class", "--classdata", "--pid", "--pgid", "--uid"] },
+  caffeinate: { flags: "dimsu", valued: "tw" },
+  setsid: { flags: "cfw", long: ["--ctty", "--fork", "--wait"] },
+  flock: { flags: "sxeunoF", valued: "Ewc", long: ["--shared", "--exclusive", "--unlock", "--nonblock", "--nb", "--close", "--no-fork", "--fcntl", "--verbose"], longValued: ["--timeout", "--wait", "--conflict-exit-code", "--command"], positional: 1, script: ["c", "--command"] },
+  unbuffer: { flags: "p" },
+  taskset: { flags: "apc", long: ["--all-tasks", "--pid", "--cpu-list"], positional: 1 },
+  chrt: { flags: "abdefimoprRv", valued: "TPD", long: ["--all-tasks", "--batch", "--deadline", "--ext", "--fifo", "--idle", "--max", "--other", "--pid", "--rr", "--reset-on-fork", "--verbose"], longValued: ["--sched-runtime", "--sched-period", "--sched-deadline"], positional: 1 },
+  busybox: {},
+  toybox: {},
+  xargs: { flags: "0rtpxo", valued: "ILnPsEdaRSJ", glued: "eil", long: ["--null", "--no-run-if-empty", "--verbose", "--interactive", "--exit", "--open-tty", "--show-limits"], longOptional: ["--replace", "--eof"], longValued: ["--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--max-lines", "--process-slot-var"] },
+};
+export const WRAPPERS: ReadonlySet<string> = new Set(Object.keys(WRAPPER_SPECS));
+const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "coproc"]);
+// `+=` appends, and is an assignment prefix as `=` is.
+export const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
+export const REDIRECT = /^(?:\d*|&)[<>]/;
+/** Marks a word holding a substitution's output, which nobody can read before it runs. */
+export const SUBSTITUTED = "$()";
+/** Marks a word that only looks like a redirect because of quoting (`'>~/.bashrc'`), so it stays data. */
+export const LITERAL = "\u0001";
+/** An output redirect word, alone (`>`) or holding its target (`2>/dev/sda`): `>`, `>>`, `>|`, `&>`, `>&`, `<>`. */
+export const OUTPUT = /^(?:\d*|&)(?:>>?(?:&[|!]?|[|!])?|<>)(.*)$/;
+
+/**
+ * Splits shell text into simple commands, at `; & | ( )`, newlines, `$(...)`, `<(...)` and backticks. Quotes and heredoc
+ * bodies become words or bodies of their command, never commands; substitutions inside double quotes and unquoted
+ * heredocs still run, so they are commands of their own, and the word holding one reads `$()`. `closed` is false when
+ * a quote, substitution or heredoc never ends.
+ */
+export function lex(s: string, from: number, until?: ")", spans?: [number, number][]): { commands: Command[]; end: number; closed: boolean; complex: boolean } {
+  const commands: Command[] = [], nested: Command[] = [];
+  const pending: { delimiter: string; strip: boolean; expand: boolean; into: string[] }[] = [];
+  let words: string[] = [], heredocs: string[] = [], word: string | undefined, piped = false, closed = true, depth = 0, complex = false;
+  // Whether the word so far began quoted or escaped: a quoted `>` is data, so its word is marked LITERAL, and an unquoted
+  // `<` or `>` after it starts a redirect of its own (`''>x`, `"2">x`).
+  let literal = false;
+  // Groups opened as a pipe's reader: every command in them may read that pipe, `( true; sh )` and `{ true; sh; }`.
+  const groups: boolean[] = [];
+  // Depths at which a `case` is open: a `)` at that depth ends a pattern, it closes no substitution or subshell.
+  const cases: number[] = [];
+  const atStart = () => words.every((item) => KEYWORDS.has(item));
+  const grouped = () => groups.includes(true);
+  const quoting = () => { if (/^(?:\d*|&)$/.test(word ?? "")) literal = true; };
+  const endWord = () => { if (word !== undefined && !literal && atStart()) { if (word === "case") cases.push(depth); else if (word === "esac") cases.pop(); } if (word !== undefined) words.push(literal && REDIRECT.test(word) ? LITERAL + word : word); word = undefined; literal = false; };
+  const endCommand = (nextPiped = false) => {
+    endWord();
+    const empty = !words.length && !heredocs.length;
+    if (!empty) {
+      commands.push({ words, heredocs, piped });
+      // A compound command reading a pipe passes it to every command in it, as a group does.
+      if (/^(?:\{|if|while|until|for|select|case)$/.test(words[0])) groups.push(piped);
+      if (/^(?:\}|fi|done|esac)$/.test(words[0])) groups.pop();
+    }
+    // A line ending in `|` continues the pipeline on the next line.
+    const continued = empty && piped;
+    words = []; heredocs = []; piped = nextPiped || continued || grouped();
+  };
+  const take = (inner: { commands: Command[]; closed: boolean; complex: boolean }) => { for (const item of inner.commands) item.substituted = true; nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; };
+  // `$(...)` in `text` from `start`, the index after `$(`: returns the index of its `)`.
+  const paren = (text: string, start: number) => { const inner = lex(text, start, ")", text === s ? spans : undefined); take(inner); return inner.end; };
+  // A backtick substitution, as the shell reads it: `\\`, `` \` `` and `\$` (and `\"` inside double quotes) unescaped.
+  const tick = (text: string, start: number, quoted: boolean) => {
+    let end = start, raw = "";
+    // Where each character of `raw` stands in `text`, to place the comments found in it.
+    const where: number[] = [];
+    for (; end < text.length && text[end] !== "`"; end++) {
+      if (text[end] === "\\" && (/[\\`$]/.test(text[end + 1] ?? "") || (quoted && text[end + 1] === '"'))) raw += text[++end];
+      else raw += text[end];
+      where.push(end);
+    }
+    if (end >= text.length) closed = false;
+    const inner: [number, number][] | undefined = text === s && spans ? [] : undefined;
+    take(lex(raw, 0, undefined, inner));
+    for (const [from, to] of inner ?? []) spans!.push([where[from], to < raw.length ? where[to] : end]);
+    return end;
+  };
+  const add = (text: string) => { word = `${word ?? ""}${text}`; };
+  // The body of a double-quoted string from `start`, after its opening quote, into `word`; the index of the closing quote.
+  const dquote = (start: number): number => {
+    let j = start, end: number;
+    for (; j < s.length && s[j] !== '"'; j++) {
+      if (s[j] === "\\") { if (s[j + 1] !== "\n") add(s[j + 1] ?? ""); j++; }
+      else if (s[j] === "$" && (end = dollar(j, true)) >= 0) j = end;
+      else if (s.startsWith("$(", j)) { j = paren(s, j + 2); add(SUBSTITUTED); }
+      else if (s[j] === "`") { j = tick(s, j + 1, true); add(SUBSTITUTED); }
+      else add(s[j]);
+    }
+    if (j >= s.length) closed = false;
+    return j;
+  };
+  // `${...}` from `start`, into `word`: a `"` in it opens a string of its own, even inside double quotes, and `'` quotes only outside them. The index of its `}`.
+  const braced = (start: number, inQuotes: boolean): number => {
+    add("${");
+    let j = start + 2, end: number;
+    for (; j < s.length; j++) {
+      const d = s[j];
+      if (d === "}") { add(d); return j; }
+      if (d === "\\") { if (s[j + 1] !== "\n") add(s[j + 1] ?? ""); j++; }
+      else if (d === '"') j = dquote(j + 1);
+      else if (d === "'" && !inQuotes) {
+        const close = s.indexOf("'", j + 1);
+        if (close < 0) { closed = false; add(s.slice(j + 1)); return s.length; }
+        add(s.slice(j + 1, close)); j = close;
+      }
+      else if (d === "$" && (end = dollar(j, inQuotes)) >= 0) j = end;
+      else if (s.startsWith("$(", j)) { j = paren(s, j + 2); add(SUBSTITUTED); }
+      else if (d === "`") { j = tick(s, j + 1, inQuotes); add(SUBSTITUTED); }
+      else add(d);
+    }
+    closed = false;
+    return j;
+  };
+  // An arithmetic expression, from the index after its opener: `((...))` and `$((...))` (kind "("), or `$[...]` (kind "["). `<<` shifts there and
+  // starts no heredoc, and only its substitutions run, so they alone become commands. The index of its last character; -1,
+  // with nothing taken, when it is none (`((a); b)` is two subshells).
+  const arithmetic = (from: number, kind: "(" | "["): number => {
+    const mark = nested.length, wasClosed = closed, wasComplex = complex, saved = word;
+    const close = kind === "(" ? ")" : "]";
+    let level = 0;
+    for (let j = from, end = -1; j < s.length; j++) {
+      const d = s[j];
+      if (d === "\\") j++;
+      else if (d === "'") { const quote = s.indexOf("'", j + 1); if (quote < 0) break; j = quote; }
+      else if (d === '"') { j = dquote(j + 1); if (j >= s.length) break; }
+      else if (d === "$" && (end = dollar(j, false)) >= 0) j = end;
+      else if (s.startsWith("$(", j)) j = paren(s, j + 2);
+      else if (d === "`") j = tick(s, j + 1, false);
+      else if (d === kind) level++;
+      else if (d === close) {
+        if (level) level--;
+        else if (kind === "[" || s[j + 1] === ")") { word = saved; return kind === "[" ? j : j + 1; }
+        else break;
+      }
+    }
+    nested.length = mark; closed = wasClosed; complex = wasComplex; word = saved;
+    return -1;
+  };
+  // A `$((`, `$[` or `${` at `j`, into `word`: the index of its last character, or -1 when none starts there.
+  const dollar = (j: number, inQuotes: boolean): number => {
+    const end = s.startsWith("$((", j) ? arithmetic(j + 3, "(") : s.startsWith("$[", j) ? arithmetic(j + 2, "[") : s.startsWith("${", j) ? braced(j, inQuotes) : -1;
+    if (end >= 0 && !s.startsWith("${", j)) add(SUBSTITUTED);
+    return end;
+  };
+  let i = from, at = -1;
+  for (; i < s.length; i++) {
+    const c = s[i];
+    if (c === ")" && cases.length && cases.at(-1) === depth && !(word === "esac" && atStart())) { endCommand(); piped = grouped(); continue; }
+    if (c === until && depth === 0) { endCommand(); return { commands: [...commands, ...nested], end: i, closed, complex }; }
+    if (c === "\\") { if (s[i + 1] !== "\n") { quoting(); word = `${word ?? ""}${s[i + 1] ?? ""}`; } i++; }
+    else if (c === "'") {
+      quoting();
+      const end = s.indexOf("'", i + 1);
+      if (end < 0) { closed = false; word = `${word ?? ""}${s.slice(i + 1)}`; i = s.length; }
+      else { word = `${word ?? ""}${s.slice(i + 1, end)}`; i = end; }
+    } else if (c === "$" && s[i + 1] === "'") {
+      quoting();
+      // ANSI-C quoting: an escape may spell any text, so a body with one keeps a `$` and counts as an expansion.
+      let end = i + 2;
+      while (end < s.length && s[end] !== "'") end += s[end] === "\\" ? 2 : 1;
+      if (end >= s.length) closed = false;
+      const body = s.slice(i + 2, end);
+      word = `${word ?? ""}${body.includes("\\") ? `$${body}` : body}`;
+      i = end;
+    } else if (c === "$" && s[i + 1] === '"') continue;
+    else if (c === '"') {
+      quoting();
+      word ??= "";
+      i = dquote(i + 1);
+    } else if (c === "$" && (at = dollar(i, false)) >= 0) i = at;
+    // A `((` where a command starts is an arithmetic command, `for ((;;))` a loop's.
+    else if (c === "(" && s[i + 1] === "(" && word === undefined && (atStart() || (words.length === 1 && words[0] === "for")) && (at = arithmetic(i + 2, "(")) >= 0) { word = "(("; i = at; }
+    else if ((c === "$" || c === "<" || c === ">") && s[i + 1] === "(") {
+      // `>(...)` reads what its command writes there, as a pipe's reader does.
+      const first = nested.length;
+      i = paren(s, i + 2);
+      if (c === ">") for (const item of nested.slice(first)) item.piped = true;
+      word = `${word ?? ""}${SUBSTITUTED}`;
+    }
+    else if (c === "`") { i = tick(s, i + 1, false); word = `${word ?? ""}${SUBSTITUTED}`; }
+    else if (c === "#" && word === undefined) { const end = s.indexOf("\n", i); spans?.push([i, end < 0 ? s.length : end]); i = (end < 0 ? s.length : end) - 1; }
+    // A here-string's word is its body: `<<<` stands alone, so the body is the next word, as the shell reads it. A
+    // number before it is the fd it feeds (`3<<<x`), so it is no word of its own.
+    else if (s.startsWith("<<<", i)) {
+      if (word !== undefined && !literal && /^\d+$/.test(word)) { words.push(`${word}<<<`); word = undefined; } else { endWord(); words.push("<<<"); }
+      i += 2;
+    }
+    else if (c === "<" && s.startsWith("<<", i)) {
+      const match = heredocDelimiter(s, i + 2);
+      if (!match) { word = `${word ?? ""}<<`; i++; continue; }
+      // A number before it is the fd it feeds (`3<<EOF`), no word of its own; the body is still checked as input.
+      if (word !== undefined && !literal && /^\d+$/.test(word)) word = undefined;
+      endWord();
+      // A delimiter that is no plain word (`'E O F'`, `$x`) may end the body where this cannot tell.
+      complex ||= !match.simple;
+      // Any quoting in the delimiter word keeps the body literal; otherwise it expands.
+      pending.push({ delimiter: match.delimiter, strip: match.strip, expand: !match.quoted, into: heredocs });
+      i = match.end - 1;
+    } else if (c === "\n") {
+      endCommand();
+      let position = i + 1;
+      for (const heredoc of pending.splice(0)) {
+        const lines: string[] = [];
+        let ended = false;
+        while (position < s.length && !ended) {
+          const newline = s.indexOf("\n", position), lineEnd = newline < 0 ? s.length : newline;
+          const line = s.slice(position, lineEnd);
+          position = lineEnd + 1;
+          if ((heredoc.strip ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) ended = true;
+          else lines.push(line);
+        }
+        closed &&= ended;
+        const body = lines.join("\n");
+        if (heredoc.expand) for (let k = 0; k < body.length; k++) {
+          if (body[k] === "\\") k++;
+          else if (body.startsWith("$(", k)) k = paren(body, k + 2);
+          else if (body[k] === "`") k = tick(body, k + 1, false);
+        }
+        heredoc.into.push(body);
+      }
+      i = position - 1;
+    } else if (c === "&" && ((word !== undefined && !literal && /^(?:\d*|&)[<>]+$/.test(word)) || s[i + 1] === ">")) {
+      // `&>` and `&>>` start a redirect, so they end the word before them, as in `sh&>/dev/null`. The word, not the
+      // previous character, tells `>&`, so a backslash-newline between them still joins them.
+      if (s[i + 1] === ">" && !(word !== undefined && /[<>]$/.test(word))) endWord();
+      word = `${word ?? ""}${c}`;
+    }
+    // `>|` writes over a file, as `>` does, and zsh's `>&|` writes both streams; neither is a pipe.
+    else if (c === "|" && word !== undefined && !literal && /^(?:\d*|&)>>?&?$/.test(word)) word += c;
+    // zsh's `>!` and `>&!` write over a file as `>|` does; `!` ends no word, so only the redirect word is checked here.
+    else if (c === "!" && word !== undefined && !literal && /^(?:\d*|&)>>?&?$/.test(word)) word += c;
+    else if (c === "|") { const pipe = s[i + 1] !== "|"; if (s[i + 1] === "|" || s[i + 1] === "&") i++; endCommand(pipe); }
+    else if (c === "(") { depth++; const reads: boolean = piped && !words.length && word === undefined; endCommand(); groups.push(reads); piped = piped || reads || grouped(); }
+    else if (c === ")") { depth = Math.max(0, depth - 1); endCommand(); groups.pop(); piped = grouped(); }
+    else if (c === ";" || c === "&") { if (s[i + 1] === c) i++; endCommand(); }
+    else if (c === " " || c === "\t") endWord();
+    // `<` and `>` end the word before them, as in `sh>/dev/null`, unless it is the redirect's own fd or operator.
+    else if ((c === "<" || c === ">") && word !== undefined && (literal || !/^(?:\d*|&)(?:[<>]+&?)?$/.test(word))) { endWord(); word = c; }
+    else word = `${word ?? ""}${c}`;
+  }
+  endCommand();
+  if (until || pending.length) closed = false;
+  for (const heredoc of pending) heredoc.into.push("");
+  return { commands: [...commands, ...nested], end: i, closed, complex };
+}
+
+/** Where the comments of `command` stand, as [from, to) index pairs; each ends before its newline. */
+export function commentSpans(command: string): [number, number][] {
+  const spans: [number, number][] = [];
+  lex(command, 0, undefined, spans);
+  return spans;
+}
+
+/**
+ * The heredoc delimiter word after `<<` at `at`, read as the shell reads a word: quotes and escapes removed, up to an
+ * unquoted blank or operator. `simple` when it is a plain word, quoted or not; undefined when no word follows.
+ */
+function heredocDelimiter(s: string, at: number): { delimiter: string; strip: boolean; quoted: boolean; simple: boolean; end: number } | undefined {
+  const strip = s[at] === "-";
+  let j = strip ? at + 1 : at, delimiter = "", quoted = false, simple = true;
+  while (s[j] === " " || s[j] === "\t") j++;
+  const begin = j;
+  for (; j < s.length && !/[\s<>;&|()]/.test(s[j]); j++) {
+    const c = s[j];
+    if (c === "\\") { quoted = true; if (s[j + 1] === undefined || s[j + 1] === "\n") simple = false; delimiter += s[++j] ?? ""; }
+    else if (c === "'" || c === '"') {
+      quoted = true;
+      const close = s.indexOf(c, j + 1);
+      if (close < 0) { simple = false; delimiter += s.slice(j + 1); j = s.length; break; }
+      const inner = s.slice(j + 1, close);
+      if (c === '"' && /[$`\\]/.test(inner)) simple = false;
+      delimiter += inner;
+      j = close;
+    } else { if (c === "$" || c === "`") simple = false; delimiter += c; }
+  }
+  if (j === begin) return undefined;
+  return { delimiter, strip, quoted, simple: simple && /^[\w.@%+:,\/=!-]+$/.test(delimiter), end: j };
+}
+
+/** A redirect operator whose target is the next word, as `>` in `> out.txt`. */
+export const BARE_REDIRECT = /^(?:\d*|&)[<>]+(?:&[|!]?|[|!])?$/;
+export const start = (words: readonly string[]) => {
+  let index = 0;
+  while (index < words.length) {
+    const word = words[index];
+    // `function name { ... }` declares, and its body runs where it is called.
+    if (word === "function") index += 2;
+    // A redirect may stand before the program, as `2>/dev/null git push`.
+    else if (REDIRECT.test(word)) index += BARE_REDIRECT.test(word) ? 2 : 1;
+    // `{fd}>file` names the descriptor it opens; `coproc NAME { ... }` names the coprocess.
+    else if (/^\{\w+\}$/.test(word) && REDIRECT.test(words[index + 1] ?? "")) index++;
+    else if (word === "coproc" && words[index + 2] === "{") index += 2;
+    else if (KEYWORDS.has(word) || ASSIGNMENT.test(word)) index++;
+    else break;
+  }
+  return index;
+};
+export const baseName = (word: string) => word.replace(/^.*\//, "");
+/** `words` without redirects and their targets, so a `2> /dev/null` reads as no operand. */
+export const unredirected = (words: readonly string[]) => {
+  const kept: string[] = [];
+  for (let index = 0; index < words.length; index++) {
+    if (REDIRECT.test(words[index])) { if (BARE_REDIRECT.test(words[index])) index++; }
+    else kept.push(words[index]);
+  }
+  return kept;
+};
+/**
+ * Words as `env -S` splits its text: at unquoted blanks and `\_`, with quotes and backslash escapes, and no `;` or `|`
+ * of the shell's. A word starting with an unescaped `#`, or a `\c`, ends the text; `${NAME}` keeps its `$`, so the word
+ * counts as computed.
+ */
+function splitWords(value: string) {
+  const words: string[] = [], text = value.replaceAll(LITERAL, "");
+  let word: string | undefined, quote = "";
+  const ESCAPES: Record<string, string> = { f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "#": "#", $: "$", '"': '"', "'": "'", "\\": "\\" };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i], next = text[i + 1];
+    if (quote === "'") { if (c === "'") quote = ""; else if (c === "\\" && (next === "'" || next === "\\")) word += text[++i]; else word += c; continue; }
+    if (c === "\\" && next !== undefined) {
+      i++;
+      if (next === "c" && !quote) break;
+      if (next === "_") { if (quote) word = (word ?? "") + " "; else { if (word !== undefined) words.push(word); word = undefined; } continue; }
+      word = (word ?? "") + (ESCAPES[next] ?? next);
+      continue;
+    }
+    if (quote === '"') { if (c === '"') quote = ""; else word += c; continue; }
+    if (c === "'" || c === '"') { quote = c; word ??= ""; }
+    else if (/\s/.test(c)) { if (word !== undefined) words.push(word); word = undefined; }
+    else if (c === "#" && word === undefined) break;
+    else word = (word ?? "") + c;
+  }
+  if (word !== undefined) words.push(word);
+  // env passes them as arguments: a `>` among them is no redirect.
+  return words.map((item) => REDIRECT.test(item) ? LITERAL + item : item);
+}
+
+type Unwrapped = { command?: readonly string[]; scripts: string[]; writes: string[]; chdir: string[]; replace?: string; hidden?: true };
+/**
+ * The command wrapper `name` runs from its words `args`, the shell scripts it runs (`flock f -c '...'`), the files it
+ * writes (`time -o f`), the directories it runs in (`env -C d`) and xargs's replace string (`-I {}`); env's `-S` text is
+ * split into its words in place, as env does. Undefined when an option is not in the wrapper's table, or a word that
+ * may be an option or its value is computed (`timeout $opt 1 cmd`): the caller then checks every tail.
+ */
+function unwrap(name: string, args: readonly string[]): Unwrapped | undefined {
+  const spec = WRAPPER_SPECS[name];
+  if (!spec) return undefined;
+  const words = [...args], result: Unwrapped = { scripts: [], writes: [], chdir: [] }, assignments: string[] = [];
+  let positional = spec.positional ?? 0, options = true, script = false;
+  // A valued option's value: env's -S text is spliced in as words, a script option's value is the command it runs.
+  const split = (option: string, at: number, value: string) => {
+    // Text the shell expands first (`env -S "A=$S"`) may hold any words: the command is hidden.
+    if (name === "env" && (option === "S" || option === "--split-string")) { if (computed(value)) result.hidden = true; else words.splice(at + 1, 0, ...splitWords(value)); }
+    // env changes directory once, to its last -C; nested envs each move from where the outer one left.
+    if (name === "env" && (option === "C" || option === "--chdir")) result.chdir = [value];
+    if (name === "xargs" && (option === "I" || option === "J" || option === "--replace")) result.replace = value;
+    if (spec.writes?.includes(option)) result.writes.push(value);
+    if (spec.script?.includes(option)) { result.scripts.push(value); script = true; }
+  };
+  // getopt_long takes a unique prefix of a long option (`timeout --pres`).
+  const longs = [...spec.long ?? [], ...spec.longValued ?? [], ...spec.longOptional ?? []];
+  const full = (option: string) => { const named = longsOf(option, longs); return named.length === 1 ? named[0] : undefined; };
+  // `command -v x` and `-V` only look the name up.
+  if (name === "command" && /^-[a-zA-Z]*[vV]/.test(words.find((word) => !word.startsWith("-") || /[vV]/.test(word)) ?? "")) return result;
+  for (let index = 0; index < words.length; index++) {
+    if (script) return result;
+    const word = words[index];
+    // env takes any `name=value` before its command as a variable; one named like a shell variable stays with the
+    // command, so a variable that runs code is still seen there.
+    if (name === "env" && /^[^=-][^=]*=/.test(word) && !computed(word.slice(0, word.indexOf("=")))) { if (ASSIGNMENT.test(word)) assignments.push(word); options = false; continue; }
+    if ((options || positional > 0) && computed(word)) return undefined;
+    if (options && word === "--") { options = false; continue; }
+    if (options && ((name === "env" && word === "-") || (name === "nice" && /^-\d+$/.test(word)))) continue;
+    if (options && word.startsWith("--")) {
+      const equals = word.indexOf("="), option = full(equals < 0 ? word : word.slice(0, equals));
+      if (option === undefined) return undefined;
+      if (spec.longOptional?.includes(option)) { if (name === "xargs" && option === "--replace") result.replace = equals < 0 ? "{}" : word.slice(equals + 1); continue; }
+      if (spec.long?.includes(option)) { if (equals >= 0) return undefined; continue; }
+      const at = equals < 0 ? ++index : index;
+      // A computed value is fine where its use is recorded, as for a short option.
+      if (equals < 0 && computed(words[at] ?? "") && !spec.writes?.includes(option) && !(name === "env" && option === "--split-string")) return undefined;
+      split(option, at, equals < 0 ? words[at] ?? "" : word.slice(equals + 1));
+      continue;
+    }
+    if (options && word.length > 1 && word.startsWith("-")) {
+      for (let k = 1; k < word.length; k++) {
+        const c = word[k];
+        if (spec.flags?.includes(c)) continue;
+        if (spec.glued?.includes(c)) { if (name === "xargs" && c === "i") result.replace = word.slice(k + 1) || "{}"; break; }
+        if (!spec.valued?.includes(c)) return undefined;
+        const glued = k + 1 < word.length, at = glued ? index : ++index;
+        // A computed value is fine where its use is recorded: a written file, env's split text.
+        if (!glued && computed(words[at] ?? "") && !spec.writes?.includes(c) && !(name === "env" && c === "S")) return undefined;
+        split(c, at, glued ? word.slice(k + 1) : words[at] ?? "");
+        break;
+      }
+      continue;
+    }
+    if (positional > 0) { positional--; continue; }
+    return { ...result, command: [...assignments, ...words.slice(index)] };
+  }
+  return result;
+}
+
+/** A file a wrapper writes, with the `env -C` directories of the layers outside it, where its relative path resolves. */
+type Write = { target: string; chdir: readonly string[] };
+/**
+ * The command `words` runs once its wrappers are peeled, with the assignments before each layer kept in front (so
+ * `env LD_PRELOAD=x command ls` keeps its variable), the scripts wrappers run, and whether xargs adds words read from its
+ * input. Undefined when a wrapper's options are not all in its table: the caller then checks every tail.
+ */
+export function peel(command: readonly string[]): { words: readonly string[]; scripts: string[]; writes: Write[]; chdir: string[]; xargs: boolean; hidden: boolean } | undefined {
+  let words: readonly string[] = unredirected(command);
+  const scripts: string[] = [], writes: Write[] = [], chdir: string[] = [], assignments: string[] = [];
+  let xargs = false, hidden = false;
+  for (let depth = 0; depth < 32; depth++) {
+    const at = start(words), name = programOf(words);
+    assignments.push(...words.slice(0, at).filter((word) => ASSIGNMENT.test(word)));
+    if (!WRAPPERS.has(name)) return { words: [...assignments, ...words.slice(at)], scripts, writes, chdir, xargs, hidden };
+    const inner = unwrap(name, words.slice(at + 1));
+    if (!inner) return undefined;
+    scripts.push(...inner.scripts);
+    hidden ||= !!inner.hidden;
+    writes.push(...inner.writes.map((target) => ({ target, chdir: [...chdir] })));
+    chdir.push(...inner.chdir);
+    // Under xargs, a wrapper that names no command runs the first word read from the input (`xargs env`), and words
+    // holding the replace string are replaced by input (`xargs -I status git status`).
+    const command = inner.command ?? (xargs ? [XARGS_INPUT] : []);
+    // The utility name itself is never replaced (`xargs -I cat cat cat` runs cat).
+    words = inner.replace === undefined ? command : command.map((word, index) => index > start(command) && word.includes(inner.replace!) ? XARGS_INPUT : word);
+    xargs ||= name === "xargs";
+  }
+  return undefined;
+}
+/** A word xargs reads from its input. */
+export const XARGS_INPUT = "$xargs";
+/** The word stdin is redirected from (`< a.sh`, `0< a.sh`, `< <(...)`); not a heredoc, here-string, `<&` or `<>`. */
+export const stdinFrom = (words: readonly string[]) => {
+  for (let index = 0; index < words.length; index++) {
+    const match = /^0*<(?![<&>])(.*)$/.exec(words[index]);
+    if (match) return match[1] || words[index + 1] || SUBSTITUTED;
+  }
+  return undefined;
+};
+/** The bodies of `<<< body`, which the command reads as its input, as a heredoc's. */
+export const hereStrings = (words: readonly string[]) => words.flatMap((word, index) => /^0*<<<$/.test(word) && index + 1 < words.length ? [words[index + 1]] : []);
+export const programOf = (words: readonly string[]) => baseName(words[start(words)] ?? "");
+/**
+ * The long options of `longs` that `arg` may name, as getopt_long and git read it: the exact one, else every one it is a
+ * prefix of (`--forc` for `--force`), with any `=value` dropped. A check for a risky option counts every candidate, so
+ * an ambiguous prefix fails closed.
+ */
+const longsOf = (arg: string, longs: readonly string[]) => {
+  const option = arg.split("=")[0];
+  if (!/^--./.test(option)) return [];
+  return longs.includes(option) ? [option] : longs.filter((long) => long.startsWith(option));
+};
+/** True when `arg` may name one of `longs`, a unique prefix of it included. */
+export const names = (arg: string, ...longs: string[]) => longsOf(arg, longs).length > 0;
+/** A word the shell may turn into other words: an expansion, a substitution, a glob or a brace list. */
+export const computed = (word: string) => /[$*?[`]|\{[^}]*(?:,|\.\.)/.test(word);
+
+/** The values of `name`'s option `short` (`-o f`, `-of`, bundled last as `-so f`) or one of `longs` (`--output f`, `--output=f`, a prefix). */
+export function optionValues(args: readonly string[], short: string, longs: readonly string[]) {
+  const values: string[] = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--") break;
+    if (longsOf(arg, longs).length) values.push(arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : args[++index] ?? "");
+    else if (short && /^-[a-zA-Z]/.test(arg) && arg.slice(1).includes(short)) { const rest = arg.slice(arg.indexOf(short, 1) + 1); values.push(rest || (args[++index] ?? "")); }
+  }
+  return values;
+}

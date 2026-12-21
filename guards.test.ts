@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { realpathSync, rmSync } from "node:fs";
-import { chmod, cp, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,7 +13,9 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { Type } from "typebox";
 import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPending, type ApprovalRequest } from "./approval.ts";
-import { commandKeys, deletionTargets, fileRisk, ALWAYS_ASK, FILE_TARGET_REASONS, HARD_REASONS, riskOf } from "./risk.ts";
+import { ALWAYS_ASK, FILE_TARGET_REASONS, HARD_REASONS } from "./risk-reasons.ts";
+import { fileRisk } from "./risk-paths.ts";
+import { commandKeys, deletionTargets, riskOf } from "./risk.ts";
 import { CALIBRATION_FILE, calibrationLine, createCalibrationLog, summarize } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
 import { WORKER_MCP_KEY } from "@minhtri2710/pi-durable-shared/guards-host";
@@ -1041,9 +1043,9 @@ test("after a reload a worker's gate kept by the harness checks commands with th
   // The updated package, as /reload loads it after an edit or `pi update`: its rules flag a command the old ones pass.
   const copy = await mkdtemp(join(tmpdir(), "pi-guards-reload-"));
   try {
-    for (const file of ["index.ts", "agent.ts", "approval.ts", "calibration.ts", "judge.ts", "cascade.ts", "risk.ts"]) await cp(join(import.meta.dirname, file), join(copy, file));
+    for (const file of await readdir(import.meta.dirname)) if (file.endsWith(".ts") && !file.endsWith(".test.ts")) await cp(join(import.meta.dirname, file), join(copy, file));
     await symlink(join(import.meta.dirname, "node_modules"), join(copy, "node_modules"));
-    await writeFile(join(copy, "risk.ts"), (await readFile(join(copy, "risk.ts"), "utf8")).replace("const RISKY: readonly [RegExp, string][] = [", "const RISKY: readonly [RegExp, string][] = [\n  [/^echo canary\\b/, \"canary rule\"],"));
+    await writeFile(join(copy, "risk-programs.ts"), (await readFile(join(copy, "risk-programs.ts"), "utf8")).replace("const RISKY: readonly [RegExp, string][] = [", "const RISKY: readonly [RegExp, string][] = [\n  [/^echo canary\\b/, \"canary rule\"],"));
     const fresh = start((await import(join(copy, "index.ts"))).default);
     const host = (globalThis as any)[Symbol.for("pi-guards.host")];
     host.opened("rules-test", harness, defineSignal);

@@ -3,7 +3,9 @@ import { readJsonObject, updateJsonObject } from "@minhtri2710/pi-durable-shared
 import type { Api, AssistantMessage, Context, Message, Model, Usage } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_THRESHOLD } from "./judge.ts";
-import { ALWAYS_ASK, commentSpans, type Target } from "./risk.ts";
+import { ALWAYS_ASK } from "./risk-reasons.ts";
+import { commentSpans } from "./risk-shell.ts";
+import type { Target } from "./risk-paths.ts";
 
 /** A guard or review model's answer, kept as a memo for a worker's call. Neither can deny: what they do not allow goes to a person. */
 export type AgentVerdict = { verdict: "allow" | "ask"; why: string; failed?: true; /** The `provider/id` that answered, for the calibration log. */ model?: string };

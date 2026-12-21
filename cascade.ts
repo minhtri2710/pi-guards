@@ -1,6 +1,6 @@
 import type { AgentJudge, AgentVerdict } from "./agent.ts";
 import type { Judge, Verdict } from "./judge.ts";
-import type { Target } from "./risk.ts";
+import type { Target } from "./risk-paths.ts";
 
 /** What a worker's call remembers across a wake or restart: a verdict is read back before its judge is asked again, and written once it exists. */
 type Slot<T> = { read(): Promise<T | undefined>; write(value: T): Promise<T> };

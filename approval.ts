@@ -8,7 +8,9 @@ import { WORKER_MCP_KEY, type WorkerMcpState } from "@minhtri2710/pi-durable-sha
 import { cascade, speakerOf, type Cascaded, type Memory } from "./cascade.ts";
 import type { CalibrationInput } from "./calibration.ts";
 import type { Judge, Verdict } from "./judge.ts";
-import { deletionTargets, fileRisk, FILE_TOOLS, MCP_REASON, needsExactText, reasonsOf, riskOf, strongest, type Target } from "./risk.ts";
+import { MCP_REASON, needsExactText, strongest } from "./risk-reasons.ts";
+import { fileRisk, FILE_TOOLS, type Target } from "./risk-paths.ts";
+import { deletionTargets, reasonsOf, riskOf } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
 export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; reviewer?: AgentJudge; off?: () => boolean; log?: (input: CalibrationInput, once?: string) => void };

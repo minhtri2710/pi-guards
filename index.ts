@@ -8,7 +8,8 @@ import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, sessionKind,
 import { type AgentVerdict, CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
-import { commandKeys, fileRisk, riskOf } from "./risk.ts";
+import { fileRisk } from "./risk-paths.ts";
+import { commandKeys, riskOf } from "./risk.ts";
 
 const MESSAGE_TYPE = "guards-pending";
 const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
