@@ -3,6 +3,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { GUARDS_KEY, type GuardsHost, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
+import { plain as shown } from "@minhtri2710/pi-durable-shared/status";
 import { cascade } from "./cascade.ts";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, sessionKind, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
 import { type AgentVerdict, CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
@@ -21,8 +22,6 @@ const REGISTRY = Symbol.for("pi-guards.registry");
 // And for the risk rules and Jev: a kept gate checks with the code the live instance loaded, not its own.
 const RULES = Symbol.for("pi-guards.rules");
 const slot = globalThis as { [REGISTRY]?: ExtensionContext["modelRegistry"]; [RULES]?: Rules };
-/** A worker's command for the terminal: its lines kept, every escape sequence and other control character a space. */
-const shown = (command: string) => command.split("\n").map(replaceControlCharacters).join("\n");
 /** One line of a command for a notice or the widget, marked when cut so nobody takes it for the whole command. */
 const cut = (command: string) => { const flat = replaceControlCharacters(command).replace(/\s+/g, " "); return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat; };
 /** A model's text for the terminal, the guard model's reason or advice built from it: one line, no control characters. */
