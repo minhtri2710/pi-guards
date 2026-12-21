@@ -3,6 +3,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { GUARDS_KEY, type GuardsHost, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
+import { plain as shown } from "@minhtri2710/pi-durable-shared/status";
 import { cascade } from "./cascade.ts";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, sessionKind, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
 import { type AgentVerdict, CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
@@ -21,8 +22,6 @@ const REGISTRY = Symbol.for("pi-guards.registry");
 // And for the risk rules and Jev: a kept gate checks with the code the live instance loaded, not its own.
 const RULES = Symbol.for("pi-guards.rules");
 const slot = globalThis as { [REGISTRY]?: ExtensionContext["modelRegistry"]; [RULES]?: Rules };
-/** A worker's command for the terminal: its lines kept, every escape sequence and other control character a space. */
-const shown = (command: string) => command.split("\n").map(replaceControlCharacters).join("\n");
 /** One line of a command for a notice or the widget, marked when cut so nobody takes it for the whole command. */
 const cut = (command: string) => { const flat = replaceControlCharacters(command).replace(/\s+/g, " "); return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat; };
 /** A model's text for the terminal, the guard model's reason or advice built from it: one line, no control characters. */
@@ -263,6 +262,30 @@ export default function (pi: ExtensionAPI) {
   };
   (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = host;
 
+  const hasChatModel = (registry: ExtensionContext["modelRegistry"], name: string) => {
+    const slash = name.indexOf("/");
+    if (slash < 1) return false;
+    const model = registry.find(name.slice(0, slash), name.slice(slash + 1));
+    return !!model && registry.hasConfiguredAuth(model);
+  };
+
+  // Restores branch-scoped state (/guards off|on, its status text, and headless notices already on this branch).
+  const restoreBranch = (ctx: ExtensionContext, recordFlag: boolean) => {
+    const branch = ctx.sessionManager.getBranch();
+    const saved = branch.filter((entry) => entry.type === "custom" && entry.customType === STATE).at(-1);
+    const wasOff = (saved as { data?: { off?: boolean } } | undefined)?.data?.off === true;
+    // A recorded choice wins over the flag, so /guards on survives a /reload or a resume of a session that started with --guards-off.
+    off = saved ? wasOff : pi.getFlag("guards-off") === true;
+    if (recordFlag && off && !saved) pi.appendEntry(STATE, { off });
+    show(ctx);
+    told.clear();
+    // Notices this branch already holds, from an earlier run or instance, are not sent again.
+    for (const entry of branch) if (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE) {
+      const details = entry.details as Partial<ApprovalRequest> & { id?: string } | undefined;
+      if (details?.id && details.key) told.add(`${details.id}:${details.key}`);
+    }
+  };
+
   pi.on("session_start", (_event, ctx) => {
     ui = ctx.hasUI ? ctx.ui : undefined;
     started = true;
@@ -274,37 +297,30 @@ export default function (pi: ExtensionAPI) {
     slot[REGISTRY] = ctx.modelRegistry;
     guardTold = reviewTold = false;
     try { agentModel = readAgentModel(); } catch (error) { agentModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the guard model is off.`, "warning"); }
-    if (agentModel) {
-      const slash = agentModel.indexOf("/");
-      if (!ctx.modelRegistry.find(agentModel.slice(0, slash), agentModel.slice(slash + 1))) { guardTold = true; ctx.ui?.notify?.(`pi-guards: guard model ${agentModel} is not available; fix agentModel in pi-guards.json.`, "error"); }
-    }
+    if (agentModel && !hasChatModel(ctx.modelRegistry, agentModel)) { guardTold = true; ctx.ui?.notify?.(`pi-guards: guard model ${agentModel} is not available; fix agentModel in pi-guards.json.`, "error"); }
     try { reviewModel = readReviewModel(); } catch (error) { reviewModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the review model is off.`, "warning"); }
-    if (reviewModel && !ctx.modelRegistry.find(reviewModel.slice(0, reviewModel.indexOf("/")), reviewModel.slice(reviewModel.indexOf("/") + 1))) { reviewTold = true; ctx.ui?.notify?.(`pi-guards: review model ${reviewModel} is not available; fix reviewModel in pi-guards.json.`, "error"); }
+    if (reviewModel && !hasChatModel(ctx.modelRegistry, reviewModel)) { reviewTold = true; ctx.ui?.notify?.(`pi-guards: review model ${reviewModel} is not available; fix reviewModel in pi-guards.json.`, "error"); }
     try { judgeAlwaysAsk = readJudgeAlwaysAsk(); } catch (error) { judgeAlwaysAsk = false; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the always-ask reasons go to a person.`, "warning"); }
     try { decisionThreshold = readDecisionThreshold(); } catch (error) { decisionThreshold = DEFAULT_THRESHOLD; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the threshold is ${DEFAULT_THRESHOLD}.`, "warning"); }
     try { calibrationLog = readCalibrationLog(); } catch (error) { calibrationLog = false; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the calibration log is off.`, "warning"); }
     try { decisionModel = readDecisionModel(); } catch (error) { decisionModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; Jev judges.`, "warning"); }
     if (decisionModel && !ctx.modelRegistry.findOfType("classifier", decisionModel.slice(0, decisionModel.indexOf("/")), decisionModel.slice(decisionModel.indexOf("/") + 1))) { ctx.ui?.notify?.(`pi-guards: decision model ${decisionModel} is not an available classifier; no classifier judges, so flagged commands go to the models or a person. Fix decisionModel in pi-guards.json.`, "warning"); }
     slot[RULES] = { riskOf, fileRisk, judge, agent, reviewer, off: () => off, log };
-    const saved = ctx.sessionManager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === STATE).at(-1);
-    const wasOff = (saved as { data?: { off?: boolean } } | undefined)?.data?.off === true;
-    // A recorded choice wins over the flag, so /guards on survives a /reload or a resume of a session that started with --guards-off.
-    off = saved ? wasOff : pi.getFlag("guards-off") === true;
-    if (off && !saved) pi.appendEntry(STATE, { off });
-    show(ctx);
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
     allowedForSession.clear();
     allowedKeys.clear();
-    told.clear();
     asked.clear();
     answered.clear();
-    // Notices this session already holds, from an earlier run or instance, are not sent again.
-    for (const entry of ctx.sessionManager.getEntries()) if (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE) {
-      const details = entry.details as Partial<ApprovalRequest> & { id?: string } | undefined;
-      if (details?.id && details.key) told.add(`${details.id}:${details.key}`);
-    }
+    restoreBranch(ctx, true);
     refresh();
+  });
+  pi.on("session_tree", (_event, ctx) => {
+    restoreBranch(ctx, false);
+    if (!ui) {
+      asked.clear();
+      refresh();
+    }
   });
   pi.on("session_shutdown", (event) => {
     started = false;
@@ -387,7 +403,7 @@ export default function (pi: ExtensionAPI) {
       const [first, second] = args.trim().split(/\s+/);
       let which: string | undefined = first, value: string | undefined = second;
       if (!which) {
-        if (ctx.mode !== "tui") { ctx.ui.notify(summary, "info"); return; }
+        if (!ctx.hasUI) { ctx.ui.notify(summary, "info"); return; }
         const pick = await ctx.ui.select(summary, ["Guard model", "Review model", "Decision model", "Always-ask reasons", "Decision threshold", "Calibration log"]);
         if (!pick) return;
         if (pick === "Decision threshold") {
@@ -447,8 +463,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models|threshold 0.1-1|calibration on|off]", "warning"); return; }
-      const slash = value.indexOf("/");
-      if (value !== "off" && (slash < 1 || !ctx.modelRegistry.find(value.slice(0, slash), value.slice(slash + 1)))) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
+      if (value !== "off" && !hasChatModel(ctx.modelRegistry, value)) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
       try { writeSetting(which === "agent" ? "agentModel" : "reviewModel", value === "off" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
       // Both models are read once at session start; the running session follows the file.
       if (which === "agent") agentModel = value === "off" ? undefined : value; else reviewModel = value === "off" ? undefined : value;
