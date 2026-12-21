@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -41,7 +42,12 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
   if (CHECK_TOOLS.has(tool) && input.action === "verify" && Array.isArray(input.checks)) {
     const checks = input.checks.filter((check): check is string => typeof check === "string" && check.trim() !== "").map((check) => check.trim());
     const repo = typeof input.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined;
-    const dirs = [cwd];
+    // The checks run in a fresh checkout beside the repository, which does not exist yet, and pi-swarm may pick another
+    // repository than the caller's when none is named. So each is judged twice and flagged if either finds a risk: where
+    // it most likely runs (the named repository, else the caller's directory), and in a directory that does not exist,
+    // where nothing is installed and no temp directory makes a deletion look routine. No directory would not do: the
+    // rules then read the process's own, the caller's again.
+    const dirs = [...new Set([repo ? resolve(cwd ?? NO_DIRECTORY, repo) : cwd ?? NO_DIRECTORY, NO_DIRECTORY])];
     const found = checks.flatMap((check) => dirs.flatMap((dir) => { const reason = rules.riskOf(check, dir); return reason ? [reason] : []; }));
     if (!found.length) return undefined;
     // Every check, risky or not, and the repository are in the key, serialized so that no other list reads the same: an approval covers this exact list, run in this order, there.
@@ -71,6 +77,8 @@ const targetsOf = (command: string, cwd?: string) => { const targets = deletionT
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
 /** Tools whose `testCommand` parameter runs directly in a worker's shell after edits. */
 const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow"]);
+/** A directory no check runs in or near: nothing is installed in or above it, and it is not a temp directory. */
+const NO_DIRECTORY = "/nonexistent-pi-guards-check-directory";
 /** Tools whose `verify` action runs its `checks` in a shell: pi-swarm's board and manager tool, in a clean checkout of the commit. */
 const CHECK_TOOLS: ReadonlySet<string> = new Set(["swarm"]);
 /**

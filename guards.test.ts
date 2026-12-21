@@ -2833,3 +2833,27 @@ test("the swarm tool's verify checks run in a shell, so a risky one is flagged b
     assert.deepEqual(checksRan, [["npm test"]], "a denied verify never runs");
   } finally { await harness.close(C); }
 });
+
+
+test("swarm verify checks are judged where they run and where nothing is installed, never only in the caller's directory", async () => {
+  const rules = { riskOf, fileRisk };
+  const root = await mkdtemp(join(OUTSIDE, "guards-verify-cwd-"));
+  try {
+    // The caller's directory has tsc installed; a repository beside it does not.
+    const caller = join(root, "ws"), other = join(root, "other");
+    await mkdir(join(caller, "node_modules", ".bin"), { recursive: true });
+    await writeFile(join(caller, "node_modules", ".bin", "tsc"), "#!/bin/sh\n");
+    await mkdir(join(other, ".git"), { recursive: true });
+    const downloaded = riskOf("npx tsc -v", other);
+    assert.ok(downloaded, "where tsc is not installed, npx fetches the package");
+    assert.equal(riskOf("npx tsc -v", caller), undefined, "the caller's directory has it installed");
+    assert.equal(flagged(rules, "bash", { command: "npx tsc -v" }, caller), undefined, "so the same command as a bash call passes");
+    // A verify is flagged anyway: its checkout is a fresh one, judged where nothing is installed, with or without a named repository.
+    assert.equal(flagged(rules, "swarm", { action: "verify", checks: ["npx tsc -v"] }, caller)?.reason, downloaded);
+    assert.equal(flagged(rules, "swarm", { action: "verify", repo: "../other", checks: ["npx tsc -v"] }, caller)?.reason, downloaded);
+    // A deletion is judged outside any workspace too.
+    assert.ok(flagged(rules, "swarm", { action: "verify", checks: ["rm -rf ~"] }, caller));
+    // What is routine everywhere stays unflagged.
+    assert.equal(flagged(rules, "swarm", { action: "verify", repo: "api", checks: ["npm test", "git status"] }, caller), undefined);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
