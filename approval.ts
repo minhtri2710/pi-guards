@@ -21,7 +21,7 @@ export type Rules = { riskOf(command: string, cwd?: string): string | undefined;
  * `exact` is set when any reason the call has, not only the strongest, is person-only or names a file: no program key may cover it.
  */
 export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[]; exact?: true } | undefined {
-  const input = (args ?? {}) as { command?: unknown; path?: unknown; testCommand?: unknown; images?: unknown };
+  const input = (args ?? {}) as { command?: unknown; path?: unknown; testCommand?: unknown; images?: unknown; action?: unknown; checks?: unknown };
   if (SHELL_TOOLS.has(tool)) {
     const command = String(input.command ?? "");
     const reason = rules.riskOf(command, cwd);
@@ -37,6 +37,15 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
     const testCmd = input.testCommand.trim();
     const reason = rules.riskOf(testCmd, cwd);
     return reason ? { command: `${tool} testCommand: ${testCmd}`, judged: uncommented(testCmd), reason, ...targetsOf(testCmd, cwd), ...exactOf(testCmd, cwd) } : undefined;
+  }
+  if (CHECK_TOOLS.has(tool) && input.action === "verify" && Array.isArray(input.checks)) {
+    const checks = input.checks.filter((check): check is string => typeof check === "string" && check.trim() !== "").map((check) => check.trim());
+    const reasons = checks.flatMap((check) => { const reason = rules.riskOf(check, cwd); return reason ? [reason] : []; });
+    if (!reasons.length) return undefined;
+    // Every check, risky or not, is in the key: an approval covers this exact list, run in this order.
+    const command = `${tool} verify checks: ${checks.join(" ; ")}`;
+    const targets = checks.flatMap((check) => deletionTargets(check, cwd));
+    return { command, judged: checks.map(uncommented).join("\n"), reason: strongest(reasons)!, ...(targets.length ? { targets } : {}), ...(needsExactText(checks.flatMap((check) => reasonsOf(check, cwd))) ? { exact: true as const } : {}) };
   }
   if (tool === "generate_image" && Array.isArray(input.images)) {
     const hits: { img: string; reason: string }[] = [];
@@ -60,6 +69,8 @@ const targetsOf = (command: string, cwd?: string) => { const targets = deletionT
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
 /** Tools whose `testCommand` parameter runs directly in a worker's shell after edits. */
 const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow"]);
+/** Tools whose `verify` action runs its `checks` in a shell: pi-swarm's board and manager tool, in a clean checkout of the commit. */
+const CHECK_TOOLS: ReadonlySet<string> = new Set(["swarm"]);
 /**
  * The kind of command a tool runs, when its approval may repeat for the session: only a shell or test command is its whole
  * text (a file tool's key holds the path, not what is written). A session allowance holds for its own kind only.
@@ -69,7 +80,7 @@ export const sessionKind = (tool: string): "shell" | "testCommand" | undefined =
 const isMcpTool = (tool: string) => tool.startsWith("mcp__");
 /** A worker MCP tool its server marks `readOnlyHint`, as durable workers' (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) connections publish them. */
 const isReadOnlyMcp = (tool: string) => ((globalThis as Record<symbol, WorkerMcpState | undefined>)[WORKER_MCP_KEY])?.readOnly?.has(tool) === true;
-const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || tool === "generate_image";
+const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || CHECK_TOOLS.has(tool) || tool === "generate_image";
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; at: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
