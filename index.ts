@@ -386,7 +386,7 @@ export default function (pi: ExtensionAPI) {
       const [first, second] = args.trim().split(/\s+/);
       let which: string | undefined = first, value: string | undefined = second;
       if (!which) {
-        if (ctx.mode !== "tui") { ctx.ui.notify(summary, "info"); return; }
+        if (!ctx.hasUI) { ctx.ui.notify(summary, "info"); return; }
         const pick = await ctx.ui.select(summary, ["Guard model", "Review model", "Decision model", "Always-ask reasons", "Decision threshold", "Calibration log"]);
         if (!pick) return;
         if (pick === "Decision threshold") {

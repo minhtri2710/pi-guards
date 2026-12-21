@@ -2110,6 +2110,12 @@ test("/guards threshold and /guards calibration save to pi-guards.json, reject b
     await commands.guards.handler("", ctx);
     assert.match(notes.at(-1)!, /at least: 0\.75/);
     assert.match(notes.at(-1)!, /Calibration log .*: off/);
+    // RPC with hasUI: true opens the interactive select/input menu.
+    const prompts: string[] = [];
+    const rpcUi = { mode: "rpc", hasUI: true, ui: { notify: (text: string) => notes.push(text), select: async (title: string) => { prompts.push(title); return prompts.length === 1 ? "Calibration log" : "on"; } }, modelRegistry: ctx.modelRegistry };
+    await commands.guards.handler("", rpcUi);
+    assert.equal(prompts.length, 2);
+    assert.equal(readCalibrationLog(file), true);
   } finally { await writeFile(file, before); }
 });
 
