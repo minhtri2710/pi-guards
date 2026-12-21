@@ -262,6 +262,13 @@ export default function (pi: ExtensionAPI) {
   };
   (globalThis as Record<symbol, unknown>)[GUARDS_KEY] = host;
 
+  const hasChatModel = (registry: ExtensionContext["modelRegistry"], name: string) => {
+    const slash = name.indexOf("/");
+    if (slash < 1) return false;
+    const model = registry.find(name.slice(0, slash), name.slice(slash + 1));
+    return !!model && registry.hasConfiguredAuth(model);
+  };
+
   // Restores branch-scoped state (/guards off|on, its status text, and headless notices already on this branch).
   const restoreBranch = (ctx: ExtensionContext, recordFlag: boolean) => {
     const branch = ctx.sessionManager.getBranch();
@@ -290,12 +297,9 @@ export default function (pi: ExtensionAPI) {
     slot[REGISTRY] = ctx.modelRegistry;
     guardTold = reviewTold = false;
     try { agentModel = readAgentModel(); } catch (error) { agentModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the guard model is off.`, "warning"); }
-    if (agentModel) {
-      const slash = agentModel.indexOf("/");
-      if (!ctx.modelRegistry.find(agentModel.slice(0, slash), agentModel.slice(slash + 1))) { guardTold = true; ctx.ui?.notify?.(`pi-guards: guard model ${agentModel} is not available; fix agentModel in pi-guards.json.`, "error"); }
-    }
+    if (agentModel && !hasChatModel(ctx.modelRegistry, agentModel)) { guardTold = true; ctx.ui?.notify?.(`pi-guards: guard model ${agentModel} is not available; fix agentModel in pi-guards.json.`, "error"); }
     try { reviewModel = readReviewModel(); } catch (error) { reviewModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the review model is off.`, "warning"); }
-    if (reviewModel && !ctx.modelRegistry.find(reviewModel.slice(0, reviewModel.indexOf("/")), reviewModel.slice(reviewModel.indexOf("/") + 1))) { reviewTold = true; ctx.ui?.notify?.(`pi-guards: review model ${reviewModel} is not available; fix reviewModel in pi-guards.json.`, "error"); }
+    if (reviewModel && !hasChatModel(ctx.modelRegistry, reviewModel)) { reviewTold = true; ctx.ui?.notify?.(`pi-guards: review model ${reviewModel} is not available; fix reviewModel in pi-guards.json.`, "error"); }
     try { judgeAlwaysAsk = readJudgeAlwaysAsk(); } catch (error) { judgeAlwaysAsk = false; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the always-ask reasons go to a person.`, "warning"); }
     try { decisionThreshold = readDecisionThreshold(); } catch (error) { decisionThreshold = DEFAULT_THRESHOLD; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the threshold is ${DEFAULT_THRESHOLD}.`, "warning"); }
     try { calibrationLog = readCalibrationLog(); } catch (error) { calibrationLog = false; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the calibration log is off.`, "warning"); }
@@ -459,8 +463,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models|threshold 0.1-1|calibration on|off]", "warning"); return; }
-      const slash = value.indexOf("/");
-      if (value !== "off" && (slash < 1 || !ctx.modelRegistry.find(value.slice(0, slash), value.slice(slash + 1)))) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
+      if (value !== "off" && !hasChatModel(ctx.modelRegistry, value)) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
       try { writeSetting(which === "agent" ? "agentModel" : "reviewModel", value === "off" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
       // Both models are read once at session start; the running session follows the file.
       if (which === "agent") agentModel = value === "off" ? undefined : value; else reviewModel = value === "off" ? undefined : value;
