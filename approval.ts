@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -21,7 +22,7 @@ export type Rules = { riskOf(command: string, cwd?: string): string | undefined;
  * `exact` is set when any reason the call has, not only the strongest, is person-only or names a file: no program key may cover it.
  */
 export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[]; exact?: true } | undefined {
-  const input = (args ?? {}) as { command?: unknown; path?: unknown; testCommand?: unknown; images?: unknown };
+  const input = (args ?? {}) as { command?: unknown; path?: unknown; testCommand?: unknown; images?: unknown; action?: unknown; checks?: unknown; repo?: unknown };
   if (SHELL_TOOLS.has(tool)) {
     const command = String(input.command ?? "");
     const reason = rules.riskOf(command, cwd);
@@ -37,6 +38,22 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
     const testCmd = input.testCommand.trim();
     const reason = rules.riskOf(testCmd, cwd);
     return reason ? { command: `${tool} testCommand: ${testCmd}`, judged: uncommented(testCmd), reason, ...targetsOf(testCmd, cwd), ...exactOf(testCmd, cwd) } : undefined;
+  }
+  if (CHECK_TOOLS.has(tool) && input.action === "verify" && Array.isArray(input.checks)) {
+    const checks = input.checks.filter((check): check is string => typeof check === "string" && check.trim() !== "").map((check) => check.trim());
+    const repo = typeof input.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined;
+    // The checks run in a fresh checkout beside the repository, which does not exist yet, and pi-swarm may pick another
+    // repository than the caller's when none is named. So each is judged twice and flagged if either finds a risk: where
+    // it most likely runs (the named repository, else the caller's directory), and in a directory that does not exist,
+    // where nothing is installed and no temp directory makes a deletion look routine. No directory would not do: the
+    // rules then read the process's own, the caller's again.
+    const dirs = [...new Set([repo ? resolve(cwd ?? NO_DIRECTORY, repo) : cwd ?? NO_DIRECTORY, NO_DIRECTORY])];
+    const found = checks.flatMap((check) => dirs.flatMap((dir) => { const reason = rules.riskOf(check, dir); return reason ? [reason] : []; }));
+    if (!found.length) return undefined;
+    // Every check, risky or not, and the repository are in the key, serialized so that no other list reads the same: an approval covers this exact list, run in this order, there.
+    const command = `${tool} verify${repo ? ` in ${JSON.stringify(repo)}` : ""} checks: ${JSON.stringify(checks)}`;
+    const targets = checks.flatMap((check) => deletionTargets(check, dirs[0]));
+    return { command, judged: checks.map(uncommented).join("\n"), reason: strongest(found)!, ...(targets.length ? { targets } : {}), ...(needsExactText(checks.flatMap((check) => dirs.flatMap((dir) => reasonsOf(check, dir)))) ? { exact: true as const } : {}) };
   }
   if (tool === "generate_image" && Array.isArray(input.images)) {
     const hits: { img: string; reason: string }[] = [];
@@ -60,6 +77,10 @@ const targetsOf = (command: string, cwd?: string) => { const targets = deletionT
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
 /** Tools whose `testCommand` parameter runs directly in a worker's shell after edits. */
 const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow"]);
+/** A directory no check runs in or near: nothing is installed in or above it, and it is not a temp directory. */
+const NO_DIRECTORY = "/nonexistent-pi-guards-check-directory";
+/** Tools whose `verify` action runs its `checks` in a shell: pi-swarm's board and manager tool, in a clean checkout of the commit. */
+const CHECK_TOOLS: ReadonlySet<string> = new Set(["swarm"]);
 /**
  * The kind of command a tool runs, when its approval may repeat for the session: only a shell or test command is its whole
  * text (a file tool's key holds the path, not what is written). A session allowance holds for its own kind only.
@@ -69,7 +90,7 @@ export const sessionKind = (tool: string): "shell" | "testCommand" | undefined =
 const isMcpTool = (tool: string) => tool.startsWith("mcp__");
 /** A worker MCP tool its server marks `readOnlyHint`, as durable workers' (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) connections publish them. */
 const isReadOnlyMcp = (tool: string) => ((globalThis as Record<symbol, WorkerMcpState | undefined>)[WORKER_MCP_KEY])?.readOnly?.has(tool) === true;
-const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || tool === "generate_image";
+const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || CHECK_TOOLS.has(tool) || tool === "generate_image";
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; at: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
