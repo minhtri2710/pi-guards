@@ -1,29 +1,65 @@
 # pi-guards
 
-A Pi extension with durable guards, built on `pi-durable` hooks.
+pi-guards makes Pi stop and ask you before it runs a command or changes a file that would be hard to undo.
+
+![The question pi-guards asks before a forced git push, with the choices Deny this time, Allow, Allow git push for this session and Deny for this session](docs/images/ask.png)
+
+Pi normally runs every command its model writes without asking. With pi-guards, everyday work still runs straight away, and only the risky calls wait for you.
+
+## What you can do with it
+
+- **Catch the dangerous commands.** You are asked before a forced push, a deletion outside your project, `sudo`, publishing a package, or running a script straight from the internet.
+- **Protect the files that matter.** Changes to system files, your shell settings and `.git` ask first. So does overwriting a file outside your project, unless it is in a git repository.
+- **Work without constant questions.** Tests, builds, normal edits, a plain `git push` and cleaning up inside the project do not ask.
+- **Answer once.** Allow a program such as `git push` for the rest of the session, or refuse one exact command.
+- **Guard your workers too.** Agents started by [pi-swarm](https://github.com/minhtri2710/pi-swarm), [pi-teamwork](https://github.com/minhtri2710/pi-teamwork), [pi-orchestrator](https://github.com/minhtri2710/pi-orchestrator) and [pi-workflow](https://github.com/minhtri2710/pi-workflow) wait for your answer as well.
+- **Let a model answer the routine ones.** This is optional and needs a key or a setting.
+
+## Install
+
+You need Pi 1.11 or newer and Node 22.18 or newer.
 
 ```sh
-cd ~/Work/pi-extension/pi-guards && npm install --legacy-peer-deps
-pi install ~/Work/pi-extension/pi-guards
+pi install https://github.com/minhtri2710/pi-guards
 ```
 
-- **Risky commands.** Only commands that are hard to undo or reach beyond the workspace are flagged. A pattern counts only where a command runs, so the same words in a quote, a commit message or a quoted heredoc pass. Flagged:
-  - git that rewrites or deletes remote refs (`git push --force`, `--force-with-lease`, `--delete`, `--mirror`, `--prune`, a `+` or `:` refspec), `git reset --hard`, `--merge` and `--keep`, `git clean -f`, `git reflog expire`, `git gc --prune=now`, `git config` writes, git aliases and inline config, and an unrecognized git subcommand. A plain `git push`, `rebase`, `branch -D`, `stash drop`, `restore` and `checkout <path>` pass.
-  - `rm -r` or `-f`, `rsync --delete`, `find -delete` and `chmod -R` on a target outside the workspace, the workspace itself, `.`, `..`, VCS metadata (`.git`, `.jj`, `.hg`) or a computed path (`$x`, a glob). A literal path inside the workspace (`rm -rf node_modules`, `chmod -R 755 src`) and a direct child of the temp directory pass. A command that removes, moves or overwrites an existing file outside the workspace, the temp directory and any repository asks, as the `edit` and `write` tools do.
-  - `sudo` and other privilege escalation, `dd` and writes to a disk device, writes to a hidden file in the home directory, `crontab` and `defaults write`, variables that make a program run other code (`GIT_SSH_COMMAND`, `LD_PRELOAD`), and global installs.
-  - Code nobody can read before it runs: a program named by an expansion (`$x push`), text piped into a shell (`echo ... | sh`), a download piped or saved and run (`curl x | sh`, `curl -o a.sh x && sh a.sh`), process substitution, `$(...)` in an unquoted heredoc, and `npx --yes`, `dlx`, `uvx` and other fetch-and-run commands. Inline interpreter code (`python3 -c`, `node -e`) and `kill` pass.
-  - Publishing, deploying and remote changes: `npm publish`, `terraform apply`, `kubectl delete`, `docker push`, `cargo publish`, scripts named `deploy`, `release` or `publish`, `gh pr merge|close|reopen|ready|lock`, `gh issue close|delete|transfer|lock`, `gh release`, `secret`, `variable`, `workflow run`, `run cancel|rerun|delete`, `gh repo` changes, `gh gist delete`, `gh label delete`, `aws` operations that change something, `helm` changes, `docker ... prune`, `docker volume rm`, `dropdb`, `redis-cli FLUSHALL`, a `DROP`, `TRUNCATE` or `DELETE FROM` given to a database client, and `curl -X DELETE` or `gh api -X DELETE` to another machine. `gh pr create|comment|edit|review`, `gh issue create|comment|edit` and a POST, PUT or PATCH pass.
-  A `powershell` command is read by the same rules, which know its programs (`git`, `rm`) but not PowerShell's own syntax. The check is a parser, not a sandbox: it fails closed on what it cannot read, but a worker that can run code another way (a script it wrote, a build step) is not stopped by it.
-- **File changes.** An `edit` or `write` runs without asking inside the workspace, the temp directory, a git, jj or hg repository, or as a new file (it only adds content). Overwriting or editing another file outside the workspace asks, and so does a hidden file there. A change to a system directory or a startup item (`~/Library/LaunchAgents`) always asks a person, wherever it is; one to VCS metadata (`.git`, `.jj`, `.hg`), Pi's project config (`.pi`, its `mcp.json` included), the agent directory (`~/.pi/agent`, `pi-guards.json` included) or a home config file goes to a model, which may clear it or leave it to a person. A file inside the workspace is not home config, unless the workspace is the home directory itself or a first-level hidden home directory such as `~/.ssh` or `~/.config`: a repository deeper under a hidden directory (a worktree under `~/.<tool>`, a git package under `~/.local/share`) writes freely like any workspace. The path is resolved as Pi resolves it (`~` and `file://` expanded, a leading `@` kept), with symlinks followed, so a link in the workspace to a file outside it counts as outside. An `edit` is judged at every spelling Pi may try (Unicode or plain spaces, accents, apostrophes), and the strongest reason counts. Jev and the guard model read the change as `edit <path>` or `write <path>`.
-- **Auto mode.** With TypeSafe credentials (`TYPESAFE_API_KEY`), Jev judges each flagged call first, for the main agent and for workers: pushes, publishing, opaque code, home and agent config changes and MCP calls included. One it finds routine (allow probability at least the threshold, 0.6 unless set) runs without asking; any other answer goes to the review model. Only the always-ask reasons (privilege escalation, disk or system commands, writes to a system or startup file, downloads run as code or a downloaded package) skip Jev: a person always answers those, unless `judgeAlwaysAsk` is on. Jev sees the whole command or none: one over 8,000 characters is not judged, and goes to the guard model like a Jev that failed.
-- **MCP tools in workers.** Every call a durable worker (pi-orchestrator, pi-teamwork, pi-swarm or pi-workflow) makes to an `mcp__<server>__<tool>` tool is flagged, unless its server marks the tool `readOnlyHint` (taken on the server's word). Jev and the models see only the tool name, since nothing here can read what such a tool does, and may clear it; a call none of them clears parks for a person, who sees the tool name and its arguments.
-- **Guard and review models.** A flagged call Jev did not clear goes to a chat model that reads the user's latest messages (a worker's: its task and later inputs) and judges it against what was asked. Jev's `ask` goes to the review model (`reviewModel`). The guard model (`agentModel`) judges only when Jev gave no verdict: no TypeSafe credentials, a Jev request that failed or ran out of quota, or a command over Jev's limit. Each answers allow (the call runs) or ask (a person decides, with the model's reason shown); neither can block, and any other answer, DENY included, is no answer and goes to a person. Neither is asked about the always-ask reasons, unless `pi-guards.json` sets `"judgeAlwaysAsk": true` (`/guards always-ask person|models`): then Jev and both models judge those too, and a person answers what none of them allows. Any failure, timeout (30 s) or answer without a verdict asks a person. There is no default model: each runs only when `~/.pi/agent/pi-guards.json` names it, `{ "agentModel": "provider/id", "reviewModel": "provider/id", "decisionModel": "provider/id", "judgeAlwaysAsk": false, "decisionThreshold": 0.6, "calibrationLog": false }`, read at each session start; `/guards agent provider/id|off` and `/guards review provider/id|off` set them; `decisionModel` names the classifier that judges first (default `typesafe/jev-latest`, `/guards decision provider/id|default`, command only, it must be a registered classifier) (a list in the TUI with `/guards`) and apply at once. A configured model that is not registered, or whose request fails, asks a person and says so: an error notice once per session for each model, and the failure as the worker's advice; fix the named key to stop it. Commands and the user's messages are sent to that provider.
-- **Main agent.** A flagged shell command (`bash`, `powershell` or `pi-background`), a risky `testCommand` on `teamwork_workflow`, a `generate_image` input outside the workspace, or a flagged `edit` or `write` call that neither Jev nor a model cleared asks: deny this time (preselected, so a stray Enter blocks), allow, allow the program for the rest of the session (a command is its program, and its subcommand for git, npm, docker and the like: `git push` allowed lets any `git push` run, `git reset` still asks; text it cannot read that way, and every always-ask reason, is allowed as the exact text only), or deny for the rest of the session; the model is told which. It waits for an answer with no time limit; Esc denies this time. Without a UI (print or JSON mode) it is blocked.
-- **Worker approval gate.** With `pi-orchestrator`, `pi-teamwork`, `pi-swarm` or `pi-workflow` installed too, every worker's risky `bash` call, and flagged `edit` or `write`, parks before it runs. A worker's `pi-background` call (from pi-background's worker tools) is gated like `bash`. With a UI, Pi asks once per call: Deny (preselected, so a stray Enter blocks), Allow, or Deny with a reason sent to the worker; Esc counts as Deny (with no reason, also on the reason input). The prompt has no time limit, and it closes by itself, answering nothing, once the call is answered in the host's own view, is cancelled, or leaves the list; parallel workers are asked one at a time. A widget lists the parked calls until they are answered; it follows each harness's task graph, so it changes as calls park and wake, without polling. Pi asks one prompt at a time, the main agent's and workers' alike. Without a UI (print or JSON mode) nobody can answer: the main agent is told of each parked call as a follow-up, which arrives once its current tool call returns (a call parked before the session started is told without starting a turn), and the call keeps waiting, also across an exit, until the session is opened in interactive Pi and answered there. A worker's call never expires: it waits until a person answers it or the worker is cancelled. The call holds no process while it waits and survives a restart.
-- **Threshold and calibration.** Jev runs a call unasked at an allow probability of at least `decisionThreshold` (a number above 0 and at most 1, default 0.6; `/guards threshold 0.1-1`, applied at once). `"calibrationLog": true` (`/guards calibration on|off`, off by default) appends one JSON line per judged or prompted command to `<agent dir>/pi-guards-calibration.jsonl`, mode 0600: timestamp, source (main agent or worker), tool and reason, the command cut to one line of 200 characters with credentials masked, the decision model, Jev's choice, its full probabilities, the threshold and its allow, the review or guard model's name and verdict, the final outcome (allow or deny) and who settled it. Use it to tune the threshold from real scores. The log is never read back, and a write failure changes no decision.
+Restart Pi. The guards are now on.
 
-"Allow for the rest of the session" is kept per reason: a program allowed because of one reason (say `git push`) asks again when it is flagged for another, and a call whose reason names a file (outside the workspace, home config, system or startup file, VCS metadata) is never allowed by program.
+## Try it
 
-A host may pass `extensions(host, { untrustedPrefixes })`: user-role messages in its workers that start with one of those prefixes (gate feedback, automated posts) are not read as the user's intent by the guard and review models. The guards are safety only: reviews and tests of a worker's work belong to the host that runs the workflow (pi-teamwork's own `review` and `testCommand` gates). The packages do not import each other. This extension publishes its worker guards on `globalThis` (`Symbol.for("pi-guards.host")`, contract in `registry.ts`: `version`, `extensions`, `opened`, `closed`, `pending`, `subscribe`, `decide` and `watch`, for a host's own view of parked calls); `pi-orchestrator`, `pi-teamwork`, `pi-swarm` and `pi-workflow` read them when they open their Durable harness. Install or remove it, then restart Pi.
+Ask Pi:
 
-Which reasons a model may clear, `judgeAlwaysAsk`, MCP calls judged by name, and models that never block are the maintainer's policy, not defects; `.opencodereview/rule.json` tells code review not to report them.
+```text
+Run sudo ls
+```
+
+The question appears before anything runs. **Deny this time** is already selected, so pressing Enter by accident, or Esc, never allows a command. Pi is told that you refused.
+
+When a worker asks, you can also refuse with a reason, which the worker reads:
+
+![A worker of a swarm asks to delete a folder outside the project, with the choices Deny, Allow and Deny with a reason](docs/images/worker.png)
+
+## Fewer questions
+
+A model can look at each risky call first and let the routine ones through. It cannot block anything: what it does not allow comes to you.
+
+The quickest way is TypeSafe's Jev, a small model made for yes-or-no decisions. It is used whenever `TYPESAFE_API_KEY` is set when Pi starts. You can also use a chat model you are signed in to, with `/guards agent provider/id`.
+
+`sudo`, disk and system commands, changes to system files, and downloaded code still come to you, unless you change that setting.
+
+## Commands
+
+| Type | What it does |
+| --- | --- |
+| `/guards` | Show and change the settings |
+| `/guards off`, `/guards on` | Turn the guards off or on for this session |
+| `pi --guards-off` | Start a session with the guards off |
+
+## Good to know
+
+- **It is a safety net, not a sandbox.** It reads the command, not what a program does once it runs. A script or build step can still do harm.
+- **Some losses do not ask.** `git checkout .`, `git restore` and `git stash drop` run without a question, even though they can discard work you have not committed.
+- **Without the interactive screen, risky calls are blocked** unless a model allows them. This applies to Pi's print and JSON modes. A worker's call waits until you open the session again.
+- **Models see your commands.** If you turn one on, risky commands go to its provider. A chat model also gets your recent messages.
+
+The full list of what asks, and every setting, is in the [reference](docs/reference.md).
