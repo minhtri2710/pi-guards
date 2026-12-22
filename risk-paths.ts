@@ -1,11 +1,10 @@
 /** Where a command writes or deletes: workspace, temp, home, system and metadata paths, and the per-check state riskOf keeps. */
 import { existsSync, readlinkSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
-import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SYSTEM_FILE, TOO_COMPLEX } from "./risk-reasons.ts";
+import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
+import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SYSTEM_FILE, TOO_COMPLEX, strongest } from "./risk-reasons.ts";
 import { XARGS_INPUT, computed } from "./risk-shell.ts";
 
 /**
@@ -243,15 +242,6 @@ export function real(target: string, links = 0): string {
   }
 }
 
-/** The path a file tool reaches, as Pi resolves it: `@` and `~` expanded, Unicode spaces normalized, a `file://` URL read, relative to `cwd`. */
-export function toolPath(path: string, cwd: string): string {
-  let value = path.replace(/^@/, "").replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
-  if (/^file:\/\//i.test(value)) value = fileURLToPath(value);
-  const home = process.env.HOME || homedir();
-  if (home && (value === "~" || value.startsWith("~/"))) value = join(home, value.slice(2));
-  return real(resolve(cwd, value));
-}
-
 const within = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname(dir)) { if ([".git", ".jj", ".hg"].some((name) => existsSync(join(dir, name)))) return true; if (dirname(dir) === dir) return false; } };
 
@@ -260,15 +250,25 @@ const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname
  * a temp directory, a VCS repository or as a new file (it only adds content) a change can be undone or is the task's
  * own; VCS metadata, Pi's project config, home config, and system or startup files always ask, wherever they are.
  * Symlinks are followed, so a link inside the workspace to a file outside it counts as outside.
+ * A `write` opens the path as written. An `edit`, and `generate_image` reading an input, take the first spelling that
+ * exists when they run, which an earlier call or a long wait for approval can change: every spelling is judged.
  */
 export function fileRisk(tool: string, path: string, directory?: string): string | undefined {
   if (!FILE_TOOLS.has(tool) && tool !== "generate_image") return undefined;
+  // Pi places a relative path in the directory as given, before any symlink in it is followed.
+  const base = resolve(directory ?? process.cwd());
+  let paths: string[];
+  try { paths = tool === "write" ? [writtenPath(path, base)] : readPaths(path, base); } catch { return TOO_COMPLEX; }
+  return strongest(paths.flatMap((path) => placeRisk(tool, path, base) ?? []));
+}
+/** fileRisk for one absolute path the tool may open. */
+function placeRisk(tool: string, path: string, directory: string): string | undefined {
   let cwd: string;
   let file: string;
   let home: string | undefined;
   try {
-    cwd = real(resolve(directory ?? process.cwd()));
-    file = toolPath(path, cwd);
+    cwd = real(directory);
+    file = real(path);
     home = process.env.HOME ? real(process.env.HOME) : undefined;
   } catch { return TOO_COMPLEX; }
   // The always-ask system and startup files first: `/etc/.git/config` is a system file before it is metadata.

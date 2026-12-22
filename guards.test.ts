@@ -1293,6 +1293,42 @@ test("an edit or write asks outside the workspace unless a repository or a new f
   }
 });
 
+test("a file tool is judged at the paths Pi opens: @ is an ordinary character, write takes the path as written, edit and generate_image any spelling", async () => {
+  const root = await mkdtemp(join(OUTSIDE, "file-spelling-")), temp = process.env.TMPDIR;
+  process.env.TMPDIR = "/nonexistent-temp";
+  try {
+    const work = join(root, "work"), loose = join(root, "loose"), notes = join(loose, "notes.txt");
+    await mkdir(join(work, "sub"), { recursive: true });
+    await mkdir(loose);
+    await writeFile(notes, "x");
+    for (const name of ["@link", "wide\u00a0link", "plain link", "Shot 1\u202fPM.txt"]) await symlink(notes, join(work, name));
+    const outside = "editing a file outside the workspace";
+    const cases: [string, string, string | undefined][] = [
+      ["write", "@link", outside],
+      ["edit", "@link", outside],
+      ["generate_image", "@link", "reading an image outside the workspace"],
+      ["write", "@/etc/hosts", undefined],
+      ["edit", "@/etc/hosts", undefined],
+      ["write", "@~/.zshrc", undefined],
+      ["edit", "@~/.zshrc", undefined],
+      ["write", "wide\u00a0link", outside],
+      ["edit", "wide\u00a0link", outside],
+      // Only edit falls back to another spelling; write creates the name it was given.
+      ["edit", "plain\u00a0link", outside],
+      ["write", "plain\u00a0link", undefined],
+      ["edit", "Shot 1 PM.txt", outside],
+      ["write", "Shot 1 PM.txt", undefined],
+    ];
+    for (const [tool, path, reason] of cases) assert.equal(fileRisk(tool, path, work), reason, `${tool} ${path}`);
+    // `..` leaves the directory as it is spelled, not the one a symlink leads to.
+    await symlink(join(work, "sub"), join(loose, "ws"));
+    assert.equal(fileRisk("write", "../notes.txt", join(loose, "ws")), outside);
+  } finally {
+    process.env.TMPDIR = temp;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a worker's edit of a system file parks for a person; its edits in its workspace run", async () => {
   const { harness, worker } = await setup(createApprovalExtension(), [call("edit", { path: "notes.md" }), call("edit", { path: "/etc/hosts" }), fauxAssistantMessage("done")]);
   await (await worker()).submit({ type: "input", content: "edit" }, C);
@@ -2305,13 +2341,16 @@ test("allowing git push for the session lets other git push calls run, but not a
   assert.match((await main.call("sudo ls -l")).reason, /did not allow/, "sudo is remembered as the exact text only");
 });
 
-test("a write through a symlink to a device, or to a path with a Unicode space, is a disk command", async () => {
+test("a write through a symlink to a device is a disk command, as is an edit whose plain-space spelling is one; write takes a Unicode space literally", async () => {
   const work = await mkdtemp(join(tmpdir(), "guards-review-"));
   try {
     await symlink("/dev/sda", join(work, "disk-link"));
     await symlink("/dev/sda", join(work, "space link"));
     assert.equal(fileRisk("write", "disk-link", work), "disk or system command");
     assert.equal(fileRisk("write", "/dev/sda", work), "disk or system command");
+    assert.equal(fileRisk("edit", "space\u00a0link", work), "disk or system command");
+    assert.equal(fileRisk("write", "space\u00a0link", work), undefined, "write creates a new file of that name");
+    await symlink("/dev/sda", join(work, "space\u00a0link"));
     assert.equal(fileRisk("write", "space\u00a0link", work), "disk or system command");
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -2664,9 +2703,10 @@ test("host.opened surfaces watchPending failure, notifies UI, and cleans up host
   }
 });
 
-test("fileRisk handles uppercase FILE:// URLs and fails closed on ELOOP in cwd or HOME", async () => {
-  assert.equal(fileRisk("edit", "FILE:///etc/passwd"), fileRisk("edit", "file:///etc/passwd"));
+test("fileRisk reads only lowercase file:// as a URL, as Pi does, and fails closed on ELOOP in cwd or HOME", async () => {
   const dir = await mkdtemp(join(tmpdir(), "guards-loop-"));
+  assert.equal(fileRisk("edit", "FILE:///etc/passwd", dir), undefined);
+  assert.equal(fileRisk("edit", "file:///etc/passwd", dir), "writing a system or startup file");
   const loopA = join(dir, "a");
   const loopB = join(dir, "b");
   const savedHome = process.env.HOME;
