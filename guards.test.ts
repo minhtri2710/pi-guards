@@ -265,6 +265,24 @@ test("the Pi extension confirms the main agent's risky bash and publishes worker
   assert.deepEqual(host.pending("teamwork"), []);
 });
 
+test("a .. after a symlink leaves the directory the link leads to, for every path a command writes or deletes", async () => {
+  const root = await mkdtemp(join(realpathSync(tmpdir()), "guards-dotdot-"));
+  try {
+    const work = join(root, "work"), out = join(root, "out");
+    for (const dir of [join(work, ".git", "hooks"), join(work, "src"), join(out, "sub"), join(out, "build")]) await mkdir(dir, { recursive: true });
+    await symlink(join(work, ".git", "hooks"), join(work, "hooks"));
+    await symlink(join(out, "sub"), join(work, "sub"));
+    // hooks/../config is .git/config, although it is spelled like ./config.
+    for (const command of ["echo x > hooks/../config", "cp x hooks/../config", `tee ${work}/hooks/../config < x`, "rm hooks/../config"]) assert.equal(riskOf(command, work), "changing VCS metadata or agent config", command);
+    // sub/../build is out/build, which is outside the workspace.
+    assert.deepEqual(deletionTargets("rm -rf sub/../build", work), [{ arg: "sub/../build", path: join(out, "build"), area: "temp", exists: true, link: true }]);
+    assert.equal(riskOf("rm -rf sub/../build", work), "recursive or forced rm");
+    // Without a link on the way it is the folded path.
+    assert.equal(riskOf("echo x > src/../config", work), undefined);
+    assert.equal(riskOf("rm -rf src/../dist", work), undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("deletionTargets gives the guard's own resolution of each path a command deletes, and nothing for other commands", async () => {
   const dir = await mkdtemp(join(realpathSync(tmpdir()), "guards-targets-"));
   try {

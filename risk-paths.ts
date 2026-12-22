@@ -23,12 +23,12 @@ export const writesDevice = (written: string, cwd: Cwd) => {
   const target = normalized(written);
   if (target.includes(XARGS_INPUT) || DEVICE.test(target)) return true;
   const resolved = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : "");
-  const targets = [...resolved.filter(Boolean), ...linked(resolved.filter((path) => path.startsWith("/")))];
+  const targets = [...resolved.filter(Boolean), ...linked(written, cwd)];
   if (targets.some((path) => DEVICE.test(path))) return true;
   return !/^(?:\/|~|\$)/.test(target) && cwd.some((dir) => !dir && /(?:^|\/)(?:r?disk\d|sd[a-z]|hd[a-z]|nvme\d|vd[a-z]|xvd[a-z]|mmcblk\d|md\d|dm-\d|loop\d|k?mem$)/.test(target));
 };
-/** Where a symlink among the paths a command writes leads, for the paths it moves: a write goes through the link, so it is checked as its target. A path that cannot be resolved adds none (writesOutside asks for it). */
-const linked = (paths: readonly string[]) => paths.flatMap((path) => { try { const target = real(path); return target === path ? [] : [target]; } catch { return []; } });
+/** Where `written` leads through the symlinks on its way, in each directory the command may run in: a write goes through a link, so it is checked as its target. A path that cannot be resolved adds none (writesOutside asks for it). */
+const linked = (written: string, cwd: Cwd) => cwd.flatMap((dir) => { const path = opened(dir, written); try { return path ? [real(path)] : []; } catch { return []; } });
 /** A write to a home config file, with a relative target resolved where the command runs; an unknown directory may be home. */
 // A target xargs reads from its input may be any file.
 export const writesHome = (written: string, cwd: Cwd) => {
@@ -36,21 +36,25 @@ export const writesHome = (written: string, cwd: Cwd) => {
   if (target.includes(XARGS_INPUT)) return true;
   // A path counts through the symlinks it follows: a link in the workspace to ~/.zshrc is not the workspace's own.
   const own = (path: string) => { try { return path.startsWith("/") && ownWorkspace(real(path), check.workspace); } catch { return false; } };
-  if (homeConfig(target) && !own(target)) return true;
+  if (homeConfig(target) && !own(expanded(written))) return true;
   const named = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : "");
-  const paths = [...named.filter(Boolean), ...linked(named.filter((path) => path.startsWith("/")))];
+  const paths = [...named.filter(Boolean), ...linked(written, cwd)];
   if (paths.some((path) => homeConfig(path) && !own(path))) return true;
   return !/^(?:\/|~|\$)/.test(target) && cwd.some((dir) => !dir && /^\.[^./]/.test(target));
 };
-/**
- * `target` as the shell reaches it: `~` and `$HOME` expanded and `.`, `..` and doubled slashes folded, so
- * `~/x/../.zshrc` is `~/.zshrc` and `//dev/sda` is `/dev/sda`.
- * Symlinks are not followed here; writesHome and writesProtected follow them from the paths this gives.
- */
-export const normalized = (target: string) => {
+/** `target` with `~` and `$HOME` expanded, its `..` kept as written. */
+const expanded = (target: string) => {
   const home = process.env.HOME?.replace(/\/*$/, "");
-  return target && posix.normalize(home ? target.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, home) : target);
+  return home ? target.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, home) : target;
 };
+/**
+ * `target` as it is spelled: `~` and `$HOME` expanded and `.`, `..` and doubled slashes folded, so
+ * `~/x/../.zshrc` is `~/.zshrc` and `//dev/sda` is `/dev/sda`.
+ * A `..` after a symlink leaves the directory the link leads to, which folding cannot see: `opened` keeps it for `real`.
+ */
+export const normalized = (target: string) => target && posix.normalize(expanded(target));
+/** The absolute path a program run in `dir` hands the system for `target`, its `..` unfolded for `real`; "" when `dir` is unknown and the path relative. */
+const opened = (dir: string, target: string) => { const path = expanded(target); return path.startsWith("/") ? path : dir && path ? `${dir}/${path}` : ""; };
 /**
  * The always-ask reasons fileRisk gives the file a command writes at `written`, besides devices and home config: VCS
  * metadata and Pi's project config, home startup items, and system directories.
@@ -60,7 +64,7 @@ export function writesProtected(written: string, cwd: Cwd): string[] {
   // A target xargs reads from its input may be any file; its home and device risks already say so.
   if (target.includes(XARGS_INPUT)) return [];
   const named = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : target);
-  const paths = [...named, ...linked(named.filter((path) => path.startsWith("/")))];
+  const paths = [...named, ...linked(written, cwd)];
   const reasons: string[] = [];
   // Only the part the command names: a project that lives under a dot directory is not metadata itself.
   // A relative target after `cd .git` is named by the directory it resolves to; the workspace itself is no metadata.
@@ -85,7 +89,7 @@ export const writesOutside = (written: string, cwd: Cwd) => {
     if (!dir && !target.startsWith("/")) return false;
     // A path that cannot be resolved (a link loop, no permission) is not known to be inside the workspace.
     let file: string;
-    try { file = real(resolve(dir, target)); } catch { return true; }
+    try { file = real(opened(dir, written)); } catch { return true; }
     return !file.startsWith("/dev/") && existsSync(file) && !within(check.workspace, file) && !temp.some((root) => root !== sep && within(root, file)) && !inRepo(file);
   });
 };
@@ -151,7 +155,7 @@ export function insideTemp(target: string) {
 }
 
 /**
- * True when every directory the command may run in resolves `target`, a literal path with no `..`, to a place inside the
+ * True when every directory the command may run in resolves `target`, a literal path that does not start with `..`, to a place inside the
  * workspace that holds no VCS metadata. The workspace itself counts only with `root`. Links are followed, so one that leads
  * out of the workspace is outside.
  */
@@ -161,7 +165,7 @@ export function inWorkspace(target: string, cwd: Cwd, root = false) {
   return cwd.every((dir) => {
     if (!dir) return false;
     let file: string;
-    try { file = real(resolve(dir, path)); } catch { return false; }
+    try { file = real(opened(dir, target)); } catch { return false; }
     if (!ownWorkspace(file, check.workspace)) return false;
     return file === check.workspace ? root : !file.slice(check.workspace.length + 1).split(sep).some(isMetadata);
   });
@@ -192,11 +196,12 @@ function targetsOf(arg: string, cwd: Cwd): Target[] {
   if (/[$`]/.test(word)) return [{ arg, area: "unknown", why: "expansion" }];
   const glob = computed(word);
   // A glob or brace word names what the shell finds in its literal directory: the part before the first computed component.
-  const literal = glob ? (() => { const cut = word.lastIndexOf("/", word.search(/[*?[]|\{[^}]*(?:,|\.\.)/)); return cut < 0 ? "." : cut === 0 ? "/" : word.slice(0, cut); })() : word;
+  const literalOf = (path: string) => { const cut = path.lastIndexOf("/", path.search(/[*?[]|\{[^}]*(?:,|\.\.)/)); return cut < 0 ? "." : cut === 0 ? "/" : path.slice(0, cut); };
+  const literal = glob ? literalOf(word) : word, written = glob ? literalOf(expanded(arg)) : arg;
   return cwd.map((dir): Target => {
     if (!dir) return { arg, area: "unknown", why: "directory unknown" };
     try {
-      const lexical = resolve(dir, literal), path = real(lexical);
+      const lexical = resolve(dir, literal), path = real(opened(dir, written));
       // A wildcard over a whole temp root reaches every program's temp files, so it is not routine cleanup.
       if (glob) return wholeTempGlob(word, literal, path) ? { arg, area: "unknown", why: "glob over a whole top directory" } : { arg, path, area: areaOf(path), why: "glob" };
       return { arg, path, area: areaOf(path), exists: existsSync(path), ...(sameFile(path, settled(lexical)) ? {} : { link: true as const }) };
