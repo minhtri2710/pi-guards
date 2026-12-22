@@ -227,15 +227,17 @@ const MISSING = new Set(["ENOENT", "ENOTDIR"]);
  * The real path of a target, following symlinks of the part that exists, a dangling one included (a write through it
  * creates its target); the rest is appended as written. Any other failure (a loop, no permission) throws: such a path
  * is never taken for the plain path it is spelled as.
+ * A `..` in a link leaves the directory the link before it leads to, as the system reads it. realpathSync without
+ * `.native`, and resolve() on a link's text, would drop it with the name before it.
  */
 export function real(target: string, links = 0): string {
-  try { return realpathSync(target); } catch (error) {
+  try { return realpathSync.native(target); } catch (error) {
     if (!MISSING.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
     let link: string | undefined;
     try { link = readlinkSync(target); } catch (inner) { if (!MISSING.has((inner as NodeJS.ErrnoException).code ?? "") && (inner as NodeJS.ErrnoException).code !== "EINVAL") throw inner; }
     if (link !== undefined) {
       if (links >= 40) throw Object.assign(new Error("too many symbolic links"), { code: "ELOOP" });
-      return real(resolve(dirname(target), link), links + 1);
+      return real((link.startsWith("/") ? link : `${dirname(target)}/${link}`).replace(/(?<=.)\/+$/, ""), links + 1);
     }
     const parent = dirname(target);
     return parent === target ? target : join(real(parent, links), basename(target));

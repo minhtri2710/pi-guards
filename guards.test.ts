@@ -2005,6 +2005,22 @@ test("a runner's local path is a command to check, a glued -qc text is its scrip
   for (const safe of ["npx ./node_modules/.bin/tsc -p .", "npx -q ./node_modules/.bin/tsc"]) assert.equal(riskOf(safe), undefined, safe);
 });
 
+test("a .. inside a symlink leaves the directory the link before it leads to, whether the file exists or not", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "guard-hop-"));
+  const metadata = "changing VCS metadata or agent config";
+  try {
+    await mkdir(join(dir, ".git", "x"), { recursive: true });
+    await writeFile(join(dir, ".git", "probe"), "x");
+    for (const [target, name] of [[".git/x", "dir"], ["dir/../probe", "@hop"], ["dir/../absent", "gone"], ["gone", "chain"], [`${dir}/dir/../absent`, "absolute"]] as const) await symlink(target, join(dir, name));
+    for (const name of ["@hop", "gone", "chain", "absolute"]) {
+      for (const tool of ["write", "edit"]) assert.equal(fileRisk(tool, name, dir), metadata, `${tool} ${name}`);
+      assert.equal(riskOf(`echo x > ./${name}`, dir), metadata, `bash ${name}`);
+    }
+    // In the path itself Pi folds `..` before opening it.
+    assert.equal(fileRisk("write", "dir/../probe", dir), undefined);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test("rsync and install find their destination past valued options, tar its mode in any cluster, and rm, git checkout and restore read computed, clustered and abbreviated flags", () => {
   assert.equal(riskOf("rsync -a evil /etc/hosts --exclude foo"), "writing a system or startup file");
   assert.equal(riskOf("install evil /usr/local/bin/tool -m 755"), "writing a system or startup file");
