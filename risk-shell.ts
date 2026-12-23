@@ -195,7 +195,14 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       if (/[;&<>\n]/.test(c)) { closed = false; regex = 0; }
     } else if (c === "(" && words.at(-1) === "=~" && words.includes("[[")) { add(c); regex = 1; continue; }
     if (array) {
-      if (c === ")") { endWord(); ({ words, word } = array); array = undefined; continue; }
+      if (c === ")") {
+        endWord(); ({ words, word } = array); array = undefined;
+        // zsh runs text glued to the ")" as a command, bash joins it to the word or refuses it.
+        let next = i + 1;
+        while (s.startsWith("\\\n", next)) next += 2;
+        if (next < s.length && !/[\s;&|()<>]/.test(s[next])) complex = true;
+        continue;
+      }
       if (c === "\n" && !pending.length) { endWord(); continue; }
       if (/[;|&(\n]/.test(c) || (/[<>]/.test(c) && s[i + 1] !== "(")) { closed = false; words = [...array.words, array.word, ...words]; array = undefined; }
     } else if (c === "(" && word !== undefined && !quoted && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/.test(word)) { array = { words, word: `${word}()` }; words = []; word = undefined; plain = false; continue; }
