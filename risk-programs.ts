@@ -17,7 +17,10 @@ const homeSource = (home = process.env.HOME?.replace(/\/*$/, "")) => String.raw`
  * or network namespace, or all capabilities. Built for HOME at each check, so it is tested beside RISKY, not in it.
  * Case-insensitive: Docker takes `cap_sys_admin` and `CAP_SYS_ADMIN` alike, and macOS paths ignore case.
  */
-export const hostMountPattern = (home = homeSource()) => risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${home})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${home})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`, "i");
+export const hostMountPattern = (home = homeSource()) =>
+  risky(
+    String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${home})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${home})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`,
+    "i");
 /** Tested on one simple command, from its program on. git, rm and the programs below have their own checks. */
 export const RISKY: readonly [RegExp, string][] = [
   [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, PRIVILEGE],
@@ -67,9 +70,58 @@ const INTERPRETERS = [/^python[\d.]*$/, /^(?:node|nodejs|bun)$/, /^deno$/, /^per
 export const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"]);
 /** kubectl and helm subcommands, the ones that change a cluster first; the first one named is the subcommand. */
 const KUBE_CHANGE = new Set(["delete", "apply", "create", "replace", "patch", "edit", "scale", "drain", "cordon", "uncordon", "taint", "label", "annotate", "set", "expose", "run", "autoscale", "rollout"]);
-const KUBE_VERBS = new Set([...KUBE_CHANGE, "get", "describe", "logs", "top", "explain", "api-resources", "api-versions", "version", "config", "diff", "auth", "port-forward", "exec", "cp", "attach", "wait", "events", "cluster-info", "kustomize", "proxy", "debug", "completion", "plugin", "certificate"]);
+const KUBE_VERBS = new Set([
+  ...KUBE_CHANGE,
+  "get",
+  "describe",
+  "logs",
+  "top",
+  "explain",
+  "api-resources",
+  "api-versions",
+  "version",
+  "config",
+  "diff",
+  "auth",
+  "port-forward",
+  "exec",
+  "cp",
+  "attach",
+  "wait",
+  "events",
+  "cluster-info",
+  "kustomize",
+  "proxy",
+  "debug",
+  "completion",
+  "plugin",
+  "certificate"
+]);
 const HELM_CHANGE = new Set(["install", "upgrade", "uninstall", "delete", "rollback", "push"]);
-const HELM_VERBS = new Set([...HELM_CHANGE, "list", "ls", "template", "status", "get", "show", "search", "repo", "lint", "version", "history", "dependency", "package", "pull", "env", "test", "plugin", "registry", "create", "verify", "completion"]);
+const HELM_VERBS = new Set([
+  ...HELM_CHANGE,
+  "list",
+  "ls",
+  "template",
+  "status",
+  "get",
+  "show",
+  "search",
+  "repo",
+  "lint",
+  "version",
+  "history",
+  "dependency",
+  "package",
+  "pull",
+  "env",
+  "test",
+  "plugin",
+  "registry",
+  "create",
+  "verify",
+  "completion"
+]);
 const GCLOUD_CHANGE = new Set(["delete", "deploy", "create", "update", "set-iam-policy", "add-iam-policy-binding", "remove-iam-policy-binding"]);
 /** kubectl and helm options whose next word is a value, so a namespace named like a subcommand (`-n test`) is not taken for one. */
 const KUBE_VALUED = /^(?:-n|--namespace|--context|--kube-context|--kubeconfig|--cluster|--user|--as|-s|--server)$/;
@@ -202,7 +254,9 @@ export function runnerTails(name: string, args: readonly string[]): (readonly st
 /** Options of shells and interpreters that take the next word as their value (`-o pipefail`, `-W ignore`), so it is no script. */
 export const valuedOption = (program: string, word: string) => SHELLS.has(program) ? /^(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file|--emulate)$/.test(word)
   : /^python/.test(program) ? /^-[a-zA-Z]*[WX]$/.test(word)
-  : /^(?:node|nodejs|bun)$/.test(program) ? /^(?:--input-type|-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--title|--env-file|--env-file-if-exists|--watch-path|--redirect-warnings|--disable-warning)$/.test(word) || (program === "bun" && /^--(?:cwd|preload)$/.test(word))
+  : /^(?:node|nodejs|bun)$/.test(program)
+    ? /^(?:--input-type|-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--title|--env-file|--env-file-if-exists|--watch-path|--redirect-warnings|--disable-warning)$/
+    .test(word) || (program === "bun" && /^--(?:cwd|preload)$/.test(word))
   : program === "deno" ? /^(?:-c|--config|-L|--log-level|--import-map|--ext)$/.test(word)
   : program === "perl" ? /^-[a-zA-Z]*I$/.test(word)
   : program === "ruby" ? /^-[a-zA-Z]*[IrCE]$/.test(word)
@@ -268,7 +322,13 @@ export function inputIsData(words: readonly string[], program: string) {
   if (script === undefined || script === "-" || /^\/(?:dev|proc)\//.test(posix.normalize(script))) return false;
   const python = program.startsWith("python"), last = options.at(-1) ?? "";
   const module = python && /^-[bBdEIOPqRsSuvx]*m$/.test(last);
-  const code = python ? /^-[bBdEIOPqRsSuvx]*c$/.test(last) : /^(?:node|nodejs|bun)$/.test(program) ? /^(?:-e|-p|-pe|--eval|--print)$/.test(last) : program === "php" ? last === "-r" : /^(?:ruby|perl)$/.test(program) && /^-[aclnpsw0-9]*e$/.test(last);
+  const code = python
+    ? /^-[bBdEIOPqRsSuvx]*c$/.test(last)
+    : /^(?:node|nodejs|bun)$/.test(program)
+      ? /^(?:-e|-p|-pe|--eval|--print)$/.test(last)
+      : program === "php"
+        ? last === "-r"
+        : /^(?:ruby|perl)$/.test(program) && /^-[aclnpsw0-9]*e$/.test(last);
   // A long option before another option took no script; only the last one can.
   const known = options.every((arg, index) => valuedOption(program, arg) || valuedOption(program, options[index - 1] ?? "") ? !/^\/(?:dev|proc)\//.test(posix.normalize(arg))
     : (index === options.length - 1 && (module || code)) || plainOption(program, arg) || (/^--[\w-]+$/.test(arg) && arg !== "--interactive" && index < options.length - 1));
@@ -358,8 +418,120 @@ const WGET_UNKNOWN = ["--input-file", "--base", "--config", "--execute", "--recu
 const FETCH_VALUED: Readonly<Record<string, { short: string; hostShort: string; long: ReadonlySet<string> }>> = {
   // `hostShort` options take a value that names where to connect or what to fetch (`-xhttp://proxy`, wget's `-e`
   // command, `-i` URL list, `-B` base URL, `-D` domains), so their value is an operand.
-  curl: { short: "AbcCdDeEFhHKmoPQrtTuUwXYyz", hostShort: "x", long: new Set(["--user-agent", "--cookie", "--cookie-jar", "--continue-at", "--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode", "--json", "--dump-header", "--referer", "--cert", "--cacert", "--capath", "--key", "--cert-type", "--key-type", "--pass", "--form", "--form-string", "--header", "--proxy-header", "--config", "--max-time", "--connect-timeout", "--output", "--output-dir", "--ftp-port", "--quote", "--range", "--upload-file", "--user", "--proxy-user", "--write-out", "--request", "--speed-limit", "--speed-time", "--time-cond", "--retry", "--retry-delay", "--retry-max-time", "--max-filesize", "--max-redirs", "--limit-rate", "--trace", "--trace-ascii", "--stderr", "--oauth2-bearer", "--etag-save", "--etag-compare", "--variable", "--create-file-mode", "--keepalive-time", "--expect100-timeout", "--happy-eyeballs-timeout-ms", "--parallel-max", "--netrc-file", "--ciphers", "--tls-max", "--pinnedpubkey", "--interface", "--local-port", "--unix-socket", "--abstract-unix-socket", "--aws-sigv4", "--hsts", "--alt-svc", "--url-query"]) },
-  wget: { short: "oaOPtTwQUARIXl", hostShort: "eiBD", long: new Set(["--output-file", "--append-output", "--output-document", "--directory-prefix", "--tries", "--timeout", "--wait", "--quota", "--user-agent", "--header", "--post-data", "--post-file", "--body-data", "--body-file", "--method", "--load-cookies", "--save-cookies", "--ca-certificate", "--ca-directory", "--certificate", "--private-key", "--user", "--password", "--http-user", "--http-password", "--accept", "--reject", "--level", "--limit-rate", "--dns-timeout", "--connect-timeout", "--read-timeout", "--max-redirect"]) },
+  curl: {
+    short: "AbcCdDeEFhHKmoPQrtTuUwXYyz",
+    hostShort: "x",
+    long: new Set([
+      "--user-agent",
+      "--cookie",
+      "--cookie-jar",
+      "--continue-at",
+      "--data",
+      "--data-ascii",
+      "--data-binary",
+      "--data-raw",
+      "--data-urlencode",
+      "--json",
+      "--dump-header",
+      "--referer",
+      "--cert",
+      "--cacert",
+      "--capath",
+      "--key",
+      "--cert-type",
+      "--key-type",
+      "--pass",
+      "--form",
+      "--form-string",
+      "--header",
+      "--proxy-header",
+      "--config",
+      "--max-time",
+      "--connect-timeout",
+      "--output",
+      "--output-dir",
+      "--ftp-port",
+      "--quote",
+      "--range",
+      "--upload-file",
+      "--user",
+      "--proxy-user",
+      "--write-out",
+      "--request",
+      "--speed-limit",
+      "--speed-time",
+      "--time-cond",
+      "--retry",
+      "--retry-delay",
+      "--retry-max-time",
+      "--max-filesize",
+      "--max-redirs",
+      "--limit-rate",
+      "--trace",
+      "--trace-ascii",
+      "--stderr",
+      "--oauth2-bearer",
+      "--etag-save",
+      "--etag-compare",
+      "--variable",
+      "--create-file-mode",
+      "--keepalive-time",
+      "--expect100-timeout",
+      "--happy-eyeballs-timeout-ms",
+      "--parallel-max",
+      "--netrc-file",
+      "--ciphers",
+      "--tls-max",
+      "--pinnedpubkey",
+      "--interface",
+      "--local-port",
+      "--unix-socket",
+      "--abstract-unix-socket",
+      "--aws-sigv4",
+      "--hsts",
+      "--alt-svc",
+      "--url-query"
+    ])
+  },
+  wget: {
+    short: "oaOPtTwQUARIXl",
+    hostShort: "eiBD",
+    long: new Set([
+      "--output-file",
+      "--append-output",
+      "--output-document",
+      "--directory-prefix",
+      "--tries",
+      "--timeout",
+      "--wait",
+      "--quota",
+      "--user-agent",
+      "--header",
+      "--post-data",
+      "--post-file",
+      "--body-data",
+      "--body-file",
+      "--method",
+      "--load-cookies",
+      "--save-cookies",
+      "--ca-certificate",
+      "--ca-directory",
+      "--certificate",
+      "--private-key",
+      "--user",
+      "--password",
+      "--http-user",
+      "--http-password",
+      "--accept",
+      "--reject",
+      "--level",
+      "--limit-rate",
+      "--dns-timeout",
+      "--connect-timeout",
+      "--read-timeout",
+      "--max-redirect"
+    ])
+  },
 };
 /** Programs that fetch from another machine; only curl's and wget's local targets are told apart. */
 const FETCHERS = /^(?:curl|wget|http|https|xh|xhs|aria2c|scp|sftp|nc|ncat|netcat|socat)$/;
@@ -404,9 +576,24 @@ export function fetchesRemote(command: readonly string[], upload = false) {
 
 /** Short and long options of a writer whose value is a file it writes, or a directory it writes into. */
 const WRITER_FILES: Readonly<Record<string, readonly [string, readonly string[]]>> = { curl: ["o", ["--output"]], wget: ["O", ["--output-document"]] };
-const WRITER_DIRS: Readonly<Record<string, readonly [string, readonly string[]]>> = { tar: ["C", ["--directory"]], bsdtar: ["C", ["--directory"]], gtar: ["C", ["--directory"]], unzip: ["d", []], curl: ["", ["--output-dir"]], wget: ["P", ["--directory-prefix"]], cp: ["t", ["--target-directory"]], mv: ["t", ["--target-directory"]], ln: ["t", ["--target-directory"]], install: ["t", ["--target-directory"]] };
+const WRITER_DIRS: Readonly<Record<string, readonly [string, readonly string[]]>> = {
+  tar: ["C", ["--directory"]],
+  bsdtar: ["C", ["--directory"]],
+  gtar: ["C", ["--directory"]],
+  unzip: ["d", []],
+  curl: ["", ["--output-dir"]],
+  wget: ["P", ["--directory-prefix"]],
+  cp: ["t", ["--target-directory"]],
+  mv: ["t", ["--target-directory"]],
+  ln: ["t", ["--target-directory"]],
+  install: ["t", ["--target-directory"]]
+};
 /** Options of install and rsync that take the next word as their value, so it is no file operand. */
-const COPY_VALUED = { install: /^(?:--(?:suffix|target-directory|mode|owner|group)|-[a-zA-Z]*[StmogS])$/, rsync: /^(?:--(?:exclude|include|filter|exclude-from|include-from|files-from|rsh|port|bwlimit|backup-dir|suffix|compare-dest|copy-dest|link-dest|partial-dir|temp-dir|chmod|chown|usermap|groupmap|max-size|min-size|timeout|log-file|rsync-path|out-format|info|debug|iconv|password-file|read-batch|write-batch|only-write-batch|remote-option|block-size|max-delete|modify-window|checksum-choice|skip-compress|address|sockopts|stop-after|stop-at)|-[a-zA-Z]*[efMTBhP])$/ };
+const COPY_VALUED = {
+  install: /^(?:--(?:suffix|target-directory|mode|owner|group)|-[a-zA-Z]*[StmogS])$/,
+  rsync:
+    /^(?:--(?:exclude|include|filter|exclude-from|include-from|files-from|rsh|port|bwlimit|backup-dir|suffix|compare-dest|copy-dest|link-dest|partial-dir|temp-dir|chmod|chown|usermap|groupmap|max-size|min-size|timeout|log-file|rsync-path|out-format|info|debug|iconv|password-file|read-batch|write-batch|only-write-batch|remote-option|block-size|max-delete|modify-window|checksum-choice|skip-compress|address|sockopts|stop-after|stop-at)|-[a-zA-Z]*[efMTBhP])$/
+};
 /** The file operands of cp, mv, ln, install and rsync: the values of options such as -t, -m, -o and --exclude are no files. */
 export function copyOperands(name: string, args: readonly string[]) {
   const valued = name === "install" ? COPY_VALUED.install : name === "rsync" ? COPY_VALUED.rsync : /^(?:--(?:suffix|target-directory)|-[a-zA-Z]*[St])$/;
@@ -452,7 +639,13 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
   if (/^g?sed$/.test(name) && args.some((arg) => /^-[a-zA-Z]*i/.test(arg) || names(arg, "--in-place"))) files.push(...(args.some((arg) => /^-[a-zA-Z]*[ef]/.test(arg) || names(arg, "--expression", "--file")) ? operands : operands.slice(1)));
   if (file) files.push(...optionValues(args, ...file));
   // tar -f names the archive it creates or updates (`tar -cf out.tar .`, old style `tar cf out.tar .`); `-` is stdout.
-  if (/^(?:bsd|g)?tar$/.test(name) && !tarExtracts(args) && (/[cru]/.test(tarModes(args)) || args.some((arg) => names(arg, "--create", "--append", "--update")))) files.push(...optionValues(/^[a-zA-Z]+$/.test(args[0] ?? "") ? ["-" + args[0], ...args.slice(1)] : args, "f", ["--file"]).filter((target) => target !== "-"));
+  if (
+    /^(?:bsd|g)?tar$/.test(name) &&
+    !tarExtracts(args) &&
+    (/[cru]/.test(tarModes(args)) || args.some((arg) => names(arg, "--create", "--append", "--update"))))
+    files.push(
+      ...optionValues(/^[a-zA-Z]+$/.test(args[0] ?? "") ? ["-" + args[0], ...args.slice(1)] : args, "f", ["--file"]).filter((
+        target) => target !== "-"));
   return { files, dirs, ...(into === undefined ? {} : { into }) };
 }
 /** tar's mode letters: the old-style first word (`cf`) and every cluster of short flags (`-v -cf`), but no archive name or value. */
@@ -501,7 +694,27 @@ export function scriptFile(words: readonly string[]): string | undefined {
 }
 
 /** curl's options that write a file or read options from one (`-o`, `-O`, `-J`, `-D`, `-c`, `-K`), so where its download goes is not the terminal. */
-const CURL_FILES = { short: "oOJDcK", long: ["--output", "--output-dir", "--remote-name", "--remote-name-all", "--remote-header-name", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii", "--stderr", "--etag-save", "--hsts", "--alt-svc", "--config", "--next", "--libcurl"] };
+const CURL_FILES = {
+  short: "oOJDcK",
+  long: [
+    "--output",
+    "--output-dir",
+    "--remote-name",
+    "--remote-name-all",
+    "--remote-header-name",
+    "--dump-header",
+    "--cookie-jar",
+    "--trace",
+    "--trace-ascii",
+    "--stderr",
+    "--etag-save",
+    "--hsts",
+    "--alt-svc",
+    "--config",
+    "--next",
+    "--libcurl"
+  ]
+};
 /**
  * True when a fetch's download reaches no other command: a curl that saves no file and whose output ends in /dev/null
  * (`curl -s https://e/health > /dev/null`). Output left on stdout may still feed a pipe of an enclosing group

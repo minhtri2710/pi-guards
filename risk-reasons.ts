@@ -22,9 +22,29 @@ export const MAY_DEPLOY = "may deploy or publish";
 export const FILE_TARGET_REASONS: ReadonlySet<string> = new Set([OUTSIDE, HOME_CONFIG, EDIT_OUTSIDE, EDIT_HIDDEN, IMAGE_OUTSIDE, SYSTEM_FILE, METADATA_REASON]);
 /** A tool of an MCP server: its effects are unknown to these rules, so every call a worker makes is flagged and a model or a person answers it. */
 export const MCP_REASON = "calling an MCP server tool";
-/** Reasons that change shared or remote state, the system, or run code nobody can read here. They gate nothing by themselves: riskOf shows one of these before a milder reason when a command has several. Only ALWAYS_ASK keeps a model from clearing a command, unless `judgeAlwaysAsk` is set in pi-guards.json. */
-export const HARD_REASONS: ReadonlySet<string> = new Set([PUSH, PUBLISH, PRIVILEGE, DISK_SYSTEM, DOWNLOAD_INTO_SHELL, SECRET_UPLOAD, VARIABLE_RUNS_CODE, HOME_CONFIG, TEXT_INTO_SHELL, HIDDEN_IN_EXPANSION, TOO_COMPLEX, METADATA_REASON, SYSTEM_FILE, MAY_DEPLOY, MCP_REASON]);
-/** Hard reasons no model may clear: a person always answers these (root, disk and system changes, downloads run as code, secret uploads), unless `judgeAlwaysAsk` in pi-guards.json sends them through Jev and the models too. The guard and review models judge every other flagged reason, opaque code included, and may only allow or ask. */
+/** Reasons that change shared or remote state, the system, or run code nobody can read here. They gate nothing by
+ * themselves: riskOf shows one of these before a milder reason when a command has several. Only ALWAYS_ASK keeps a
+ * model from clearing a command, unless `judgeAlwaysAsk` is set in pi-guards.json. */
+export const HARD_REASONS: ReadonlySet<string> = new Set([
+  PUSH,
+  PUBLISH,
+  PRIVILEGE,
+  DISK_SYSTEM,
+  DOWNLOAD_INTO_SHELL,
+  SECRET_UPLOAD,
+  VARIABLE_RUNS_CODE,
+  HOME_CONFIG,
+  TEXT_INTO_SHELL,
+  HIDDEN_IN_EXPANSION,
+  TOO_COMPLEX,
+  METADATA_REASON,
+  SYSTEM_FILE,
+  MAY_DEPLOY,
+  MCP_REASON
+]);
+/** Hard reasons no model may clear: a person always answers these (root, disk and system changes, downloads run as
+ * code, secret uploads), unless `judgeAlwaysAsk` in pi-guards.json sends them through Jev and the models too. The
+ * guard and review models judge every other flagged reason, opaque code included, and may only allow or ask. */
 export const ALWAYS_ASK: ReadonlySet<string> = new Set([PRIVILEGE, DISK_SYSTEM, SYSTEM_FILE, DOWNLOAD_INTO_SHELL, SECRET_UPLOAD]);
 
 /** True when any of `reasons` is person-only or names a file: a session key for the program would clear the command it hides, so only its exact text may be allowed. */

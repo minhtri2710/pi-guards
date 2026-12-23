@@ -87,7 +87,14 @@ export default function (pi: ExtensionAPI) {
     for (const key of asked) if (!listed.has(key)) { asked.delete(key); answered.delete(key); }
     for (const key of answered) if (!listed.has(key)) answered.delete(key);
     const paint = (color: "warning" | "dim", text: string) => ui && mode === "tui" ? ui.theme.fg(color, text) : text;
-    ui?.setWidget("guards-pending", all.length ? [paint("warning", `Workers waiting for approval: ${all.length}`), ...all.map((item) => `  ${id(item)} ${paint("dim", `(${item.request.reason})`)}: ${cut(item.request.command)}`)] : undefined);
+    ui?.setWidget(
+      "guards-pending",
+      all.length
+        ? [
+            paint("warning", `Workers waiting for approval: ${all.length}`),
+            ...all.map((item) => `  ${id(item)} ${paint("dim", `(${item.request.reason})`)}: ${cut(item.request.command)}`)
+          ]
+        : undefined);
     for (const item of all) ask(item);
     // A prompt whose call left the list (answered elsewhere, cancelled, its host closed) or whose host now
     // shows it itself closes.
@@ -141,7 +148,8 @@ export default function (pi: ExtensionAPI) {
       if (told.has(key)) return;
       told.add(key);
       try {
-        const content = `${item.host} worker ${id(item)} waits for approval (${item.request.reason}): ${shown(item.request.command)}\nNo one can answer it in this mode. It waits until answered, also across an exit; to answer it, open this session in interactive Pi. Tell the user the command and the reason; do not run it yourself.`;
+        const content = `${item.host} worker ${id(item)} waits for approval (${item.request.reason}): ${shown(item.request.command)}\nNo one can answer it in this mode. It waits until answered, also across an exit; to answer it, open this\
+ session in interactive Pi. Tell the user the command and the reason; do not run it yourself.`;
         pi.sendMessage({ customType: MESSAGE_TYPE, content, display: true, details: { id: id(item), ...item.request } }, { deliverAs: "followUp", triggerTurn: item.request.at >= startedAt });
       } catch { asked.delete(key); told.delete(key); }
       return;
@@ -159,7 +167,15 @@ export default function (pi: ExtensionAPI) {
       prompting.set(key, own);
       try {
         // Deny is first, so preselected: a stray Enter blocks. Esc (undefined) is Deny, with no note; only the signal (answered elsewhere, left the list, shutdown) answers nothing.
-        const choice = await askPerson({ ui: prompts, mode }, { title: `${item.host} worker asks to run ${item.request.reason}`, command: shown(item.request.command), advice: item.request.advice ? [plain(item.request.advice)] : [], options: [DENY, ALLOW, DENY_NOTE] }, signal);
+        const choice = await askPerson(
+          { ui: prompts, mode },
+          {
+            title: `${item.host} worker asks to run ${item.request.reason}`,
+            command: shown(item.request.command),
+            advice: item.request.advice ? [plain(item.request.advice)] : [],
+            options: [DENY, ALLOW, DENY_NOTE]
+          },
+          signal);
         if (signal.aborted) return;
         let rawNote: string | undefined;
         if (choice === DENY_NOTE) {
@@ -309,7 +325,17 @@ export default function (pi: ExtensionAPI) {
     try { decisionThreshold = readDecisionThreshold(); } catch (error) { decisionThreshold = DEFAULT_THRESHOLD; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the threshold is ${DEFAULT_THRESHOLD}.`, "warning"); }
     try { calibrationLog = readCalibrationLog(); } catch (error) { calibrationLog = false; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the calibration log is off.`, "warning"); }
     try { decisionModel = readDecisionModel(); } catch (error) { decisionModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; Jev judges.`, "warning"); }
-    if (decisionModel && !ctx.modelRegistry.findOfType("classifier", decisionModel.slice(0, decisionModel.indexOf("/")), decisionModel.slice(decisionModel.indexOf("/") + 1))) { ctx.ui?.notify?.(`pi-guards: decision model ${decisionModel} is not an available classifier; no classifier judges, so flagged commands go to the models or a person. Fix decisionModel in pi-guards.json.`, "warning"); }
+    if (
+      decisionModel &&
+      !ctx.modelRegistry.findOfType(
+        "classifier",
+        decisionModel.slice(0, decisionModel.indexOf("/")),
+        decisionModel.slice(decisionModel.indexOf("/") + 1)))
+    {
+      ctx.ui?.notify?.(
+        `pi-guards: decision model ${decisionModel} is not an available classifier; no classifier judges, so flagged commands go to the models or a person. Fix decisionModel in pi-guards.json.`,
+        "warning"
+    ); }
     slot[RULES] = { riskOf, fileRisk, judge, agent, reviewer, off: () => off, log };
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
@@ -363,7 +389,18 @@ export default function (pi: ExtensionAPI) {
     const { verdict, second } = await cascade({ judge, agent, reviewer }, { command: text, reason, cwd: ctx.cwd, intent, ...(targets ? { targets } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
     const brief = cut(command);
     const classifierLabel = decisionModel || "Jev";
-    const record = (outcome: CalibrationInput["outcome"], by: CalibrationInput["by"], second?: AgentVerdict) => log({ source: "main", tool: event.toolName, reason, command, jev: verdict, decisionModel, second: second && { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome, by });
+    const record = (outcome: CalibrationInput["outcome"], by: CalibrationInput["by"], second?: AgentVerdict) =>
+      log({
+        source: "main",
+        tool: event.toolName,
+        reason,
+        command,
+        jev: verdict,
+        decisionModel,
+        second: second && { ...second, by: verdict ? "reviewModel" : "agentModel" },
+        outcome,
+        by
+      });
     if (verdict?.allow) { record("allow", "jev"); if (ctx.hasUI) ctx.ui.notify(`${classifierLabel} allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
     const speaker = verdict ? "Review model" : "Guard model";
     if (second?.failed && ctx.hasUI && !(verdict ? reviewTold : guardTold)) { if (verdict) reviewTold = true; else guardTold = true; ctx.ui.notify(`pi-guards: ${plain(second.why)}.`, "error"); }
@@ -371,7 +408,18 @@ export default function (pi: ExtensionAPI) {
     if (!ctx.hasUI) { record("deny", "no ui", second); return { block: true, reason: `Blocked without a UI to confirm (${reason}).` }; }
     const advice = [...(verdict ? [`${classifierLabel} says ask (allow ${verdict.probability.toFixed(2)})`] : []), ...(second ? [`${speaker}: ${plain(second.why)}`] : [])];
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
-    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; return askPerson(ctx, { title: `Allow ${reason}?`, command: shown(command), advice, options: [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), DENY_SESSION] }, ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal); });
+    const turn = queue(async (signal) => {
+      if (ctx.signal?.aborted) return undefined;
+      return askPerson(
+        ctx,
+        {
+          title: `Allow ${reason}?`,
+          command: shown(command),
+          advice,
+          options: [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), DENY_SESSION]
+        },
+        ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal
+    ); });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await untilAborted(turn, ctx.signal);
     // An aborted turn is no one's answer: the calibration log keeps only what a person chose.
@@ -386,7 +434,10 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("guards", {
-    description: "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge the always-ask reasons: [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models|threshold 0.1-1|calibration on|off]",
+    description:
+      "Turn the guards off or on for this session, or show or set the guard and review models and whether they judge" +
+        " the always-ask reasons: [off|on|agent|review provider/id|off|decision provider/id|default|always-ask" +
+        " person|models|threshold 0.1-1|calibration on|off]",
     getArgumentCompletions: (prefix) => {
       const values = ["on", "off", "agent", "review", "decision", "decision default", "always-ask person", "always-ask models", "threshold", "calibration on", "calibration off"];
       const hits = values.filter((value) => value.startsWith(prefix));
@@ -398,13 +449,37 @@ export default function (pi: ExtensionAPI) {
         off = word === "off";
         pi.appendEntry(STATE, { off });
         show(ctx);
-        ctx.ui.notify(off ? "pi-guards: off for this session. Calls run unasked, workers included; a worker call already waiting still needs its prompt answered. /guards on restores the guards." : "pi-guards: on.", off ? "warning" : "info");
+        ctx.ui.notify(
+          off
+            ? "pi-guards: off for this session. Calls run unasked, workers included; a worker call already waiting still needs its prompt answered. /guards on restores the guards."
+            : "pi-guards: on.",
+          off ? "warning" : "info");
         return;
       }
       const file = join(getAgentDir(), CONFIG_FILE);
       let current: { agent?: string; review?: string; decision?: string; alwaysAsk: boolean; threshold: number; calibration: boolean };
-      try { current = { agent: readAgentModel(file), review: readReviewModel(file), decision: readDecisionModel(file), alwaysAsk: readJudgeAlwaysAsk(file), threshold: readDecisionThreshold(file), calibration: readCalibrationLog(file) }; } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
-      const summary = `Guard model (judges a flagged command when Jev gave no verdict): ${current.agent ?? "off"}\nReview model (rechecks a command Jev said ask about): ${current.review ?? "off"}\nDecision model (the classifier that judges first): ${current.decision ?? "default, typesafe/jev-latest"}\nAlways-ask reasons (privilege escalation, system commands, downloads run as code, secret uploads) answered by: ${current.alwaysAsk ? "Jev and the models (a person answers what they do not allow)" : "a person"}\nJev runs a command unasked at an allow probability of at least: ${current.threshold}\nCalibration log (${CALIBRATION_FILE} in the agent directory): ${current.calibration ? "on" : "off"}\nSaved to ${file}. Set with /guards agent|review provider/id|off, /guards decision provider/id|default, /guards always-ask person|models, /guards threshold 0.1-1 and /guards calibration on|off. /guards off|on switches every guard for this session.`;
+      try {
+        current = {
+          agent: readAgentModel(file),
+          review: readReviewModel(file),
+          decision: readDecisionModel(file),
+          alwaysAsk: readJudgeAlwaysAsk(file),
+          threshold: readDecisionThreshold(file),
+          calibration: readCalibrationLog(file)
+        };
+      } catch (error) {
+        ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error");
+        return;
+      }
+      const summary = `Guard model (judges a flagged command when Jev gave no verdict): ${current.agent ?? "off"}\n\
+Review model (rechecks a command Jev said ask about): ${current.review ?? "off"}\n\
+Decision model (the classifier that judges first): ${current.decision ?? "default, typesafe/jev-latest"}\n\
+Always-ask reasons (privilege escalation, system commands, downloads run as code, secret uploads) answered by:\
+ ${current.alwaysAsk ? "Jev and the models (a person answers what they do not allow)" : "a person"}\n\
+Jev runs a command unasked at an allow probability of at least: ${current.threshold}\n\
+Calibration log (${CALIBRATION_FILE} in the agent directory): ${current.calibration ? "on" : "off"}\n\
+Saved to ${file}. Set with /guards agent|review provider/id|off, /guards decision provider/id|default,\
+ /guards always-ask person|models, /guards threshold 0.1-1 and /guards calibration on|off. /guards off|on switches every guard for this session.`;
       const [first, second] = args.trim().split(/\s+/);
       let which: string | undefined = first, value: string | undefined = second;
       if (!which) {
@@ -439,7 +514,15 @@ export default function (pi: ExtensionAPI) {
       }
       if (which === "decision") {
         const slash = (value ?? "").indexOf("/");
-        if (!value || (value !== "default" && (slash < 1 || !ctx.modelRegistry.findOfType("classifier", value.slice(0, slash), value.slice(slash + 1))))) { ctx.ui.notify(value ? `pi-guards: ${value} is not an available classifier.` : "Usage: /guards decision provider/id|default", value ? "error" : "warning"); return; }
+        if (
+          !value ||
+          (value !== "default" && (slash < 1 || !ctx.modelRegistry.findOfType("classifier", value.slice(0, slash), value.slice(slash + 1)))))
+        {
+          ctx.ui.notify(
+            value ? `pi-guards: ${value} is not an available classifier.` : "Usage: /guards decision provider/id|default",
+            value ? "error" : "warning"
+          ); return;
+        }
         try { writeSetting("decisionModel", value === "default" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
         decisionModel = value === "default" ? undefined : value;
         ctx.ui.notify(`pi-guards: decision model ${value === "default" ? "default (typesafe/jev-latest)" : value}.`, "info");
@@ -467,7 +550,12 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`pi-guards: always-ask reasons: ${judgeAlwaysAsk ? "Jev and the models judge them; a person answers what they do not allow" : "a person answers them"}.`, judgeAlwaysAsk ? "warning" : "info");
         return;
       }
-      if ((which !== "agent" && which !== "review") || !value) { ctx.ui.notify("Usage: /guards [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models|threshold 0.1-1|calibration on|off]", "warning"); return; }
+      if ((which !== "agent" && which !== "review") || !value) {
+        ctx.ui.notify(
+          "Usage: /guards [off|on|agent|review provider/id|off|decision provider/id|default|always-ask person|models|threshold 0.1-1|calibration on|off]",
+          "warning"
+        ); return;
+      }
       if (value !== "off" && !hasChatModel(ctx.modelRegistry, value)) { ctx.ui.notify(`pi-guards: ${value} is not an available model.`, "error"); return; }
       try { writeSetting(which === "agent" ? "agentModel" : "reviewModel", value === "off" ? undefined : value, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
       // Both models are read once at session start; the running session follows the file.

@@ -75,7 +75,12 @@ export function writesProtected(written: string, cwd: Cwd): string[] {
   return reasons;
 }
 /** Every always-ask reason a write of `target` gives. */
-export const writeRisks = (target: string, cwd: Cwd) => [...(writesDevice(target, cwd) ? [DISK_SYSTEM] : []), ...(writesHome(target, cwd) ? [HOME_CONFIG] : []), ...writesProtected(target, cwd), ...(writesOutside(target, cwd) ? [OUTSIDE] : [])];
+export const writeRisks = (target: string, cwd: Cwd) => [
+  ...(writesDevice(target, cwd) ? [DISK_SYSTEM] : []),
+  ...(writesHome(target, cwd) ? [HOME_CONFIG] : []),
+  ...writesProtected(target, cwd),
+  ...(writesOutside(target, cwd) ? [OUTSIDE] : [])
+];
 /**
  * A change to an existing file outside the workspace, the temp directories and any VCS repository: what the `edit` and
  * `write` tools ask about, so the same change through `>`, `rm` or `mv` asks too. A relative target in an unknown

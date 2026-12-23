@@ -12,7 +12,13 @@ export type Command = { words: string[]; heredocs: string[]; piped: boolean; sub
  */
 type WrapperSpec = { flags?: string; valued?: string; glued?: string; long?: readonly string[]; longValued?: readonly string[]; longOptional?: readonly string[]; positional?: number; script?: readonly string[]; writes?: readonly string[] };
 const WRAPPER_SPECS: Readonly<Record<string, WrapperSpec>> = {
-  env: { flags: "i0v", valued: "auCSPL", long: ["--ignore-environment", "--null", "--debug", "--list-signal-handling"], longValued: ["--argv0", "--unset", "--chdir", "--split-string"], longOptional: ["--block-signal", "--default-signal", "--ignore-signal"] },
+  env: {
+    flags: "i0v",
+    valued: "auCSPL",
+    long: ["--ignore-environment", "--null", "--debug", "--list-signal-handling"],
+    longValued: ["--argv0", "--unset", "--chdir", "--split-string"],
+    longOptional: ["--block-signal", "--default-signal", "--ignore-signal"]
+  },
   nice: { valued: "n", longValued: ["--adjustment"] },
   nohup: {},
   timeout: { flags: "fpv", valued: "sk", long: ["--foreground", "--preserve-status", "--verbose"], longValued: ["--signal", "--kill-after"], positional: 1 },
@@ -24,13 +30,46 @@ const WRAPPER_SPECS: Readonly<Record<string, WrapperSpec>> = {
   ionice: { flags: "t", valued: "cnpPu", long: ["--ignore"], longValued: ["--class", "--classdata", "--pid", "--pgid", "--uid"] },
   caffeinate: { flags: "dimsu", valued: "tw" },
   setsid: { flags: "cfw", long: ["--ctty", "--fork", "--wait"] },
-  flock: { flags: "sxeunoF", valued: "Ewc", long: ["--shared", "--exclusive", "--unlock", "--nonblock", "--nb", "--close", "--no-fork", "--fcntl", "--verbose"], longValued: ["--timeout", "--wait", "--conflict-exit-code", "--command"], positional: 1, script: ["c", "--command"] },
+  flock: {
+    flags: "sxeunoF",
+    valued: "Ewc",
+    long: ["--shared", "--exclusive", "--unlock", "--nonblock", "--nb", "--close", "--no-fork", "--fcntl", "--verbose"],
+    longValued: ["--timeout", "--wait", "--conflict-exit-code", "--command"],
+    positional: 1,
+    script: ["c", "--command"]
+  },
   unbuffer: { flags: "p" },
   taskset: { flags: "apc", long: ["--all-tasks", "--pid", "--cpu-list"], positional: 1 },
-  chrt: { flags: "abdefimoprRv", valued: "TPD", long: ["--all-tasks", "--batch", "--deadline", "--ext", "--fifo", "--idle", "--max", "--other", "--pid", "--rr", "--reset-on-fork", "--verbose"], longValued: ["--sched-runtime", "--sched-period", "--sched-deadline"], positional: 1 },
+  chrt: {
+    flags: "abdefimoprRv",
+    valued: "TPD",
+    long: [
+      "--all-tasks",
+      "--batch",
+      "--deadline",
+      "--ext",
+      "--fifo",
+      "--idle",
+      "--max",
+      "--other",
+      "--pid",
+      "--rr",
+      "--reset-on-fork",
+      "--verbose"
+    ],
+    longValued: ["--sched-runtime", "--sched-period", "--sched-deadline"],
+    positional: 1
+  },
   busybox: {},
   toybox: {},
-  xargs: { flags: "0rtpxo", valued: "ILnPsEdaRSJ", glued: "eil", long: ["--null", "--no-run-if-empty", "--verbose", "--interactive", "--exit", "--open-tty", "--show-limits"], longOptional: ["--replace", "--eof"], longValued: ["--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--max-lines", "--process-slot-var"] },
+  xargs: {
+    flags: "0rtpxo",
+    valued: "ILnPsEdaRSJ",
+    glued: "eil",
+    long: ["--null", "--no-run-if-empty", "--verbose", "--interactive", "--exit", "--open-tty", "--show-limits"],
+    longOptional: ["--replace", "--eof"],
+    longValued: ["--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--max-lines", "--process-slot-var"]
+  },
 };
 export const WRAPPERS: ReadonlySet<string> = new Set(Object.keys(WRAPPER_SPECS));
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "coproc"]);

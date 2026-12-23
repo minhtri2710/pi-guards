@@ -14,7 +14,15 @@ import { fileRisk, FILE_TOOLS, type Target } from "./risk-paths.ts";
 import { deletionTargets, reasonsOf, riskOf } from "./risk.ts";
 
 /** What flags a command or a file change and who may clear it. A gate reads them at each call, so a reloaded instance's apply. */
-export type Rules = { riskOf(command: string, cwd?: string): string | undefined; fileRisk(tool: string, path: string, cwd?: string): string | undefined; judge?: Judge; agent?: AgentJudge; reviewer?: AgentJudge; off?: () => boolean; log?: (input: CalibrationInput, once?: string) => void };
+export type Rules = {
+  riskOf(command: string, cwd?: string): string | undefined;
+  fileRisk(tool: string, path: string, cwd?: string): string | undefined;
+  judge?: Judge;
+  agent?: AgentJudge;
+  reviewer?: AgentJudge;
+  off?: () => boolean;
+  log?: (input: CalibrationInput, once?: string) => void
+};
 
 /**
  * What a call does, as a person reads it and as the models do (`judged`, without the agent's shell comments), and why
@@ -53,7 +61,13 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
     // Every check, risky or not, and the repository are in the key, serialized so that no other list reads the same: an approval covers this exact list, run in this order, there.
     const command = `${tool} verify${repo ? ` in ${JSON.stringify(repo)}` : ""} checks: ${JSON.stringify(checks)}`;
     const targets = checks.flatMap((check) => deletionTargets(check, dirs[0]));
-    return { command, judged: checks.map(uncommented).join("\n"), reason: strongest(found)!, ...(targets.length ? { targets } : {}), ...(needsExactText(checks.flatMap((check) => dirs.flatMap((dir) => reasonsOf(check, dir)))) ? { exact: true as const } : {}) };
+    return {
+      command,
+      judged: checks.map(uncommented).join("\n"),
+      reason: strongest(found)!,
+      ...(targets.length ? { targets } : {}),
+      ...(needsExactText(checks.flatMap((check) => dirs.flatMap((dir) => reasonsOf(check, dir)))) ? { exact: true as const } : {})
+    };
   }
   if (tool === "generate_image" && Array.isArray(input.images)) {
     const hits: { img: string; reason: string }[] = [];
@@ -134,7 +148,12 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
             current.log({ source: "worker", tool: call.name, reason, command, jev, second: second && { ...second, by: jev ? "reviewModel" : "agentModel" }, outcome, by: "person" }, `${once}:${outcome}`);
           };
           const decision = await api.readSignal(ApprovalDecision, key, context);
-          if (decision?.kind === "value") { await logOutcome(decision.value.allow ? "allow" : "deny"); return decision.value.allow ? undefined : { block: `A person denied this command${decision.value.note ? `: ${decision.value.note}` : "."} Do not run it again unchanged.` }; }
+          if (decision?.kind === "value") {
+            await logOutcome(decision.value.allow ? "allow" : "deny");
+            return decision.value.allow
+              ? undefined
+              : { block: `A person denied this command${decision.value.note ? `: ${decision.value.note}` : "."} Do not run it again unchanged.` };
+          }
           // The session switched the guards off: an unanswered call runs, as it does without pi-guards; a person's answer above still stands.
           if (current.off?.()) return undefined;
           const asked = await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, context);
@@ -144,9 +163,35 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           // What the worker was asked to do, read when a model needs it.
           const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
             .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse();
-          const { verdict, second } = asked ? {} as Cascaded : await cascade({ judge, agent, reviewer }, { command: text, reason, intent, ...(targets ? { targets } : {}), ...(cwd ? { cwd } : {}), ...(context.abortSignal ? { signal: context.abortSignal } : {}) }, memory);
+          const { verdict, second } = asked
+            ? {} as Cascaded
+            : await cascade(
+                { judge, agent, reviewer },
+                {
+                  command: text,
+                  reason,
+                  intent,
+                  ...(targets ? { targets } : {}),
+                  ...(cwd ? { cwd } : {}),
+                  ...(context.abortSignal ? { signal: context.abortSignal } : {})
+                },
+                memory);
           if (verdict?.allow) { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, outcome: "allow", by: "jev" }, `${once}:allow`); return undefined; }
-          if (second?.verdict === "allow") { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, second: { ...second, by: verdict ? "reviewModel" : "agentModel" }, outcome: "allow", by: speakerOf(verdict) }, `${once}:allow`); return undefined; }
+          if (second?.verdict === "allow") {
+            current.log?.(
+              {
+                source: "worker",
+                tool: call.name,
+                reason,
+                command,
+                jev: verdict,
+                second: { ...second, by: verdict ? "reviewModel" : "agentModel" },
+                outcome: "allow",
+                by: speakerOf(verdict)
+              },
+              `${once}:allow`
+            ); return undefined;
+          }
           const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${speakerOf(verdict)}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
           if (!asked) await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(advice ? { advice } : {}) }, context);
           return { sleep: { signals: [ApprovalDecision.key(key)] } };
