@@ -1,5 +1,5 @@
 /** Where a command writes or deletes: workspace, temp, home, system and metadata paths, and the per-check state riskOf keeps. */
-import { existsSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -93,6 +93,8 @@ export const writesOutside = (written: string, cwd: Cwd) => {
     return !file.startsWith("/dev/") && existsSync(file) && !within(check.workspace, file) && !temp.some((root) => root !== sep && within(root, file)) && !inRepo(file);
   });
 };
+/** True when `written` is an existing directory in every directory the command may run in. */
+export const isDirectory = (written: string, cwd: Cwd) => cwd.length > 0 && cwd.every((dir) => { const path = opened(dir, written); try { return path !== "" && statSync(path).isDirectory(); } catch { return false; } });
 /**
  * A path in the workspace is not home config, however hidden its parent: the rule has two exceptions, a workspace that
  * contains home (home itself) and one that is a first-level hidden home directory (`~/.ssh`, `~/.config`).

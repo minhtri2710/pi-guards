@@ -413,9 +413,11 @@ export function copyOperands(name: string, args: readonly string[]) {
 /**
  * The files `words` writes: its redirects wherever they stand, tee's files, a copy's or link's destination (and the
  * source's name inside it, as `cp .zshrc ~` writes), `sed -i`'s files, a download's output; and the directories it
- * writes into (`tar -C`, `unzip -d`, `cp -t`).
+ * writes into (`tar -C`, `unzip -d`, `cp -t`). `into` is the destination of a plain cp or mv: where it is a directory,
+ * only the named files inside it are written. A source given by its content (`s/`, `.`), a glob or an option not listed
+ * here may write other names, so there it is absent.
  */
-export function writtenBy(words: readonly string[]): { files: string[]; dirs: string[] } {
+export function writtenBy(words: readonly string[]): { files: string[]; dirs: string[]; into?: string } {
   const name = programOf(words), args = unredirected(words.slice(start(words) + 1));
   const operands = args.filter((arg) => !arg.startsWith("-") && !REDIRECT.test(arg));
   const files = words.flatMap((word, index) => { const output = OUTPUT.exec(word); return output ? [output[1] || (words[index + 1] ?? "")] : []; });
@@ -426,11 +428,13 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
   const tarReads = /^(?:bsd|g)?tar$/.test(name) && (/[ct]/.test(tarModes(args)) || args.some((arg) => names(arg, "--create", "--list"))) && !tarExtracts(args);
   const file = WRITER_FILES[name], dir = tarReads ? undefined : WRITER_DIRS[name];
   const dirs = dir ? optionValues(args, ...dir) : [];
+  let into: string | undefined;
   if (/^(?:cp|mv|ln|install|rsync)$/.test(name)) {
     if (dirs.length > 0 && name !== "rsync") {
       for (const to of dirs) for (const from of copied) files.push(`${to.replace(/\/+$/, "")}/${baseName(from.replace(/\/+$/, ""))}`);
     } else if (copied.length > 1) {
       const to = copied.at(-1)!;
+      if (/^(?:cp|mv)$/.test(name) && args.every((arg) => !arg.startsWith("-") || /^-[RrapfinvLHPcX]+$/.test(arg)) && copied.slice(0, -1).every((from) => !computed(from) && !/(?:^|\/)\.{0,2}$/.test(from))) into = to;
       files.push(to, ...copied.slice(0, -1).map((from) => `${to}/${baseName(from.replace(/\/+$/, ""))}`));
     }
   }
@@ -439,7 +443,7 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
   if (file) files.push(...optionValues(args, ...file));
   // tar -f names the archive it creates or updates (`tar -cf out.tar .`, old style `tar cf out.tar .`); `-` is stdout.
   if (/^(?:bsd|g)?tar$/.test(name) && !tarExtracts(args) && (/[cru]/.test(tarModes(args)) || args.some((arg) => names(arg, "--create", "--append", "--update")))) files.push(...optionValues(/^[a-zA-Z]+$/.test(args[0] ?? "") ? ["-" + args[0], ...args.slice(1)] : args, "f", ["--file"]).filter((target) => target !== "-"));
-  return { files, dirs };
+  return { files, dirs, ...(into === undefined ? {} : { into }) };
 }
 /** tar's mode letters: the old-style first word (`cf`) and every cluster of short flags (`-v -cf`), but no archive name or value. */
 const tarModes = (args: readonly string[]) => args.filter((arg, index) => (index === 0 ? /^-?[a-zA-Z]+$/ : /^-[a-zA-Z]+$/).test(arg)).join("");
