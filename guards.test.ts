@@ -3042,3 +3042,8 @@ test("an ENV exported apart from its assignment asks as export ENV=... does", ()
   for (const command of ["ENV=./e.sh; export ENV; sh -i", "ENV=./e.sh; export -- FOO ENV; sh -i", "ENV=./e.sh; typeset -x ENV; sh -i", "set -a; ENV=./e.sh; sh -i", "set -eo allexport; ENV=./e.sh; sh -i"]) assert.equal(riskOf(command), "setting a variable that runs code", command);
   for (const command of ["ENV=prod; echo $ENV", "set -a; source .env; set +a; npm test", "set -e; ENV=prod; npm test", "f() { local ENV; ENV=x; }; f", "export FOO; echo ENV"]) assert.equal(riskOf(command), undefined, command);
 });
+
+test("letters after perl's -l and -0 and ruby's -0 and -W are options of their own", () => {
+  for (const args of ["perl -ld ./a.pl", "perl -l0d ./a.pl", "perl -0777d ./a.pl", "perl -0I ./lib", "ruby -0I ./lib", "ruby -W0I ./lib", "ruby -W0C ./lib"]) assert.equal(riskOf(args + " <<'EOF'\n1\nEOF"), "running inline code", args);
+  for (const args of ["perl -l ./a.pl", "perl -l012 ./a.pl", "perl -0xff ./a.pl", "perl -wl0 ./a.pl", "perl -i.bak ./a.pl", "perl -l -0777 -ne 1", "ruby -W0 ./a.rb", "ruby -0777 ./a.rb", "ruby -Ku ./a.rb"]) assert.equal(riskOf(args + " <<'EOF'\n1\nEOF"), undefined, args);
+});

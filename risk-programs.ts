@@ -235,8 +235,8 @@ const PLAIN_OPTIONS: readonly [RegExp, RegExp][] = [
   [/^(?:node|nodejs)$/, /^-c$/],
   [/^bun$/, /^(?:-b|--(?:bun|silent|smol|hot|watch|no-install|if-present))$/],
   [/^deno$/, /^-[AqRWNES]+$/],
-  [/^ruby$/, /^-(?:[aclnpsSUvwy]+|W\w*|x|[rIEKFxi0].+)$/],
-  [/^perl$/, /^-(?:[acnpstTwWX]+|[l0CMmIiF].*)$/],
+  [/^ruby$/, /^-(?:[aclnpsSUvwy]+|W[0-2]?|0[0-7]*|K\w|x|[rIEFxi].+)$/],
+  [/^perl$/, /^-(?:(?:[acnpstTwWX]|l[0-7]*|0(?:x[\da-fA-F]+|[0-7]*))+|[Ci].*|[MmIF].+)$/],
   [/^php$/, /^-[nqf]$/],
 ];
 const plainOption = (program: string, word: string) => /^--[\w-]+=/.test(word) || PLAIN_OPTIONS.some(([name, options]) => name.test(program) && options.test(word));
