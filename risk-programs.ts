@@ -81,7 +81,11 @@ export const PM_VALUED = /^(?:-C|--cwd|--dir|--prefix|-w|--workspace|--filter|-F
 export const UV_COMMANDS = new Set(["run", "init", "add", "remove", "version", "sync", "lock", "export", "tree", "format", "tool", "python", "pip", "venv", "build", "publish", "cache", "self", "help", "auth"]);
 
 /** Variables that make the program they are set for run other code: an ssh or diff command, a preloaded library. */
-const CODE_VARIABLE = /^(?:GIT_SSH(?:_COMMAND)?|GIT_PROXY_COMMAND|GIT_EXTERNAL_DIFF|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_(?:COUNT|PARAMETERS|GLOBAL|SYSTEM|KEY_\d+|VALUE_\d+)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|ENV|PROMPT_COMMAND|PERL5OPT|PYTHONSTARTUP|RUBYOPT)\+?=/;
+const CODE_VARIABLE = /^(?:GIT_SSH(?:_COMMAND)?|GIT_PROXY_COMMAND|GIT_EXTERNAL_DIFF|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_(?:COUNT|PARAMETERS|GLOBAL|SYSTEM|KEY_\d+|VALUE_\d+)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|PROMPT_COMMAND|PERL5OPT|PYTHONSTARTUP|RUBYOPT)\+?=/;
+/** ENV names a file only a POSIX shell runs; to any other program it is a plain setting (`ENV=test npm test`). */
+export const shellEnv = (word: string) => /^ENV\+?=/.test(word);
+/** True when a word of `words`, or a script in one, names a shell that may read ENV. */
+export const namesShell = (words: readonly string[]) => /(?:^|[\s\/;&|('"])(?:ba|da|a|k|mk|pdk|z)?sh(?=$|[\s;&|)'"])/.test(words.join(" "));
 /** NODE_OPTIONS only loads code with these flags; a memory limit is routine. */
 export const codeVariable = (word: string) => CODE_VARIABLE.test(word) || /^NODE_OPTIONS\+?=(?:.*\s)?(?:-r|--require|--import|--loader|--experimental-loader)(?:[\s=]|$)/.test(word);
 /** `name@version`, `@scope/name@version`: a package npx and its kind fetch instead of the project's copy. */

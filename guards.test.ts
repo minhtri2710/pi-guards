@@ -2994,3 +2994,8 @@ test("case patterns, array elements and a regex group are no commands; what runs
   assert.equal(riskOf('a=(git push); "${a[@]}"'), "command hidden in an expansion");
   assert.equal(riskOf("LD_PRELOAD=(x) ls"), "setting a variable that runs code");
 });
+
+test("ENV asks only where a shell may read it", () => {
+  for (const command of ["ENV=test npm test", "env ENV=x npm test", "ENV=prod ./run.sh", "docker run -e ENV=prod img", "ENV=x git push"]) assert.equal(riskOf(command), undefined, command);
+  for (const command of ["ENV=./x sh -i", "env ENV=./x /bin/sh -i", "ENV=./x timeout 5 dash -i", "ENV=./x nix-shell --run 'sh -i'", "env ENV=./x flock f -c 'sh -i'", "export ENV=./x", "BASH_ENV=./x npm test"]) assert.equal(riskOf(command), "setting a variable that runs code", command);
+});
