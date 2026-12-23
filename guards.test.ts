@@ -3003,3 +3003,9 @@ test("ENV asks only where a shell may read it", () => {
   for (const command of ["ENV=test npm test", "env ENV=x npm test", "ENV=prod ./run.sh", "docker run -e ENV=prod img", "ENV=x git push"]) assert.equal(riskOf(command), undefined, command);
   for (const command of ["ENV=./x sh -i", "env ENV=./x /bin/sh -i", "ENV=./x timeout 5 dash -i", "ENV=./x nix-shell --run 'sh -i'", "env ENV=./x flock f -c 'sh -i'", "export ENV=./x", "BASH_ENV=./x npm test"]) assert.equal(riskOf(command), "setting a variable that runs code", command);
 });
+
+test("a line continuation before esac closes the case, and an ANSI-C quoted case opens none, so a pipe after them is a pipe", () => {
+  for (const command of ["case a in \\\n a) echo hi ;; \\\nesac; echo a | sudo tee f", "case a in a) echo;; es\\\nac; echo a | sudo tee f", "$'case' x in | sudo ls"]) assert.equal(riskOf(command), "privilege escalation", command);
+  assert.equal(riskOf("case a in \\\n a) echo hi ;; \\\nesac; echo x | sh"), "piping text into a shell");
+  assert.equal(riskOf("case $x in \\\n a) echo hi ;; \\\n *) ls ;; \\\nesac; echo a | cat"), undefined);
+});

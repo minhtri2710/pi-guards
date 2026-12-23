@@ -187,7 +187,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   let i = from, at = -1;
   for (; i < s.length; i++) {
     const c = s[i];
-    if (/[\\'"]/.test(c)) quoted = true;
+    // A backslash-newline joins lines and quotes nothing.
+    if (/['"]/.test(c) || (c === "\\" && s[i + 1] !== "\n") || (c === "$" && s[i + 1] === "'")) quoted = true;
     // Inside a regex group or an array, what would end a command is a syntax error to the shell: such text fails closed.
     if (regex) {
       if (/[()| ]/.test(c)) { add(c); regex += c === "(" ? 1 : c === ")" ? -1 : 0; continue; }
