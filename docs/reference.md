@@ -69,7 +69,7 @@ Code written in the command itself (`python3 -c`, `node -e`) and `kill` run with
 
 ### Publishing and remote changes
 
-- Packages and images: `npm publish`, `cargo publish`, `docker push`
+- Packages and images: `npm publish`, `npm unpublish`, `cargo publish`, `uv publish`, `poetry publish`, `docker push`, `docker build --push`
 - Scripts named `deploy`, `release` or `publish`
 - Servers and clouds: `terraform apply`, `kubectl delete`, `helm upgrade`, and `aws` commands that change something
 - GitHub: merging, closing, reopening or locking a pull request; closing, deleting, transferring or locking an issue; changing releases, secrets or variables; workflow runs, and deleting a repository, gist or label

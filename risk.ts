@@ -165,11 +165,11 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   const rsyncDeletes = name === "rsync" && args.some((arg) => /^--(?:del$|delete|remove-source-files)/.test(arg));
   if (rsyncDeletes) { const destination = copyOperands(name, args).at(-1); if (destination !== undefined) { if (REMOTE_OPERAND.test(destination)) addTarget({ arg: destination, area: "unknown", why: "remote" }); else noteDeletion([destination], cwd); } }
   if (rsyncDeletes && !inWorkspace(copyOperands(name, args).at(-1) ?? "", cwd)) reasons.push("recursive or forced rm");
-  // `publish` as the subcommand, past options and the words that may be their values (`npm --otp 1 publish`) and yarn's
+  // `publish` or `unpublish` as the subcommand, past options and the words that may be their values (`npm --otp 1 publish`) and yarn's
   // prefixes (`yarn workspace app npm publish`); a word after a script's name is the script's (`npm test -- --grep publish`).
   const optionLike = (word: string) => word.startsWith("-") || computed(word);
   const prefix = (word: string, k: number) => name === "yarn" && (/^(?:npm|workspaces?|foreach)$/.test(word) || args[k - 1] === "workspace");
-  if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && args.some((arg, index) => arg === "publish" && args.slice(0, index).every((word, k) => optionLike(word) || optionLike(args[k - 1] ?? "") || prefix(word, k)))) reasons.push(PUBLISH);
+  if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && args.some((arg, index) => /^(?:un)?publish$/.test(arg) && args.slice(0, index).every((word, k) => optionLike(word) || optionLike(args[k - 1] ?? "") || prefix(word, k)))) reasons.push(PUBLISH);
   if (remoteChange(name, args)) reasons.push(PUBLISH);
   // Data sent to another machine: a copy whose destination is host:path, or a file or text fed into a network tool.
   if ((/^(?:scp|rsync)$/.test(name) && REMOTE_OPERAND.test((name === "rsync" ? copyOperands(name, args) : operands).at(-1) ?? "")) || (/^(?:nc|ncat|netcat|socat)$/.test(name) && (piped || words.slice(at + 1).some((word) => /^\d*<(?![<(])/.test(word)) || heredocs.length > 0))) reasons.push(PUBLISH);

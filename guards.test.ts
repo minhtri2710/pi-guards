@@ -2966,3 +2966,8 @@ test("a call whose answer could not be delivered is asked again, from the prompt
     await harness.close(C);
   }
 });
+
+test("unpublishing, the Python publishers and an image build that pushes ask", () => {
+  for (const command of ["npm unpublish x@1", "npm --otp 1 unpublish x", "uv publish", "poetry publish --build", "docker buildx build --push -t x .", "docker build -t x --push ."]) assert.equal(riskOf(command), "publishing or remote change", command);
+  for (const command of ["npm test -- unpublish", "uv build", "poetry build", "docker buildx build -t x .", "docker build --push=false ."]) assert.equal(riskOf(command), undefined, command);
+});
