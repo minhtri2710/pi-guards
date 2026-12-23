@@ -60,11 +60,29 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   // Groups opened as a pipe's reader: every command in them may read that pipe, `( true; sh )` and `{ true; sh; }`.
   const groups: boolean[] = [];
   // Depths at which a `case` is open: a `)` at that depth ends a pattern, it closes no substitution or subshell.
-  const cases: number[] = [];
+  // `head` is where its `case` word stands until its `in` is read; `from` is where the words of the pattern being read start.
+  const cases: { depth: number; head: number; from?: number }[] = [];
+  // Whether the word so far has any quoting, and whether every word before it is an unquoted keyword: `c\ase` and
+  // `'then' case` open no case.
+  let quoted = false, plain = true;
+  const pattern = () => { const open = cases.at(-1); return open?.depth === depth && open.from !== undefined ? open : undefined; };
+  // The command around a `name=(...)` being read, whose elements are data, and the open parentheses of a `[[ x =~ (a|b) ]]`.
+  let array: { words: string[]; word: string } | undefined, regex = 0;
   const atStart = () => words.every((item) => KEYWORDS.has(item));
   const grouped = () => groups.includes(true);
   const quoting = () => { if (/^(?:\d*|&)$/.test(word ?? "")) literal = true; };
-  const endWord = () => { if (word !== undefined && !literal && atStart()) { if (word === "case") cases.push(depth); else if (word === "esac") cases.pop(); } if (word !== undefined) words.push(literal && REDIRECT.test(word) ? LITERAL + word : word); word = undefined; literal = false; };
+  const endWord = () => {
+    if (word !== undefined) {
+      const open = cases.at(-1), bare = quoted ? undefined : word;
+      if (bare === "esac" && (plain || pattern()?.from === words.length)) cases.pop();
+      else if (bare === "case" && plain) cases.push({ depth, head: words.length });
+      else if (bare === "in" && open?.depth === depth && open.head >= 0 && words[open.head] === "case" && words.length === open.head + 2) { open.head = -1; open.from = words.length + 1; }
+      plain &&= bare !== undefined && KEYWORDS.has(bare);
+      quoted = false;
+    }
+    if (word !== undefined) words.push(literal && REDIRECT.test(word) ? LITERAL + word : word);
+    word = undefined; literal = false;
+  };
   const endCommand = (nextPiped = false) => {
     endWord();
     const empty = !words.length && !heredocs.length;
@@ -76,7 +94,9 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     }
     // A line ending in `|` continues the pipeline on the next line.
     const continued = empty && piped;
-    words = []; heredocs = []; piped = nextPiped || continued || grouped();
+    words = []; heredocs = []; plain = true; piped = nextPiped || continued || grouped();
+    const open = pattern();
+    if (open) open.from = 0;
   };
   const take = (inner: { commands: Command[]; closed: boolean; complex: boolean }) => { for (const item of inner.commands) item.substituted = true; nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; };
   // `$(...)` in `text` from `start`, the index after `$(`: returns the index of its `)`.
@@ -167,7 +187,25 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   let i = from, at = -1;
   for (; i < s.length; i++) {
     const c = s[i];
-    if (c === ")" && cases.length && cases.at(-1) === depth && !(word === "esac" && atStart())) { endCommand(); piped = grouped(); continue; }
+    if (/[\\'"]/.test(c)) quoted = true;
+    // Inside a regex group or an array, what would end a command is a syntax error to the shell: such text fails closed.
+    if (regex) {
+      if (/[()| ]/.test(c)) { add(c); regex += c === "(" ? 1 : c === ")" ? -1 : 0; continue; }
+      if (/[;&<>\n]/.test(c)) { closed = false; regex = 0; }
+    } else if (c === "(" && words.at(-1) === "=~" && words.includes("[[")) { add(c); regex = 1; continue; }
+    if (array) {
+      if (c === ")") { endWord(); ({ words, word } = array); array = undefined; continue; }
+      if (c === "\n" && !pending.length) { endWord(); continue; }
+      if (/[;|&(\n]/.test(c) || (/[<>]/.test(c) && s[i + 1] !== "(")) { closed = false; words = [...array.words, array.word, ...words]; array = undefined; }
+    } else if (c === "(" && word !== undefined && !quoted && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/.test(word)) { array = { words, word: `${word}()` }; words = []; word = undefined; plain = false; continue; }
+    // A case's patterns (`a|*)`, `(b)`) are no commands; a substitution in one still is.
+    if (c === "(" && word === undefined && pattern()?.from === words.length) continue;
+    if ((c === "|" || c === ")") && pattern()) {
+      endWord();
+      const open = pattern();
+      if (open) { if (c === ")") { words.length = open.from!; open.from = undefined; endCommand(); piped = grouped(); } continue; }
+    }
+    if (c === ")" && cases.length && cases.at(-1)!.depth === depth && !(word === "esac" && atStart())) { endCommand(); piped = grouped(); continue; }
     if (c === until && depth === 0) { endCommand(); return { commands: [...commands, ...nested], end: i, closed, complex }; }
     if (c === "\\") { if (s[i + 1] !== "\n") { quoting(); word = `${word ?? ""}${s[i + 1] ?? ""}`; } i++; }
     else if (c === "'") {
@@ -254,14 +292,21 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     else if (c === "|") { const pipe = s[i + 1] !== "|"; if (s[i + 1] === "|" || s[i + 1] === "&") i++; endCommand(pipe); }
     else if (c === "(") { depth++; const reads: boolean = piped && !words.length && word === undefined; endCommand(); groups.push(reads); piped = piped || reads || grouped(); }
     else if (c === ")") { depth = Math.max(0, depth - 1); endCommand(); groups.pop(); piped = grouped(); }
-    else if (c === ";" || c === "&") { if (s[i + 1] === c) i++; endCommand(); }
+    else if (c === ";" || c === "&") {
+      const open = cases.at(-1), next = c === ";" && /[;&]/.test(s[i + 1] ?? "") && open?.depth === depth && open.head < 0;
+      if (s[i + 1] === c) i++;
+      endCommand();
+      // `;;`, `;&` and `;;&` end a branch: a pattern or `esac` follows.
+      if (next) open!.from = 0;
+    }
     else if (c === " " || c === "\t") endWord();
     // `<` and `>` end the word before them, as in `sh>/dev/null`, unless it is the redirect's own fd or operator.
     else if ((c === "<" || c === ">") && word !== undefined && (literal || !/^(?:\d*|&)(?:[<>]+&?)?$/.test(word))) { endWord(); word = c; }
     else word = `${word ?? ""}${c}`;
   }
+  if (array) words = [...array.words, array.word, ...words];
   endCommand();
-  if (until || pending.length) closed = false;
+  if (until || pending.length || array || regex) closed = false;
   for (const heredoc of pending) heredoc.into.push("");
   return { commands: [...commands, ...nested], end: i, closed, complex };
 }

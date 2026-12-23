@@ -2983,3 +2983,14 @@ test("the arguments of a script or of a runner's program are not commands; the s
   for (const [command, reason] of [["bash deploy.sh", "may deploy or publish"], ["bash scripts/release.sh --dry-run", "may deploy or publish"], ['bash -c "$X"', "command hidden in an expansion"], ["bash $X a.sh", "command hidden in an expansion"], ["bash -c 'sudo ls' a.sh", "privilege escalation"], ["bash -xc 'sudo ls'", "privilege escalation"], ["bash --unknown a.sh sudo ls", "privilege escalation"], ["fish -C 'sudo ls' a.fish", "privilege escalation"],
     ['bash a.sh "$(sudo ls)"', "privilege escalation"], ["uv run sudo ls", "privilege escalation"], ["uv run --with-x y sudo ls", "privilege escalation"], ["uv run bash -c 'sudo ls'", "privilege escalation"], ["uv run $X", "command hidden in an expansion"], ["docker exec box $X", "command hidden in an expansion"], ["bash a.sh && sudo ls", "privilege escalation"]]) assert.equal(riskOf(command), reason, command);
 });
+
+test("case patterns, array elements and a regex group are no commands; what runs in or after them still is", () => {
+  for (const command of ["case $x in a) echo;; *) ls;; esac", "case $x in\n  *.ts|*.js) echo ;;\n  (*) ls ;;\nesac", "case $x in a) echo ;& *) ls ;;& b*) pwd;; esac", "files=(src/*.ts); echo done", 'arr+=("$x")', "a=(deploy release)", "a=(\n  \"$x\" # it's one\n  b\n)", "declare -a a=($x)", "[[ $x =~ ^(a|b c)$ ]] && echo", "[[ $x =~ (^a|b$) ]]&& echo"]) assert.equal(riskOf(command), undefined, command);
+  for (const command of ["case $x in a) echo;; *) sudo ls;; esac", "case $x in a|*) echo; sudo ls;; esac", "case $(sudo ls) in *) echo;; esac", "case x in $(sudo ls)) echo;; esac", "case x in a) echo;; $(sudo ls)|b) echo;; esac", "case x in *) echo;; esac; sudo ls", "case x in *) echo;; esac | sudo ls", "case x in esac | sudo ls", "case x in a) echo;; esac|sudo ls", "(case x in *) echo;; esac); sudo ls",
+    "case x in a) echo y in | sudo ls;; esac", "c\\ase x in | sudo ls", "'then' case x in | sudo ls", "echo case x in | sudo ls", "(c\\ase x in | sudo ls)", "case x in a) case y in *) echo;; esac; sudo ls;; esac",
+    "a=($(sudo ls))", "a=(x `sudo ls`)", "a=(<(sudo ls))", "a=(x) sudo ls", "a=(x); sudo ls", "a=(x\ny)\nsudo ls", "a=(x; sudo ls)", "a=(x\nsudo ls", "echo $(a=(x); sudo ls)",
+    "[[ $(sudo ls) ]]", "[[ $x =~ ^($(sudo ls)|b)$ ]]", "[[ $x =~ ^(a|b)$ ]] && sudo ls", "[[ $x =~ ^(a|b)$ ]] | sudo ls", "[[ a | sudo ls ]]", "[[ $x =~ ^(a; sudo ls)", "sh -c '[[ a =~ b | sudo ls ]]'"]) assert.equal(riskOf(command), "privilege escalation", command);
+  assert.equal(riskOf("a=($(rm -rf ../x))"), "recursive or forced rm");
+  assert.equal(riskOf('a=(git push); "${a[@]}"'), "command hidden in an expansion");
+  assert.equal(riskOf("LD_PRELOAD=(x) ls"), "setting a variable that runs code");
+});
