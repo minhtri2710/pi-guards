@@ -9,7 +9,7 @@ import { XARGS_INPUT, computed } from "./risk-shell.ts";
 
 /**
  * The directories a command may run in: one normally, more after a `cd` whose scope (a subshell) the text does not
- * show, and "" for one computed from an expansion, where nothing counts as installed.
+ * show, and "" for one computed from an expansion.
  */
 export type Cwd = readonly string[];
 /** `cwd` moved to `target`, as `cd` and `env -C` do. */

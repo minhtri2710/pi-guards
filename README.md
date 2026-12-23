@@ -8,7 +8,7 @@ Pi normally runs every command its model writes without asking. With pi-guards, 
 
 ## What you can do with it
 
-- **Catch the dangerous commands.** You are asked before a forced push, a deletion outside your project, `sudo`, publishing a package, or running a script straight from the internet.
+- **Catch the dangerous commands.** You are asked before a forced push, sending a private key or environment dump to another machine, a deletion outside your project, `sudo`, publishing a package, or running a script straight from the internet.
 - **Protect the files that matter.** Changes to system files, your shell settings and `.git` ask first. So does overwriting a file outside your project, unless it is in a git repository.
 - **Work without constant questions.** Tests, builds, normal edits, a plain `git push` and cleaning up inside the project do not ask.
 - **Answer once.** Allow a program such as `git push` for the rest of the session, or refuse one exact command.
@@ -45,7 +45,7 @@ A model can look at each risky call first and let the routine ones through. It c
 
 The quickest way is TypeSafe's Jev, a small model made for yes-or-no decisions. It is used whenever `TYPESAFE_API_KEY` is set when Pi starts. You can also use a chat model you are signed in to, with `/guards agent provider/id`.
 
-`sudo`, disk and system commands, changes to system files, and downloaded code still come to you, unless you change that setting.
+`sudo`, disk and system commands, changes to system files, downloads piped into a shell, and uploads of credentials or an environment dump still come to you, unless you change that setting.
 
 ## Commands
 
@@ -57,8 +57,8 @@ The quickest way is TypeSafe's Jev, a small model made for yes-or-no decisions. 
 
 ## Good to know
 
-- **It is a safety net, not a sandbox.** It reads the command, not what a program does once it runs. A script or build step can still do harm.
-- **Some losses do not ask.** `git checkout .`, `git restore` and `git stash drop` run without a question, even though they can discard work you have not committed.
+- **It is a safety net, not a sandbox.** It reads the command, not what a program does once it runs. It checks visible commands, including risky text written to a script and run. It does not inspect installed aliases, packages, programs or project scripts. Package runners, global installs and unknown git subcommands do not ask by themselves.
+- **Some losses do not ask.** Worktree restores, explicit checkout paths and dropping a stash ask. Ambiguous `git checkout name`, local project cleanup, `git branch -D` and `git rebase` run without asking.
 - **Without the interactive screen, risky calls are blocked** unless a model allows them. This applies to Pi's print and JSON modes. A worker's call waits until you open the session again.
 - **Models see your commands.** If you turn one on, risky commands go to its provider. A chat model also gets your recent messages.
 

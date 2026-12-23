@@ -45,7 +45,7 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
     // The checks run in a fresh checkout, which does not exist yet, and pi-swarm may pick another
     // repository than the caller's when none is named. So each is judged twice and flagged if either finds a risk: where
     // it most likely runs (the named repository, else the caller's directory), and in a directory that does not exist,
-    // where nothing is installed and no temp directory makes a deletion look routine. No directory would not do: the
+    // where no temp directory makes a deletion look routine. No directory would not do: the
     // rules then read the process's own, the caller's again.
     const dirs = [...new Set([repo ? resolve(cwd ?? NO_DIRECTORY, repo) : cwd ?? NO_DIRECTORY, NO_DIRECTORY])];
     const found = checks.flatMap((check) => dirs.flatMap((dir) => { const reason = rules.riskOf(check, dir); return reason ? [reason] : []; }));
@@ -77,7 +77,7 @@ const targetsOf = (command: string, cwd?: string) => { const targets = deletionT
 const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "pi-background"]);
 /** Tools whose `testCommand` parameter runs directly in a worker's shell after edits. */
 const TEST_COMMAND_TOOLS: ReadonlySet<string> = new Set(["teamwork_workflow"]);
-/** A directory no check runs in or near: nothing is installed in or above it, and it is not a temp directory. */
+/** A directory no check runs in or near: it is not a temp directory. */
 const NO_DIRECTORY = "/nonexistent-pi-guards-check-directory";
 /** Tools whose `verify` action runs its `checks` in a shell: pi-swarm's board and manager tool, in a clean checkout of the commit. */
 const CHECK_TOOLS: ReadonlySet<string> = new Set(["swarm"]);
@@ -118,7 +118,7 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           if (!isGuardedTool(call.name) || isReadOnlyMcp(call.name)) return undefined;
           const current = rules();
           const { judge, agent, reviewer } = current;
-          // The worker's own directory: the packages a runner such as npx finds installed, its workspace, and what Jev is told.
+          // The worker's own directory: its workspace, and what Jev is told.
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
           // Every call but a read-only one, whatever its arguments: nothing here can read what an MCP tool will do, so Jev and the models that judge it see the tool name only; the person sees the arguments.
           // Never cut: the command is the approval key, so a cut one would let an approval cover calls differing past the cut.

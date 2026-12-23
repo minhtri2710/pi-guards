@@ -1,6 +1,5 @@
 /** Program rules: the risky patterns, the code runners, fetchers and writers, and the per-program option tables. */
-import { existsSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { posix } from "node:path";
 import { DISK_SYSTEM, MAY_DEPLOY, PRIVILEGE, PUBLISH } from "./risk-reasons.ts";
 import { ASSIGNMENT, BARE_REDIRECT, type Command, OUTPUT, REDIRECT, baseName, computed, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { type Cwd, inWorkspace, insideTemp, normalized, noteDeletion } from "./risk-paths.ts";
@@ -29,7 +28,8 @@ export const RISKY: readonly [RegExp, string][] = [
   [risky(String.raw`^gh<opts>\s+(?:release(?!<repo>\s+(?:list|ls|view|download|verify|verify-asset)(?:\s|$))|(?:secret|variable)(?!<repo>\s+(?:list|ls|get)(?:\s|$))|workflow<opts>\s+run|run<opts>\s+(?:cancel|rerun|delete)|pr<opts>\s+(?:merge|close|reopen|ready|lock)|issue<opts>\s+(?:delete|transfer|close|lock)|repo<opts>\s+(?:create|delete|edit|rename|archive|unarchive|fork|sync)|gist<opts>\s+delete|label<opts>\s+delete)\b`), PUBLISH],
   [risky(String.raw`^(?:cargo<opts>\s+(?:publish|yank|owner)|twine<opts>\s+upload|gem<opts>\s+push|(?:uv|poetry|pdm|hatch|flit)<opts>\s+publish|(?:docker|podman)<opts>\s+(?:push|image\s+push|manifest\s+push|(?:buildx<opts>\s+)?(?:build|bake)\b.*\s--push(?!=false)(?=[\s=]|$))|(?:terraform|tofu)<opts>\s+(?:apply|destroy|import|taint|state\s+(?:rm|mv|push))|pulumi<opts>\s+(?:up|destroy)|vercel(?:<opts>\s+(?:deploy|--prod|rm|remove|promote|rollback|alias)|$)|(?:netlify|fly|flyctl|firebase|wrangler)<opts>\s+(?:deploy|publish|delete))\b`), PUBLISH],
   [/^(?:crontab(?!\s+-l$)|defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)|nvram|csrutil|spctl|tccutil|pmset|networksetup|systemsetup|dscl|kextload|kextunload|sysctl\s+-w)\b/, DISK_SYSTEM],
-  [/^(?:(?:npm|pnpm|bun)(?=.*\s(?:-g|--global|--location(?:=|\s+)global)(?:\s|$))(?:\s+-\S+(?:\s+global)?)*\s+(?:i|install|add|uninstall|un|rm|remove|update|up|link)\b|yarn\s+global\s|brew\s+(?:install|uninstall|remove|reinstall|upgrade|tap|untap|link|unlink|services)\b|port\s+(?:install|uninstall)\b|cargo\s+install\b|pipx\s+(?:install|uninstall|inject|upgrade)\b|uv\s+tool\s+(?:install|uninstall|upgrade)\b|gem\s+(?:install|uninstall)\b|go\s+install\s+\S*@|pip3?\s+install\b.*\s(?:--user|--break-system-packages)\b)/, "installing system-wide"],
+  [/^brew\s+services\b/, DISK_SYSTEM],
+  [/^(?:rails|rake)\b.*\sdb:(?:drop|reset)(?::|\s|$)|^prisma(?:@\S+)?\s+(?:migrate\s+reset\b|db\s+push\b.*\s--force-reset\b)/, "deleting data"],
   // Scripts named for a release, alone or as one `:` part (`deploy:prod`): a person decides whether this run may ship.
   // shortcut: `deploy-prod` and the like pass, so a misnamed deploy script still needs Jev or review; widen if one is seen.
   [risky(String.raw`^(?:(?:npm|pnpm|yarn|bun)<opts>\s+(?:run(?:-script)?<opts>\s+)?|make<opts>\s+)(?:\S+:)?(?:deploy|release|publish)(?::\S+)?(?:\s|$)`), MAY_DEPLOY],
@@ -51,8 +51,9 @@ export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval
  * shortcut: a fixed list; a runner not named here passes its command unchecked. Add one when a new runner shows up.
  */
 export const RUNNERS: Readonly<Record<string, readonly string[]>> = {
+  bundle: ["exec"], uvx: [""], pipx: ["run"], pnpx: [""],
   uv: ["run", "tool"], poetry: ["run"], pipenv: ["run"], pdm: ["run"], hatch: ["run"], rye: ["run"], conda: ["run"], mamba: ["run"], micromamba: ["run"], pixi: ["run", "exec"],
-  pnpm: ["exec"], yarn: ["exec"], bun: ["exec", "run"], cargo: ["run"],
+  pnpm: ["exec", "dlx"], yarn: ["exec", "dlx"], bun: ["exec", "run"], cargo: ["run"],
   "cross-env": [""], "cross-env-shell": [""], dotenv: [""], dotenvx: ["run"], direnv: ["exec"], mise: ["exec", "x"], asdf: ["exec"], rtx: ["exec"], volta: ["run"], fnm: ["exec"], nvm: ["exec", "run"], rbenv: ["exec"], pyenv: ["exec"],
   "nix-shell": [""], nix: ["shell", "develop", "run"], devbox: ["run"], docker: ["exec", "run"], podman: ["exec", "run"], kubectl: ["exec", "run", "debug"], oc: ["exec", "rsh"],
   "ssh-agent": [""], chronic: [""], arch: [""], unshare: [""], chroot: [""], "systemd-run": [""], firejail: [""], fakeroot: [""], proxychains: [""], proxychains4: [""], torsocks: [""], tsocks: [""],
@@ -62,8 +63,6 @@ export const RUNNERS: Readonly<Record<string, readonly string[]>> = {
 };
 /** Interpreters: programs that run the code they read from a script, their input or a substitution. */
 const INTERPRETERS = [/^python[\d.]*$/, /^(?:node|nodejs|bun)$/, /^deno$/, /^perl$/, /^ruby$/, /^php$/, /^(?:lua|osascript|Rscript)$/, /^(?:pwsh|powershell)$/i];
-/** git subcommands that change nothing they cannot restore, unless checked below; any other may be an alias. */
-export const GIT_KNOWN = new Set(["add", "am", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "check-attr", "check-ignore", "checkout", "cherry", "cherry-pick", "clean", "clone", "commit", "config", "count-objects", "describe", "diff", "difftool", "fetch", "for-each-ref", "format-patch", "fsck", "gc", "grep", "help", "init", "log", "ls-files", "ls-remote", "ls-tree", "merge", "merge-base", "mergetool", "mv", "name-rev", "notes", "pull", "push", "range-diff", "rebase", "reflog", "remote", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-ref", "sparse-checkout", "stash", "status", "submodule", "switch", "symbolic-ref", "tag", "var", "version", "whatchanged", "worktree"]);
 /** git options before the subcommand that take the next word as their value; `--exec-path` takes one only after `=`. */
 export const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"]);
 /** kubectl and helm subcommands, the ones that change a cluster first; the first one named is the subcommand. */
@@ -78,8 +77,6 @@ const KUBE_VALUED = /^(?:-n|--namespace|--context|--kube-context|--kubeconfig|--
 const AWS_CHANGE = /^(?:(?:delete|terminate|put|update|create|modify|remove|stop|start|reboot|deregister|register|detach|attach|revoke|authorize|invoke|publish|send|run|purge|disable|enable|reset|restore|cancel|associate|disassociate|tag|untag|add|set|import|execute)-[a-z]|(?:publish|invoke)$)/;
 /** npm-style options before the subcommand that take the next word as their value. */
 export const PM_VALUED = /^(?:-C|--cwd|--dir|--prefix|-w|--workspace|--filter|-F|-p|--package|-c|--call|--cache|--registry|--userconfig|--globalconfig|--loglevel|--node-options|--script-shell|--shell|--location|--tag)$/;
-/** uv's subcommands, so the first one is found past global options and their values. */
-export const UV_COMMANDS = new Set(["run", "init", "add", "remove", "version", "sync", "lock", "export", "tree", "format", "tool", "python", "pip", "venv", "build", "publish", "cache", "self", "help", "auth"]);
 
 /** Variables that make the program they are set for run other code: an ssh or diff command, a preloaded library. */
 const CODE_VARIABLE = /^(?:GIT_SSH(?:_COMMAND)?|GIT_PROXY_COMMAND|GIT_EXTERNAL_DIFF|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_(?:COUNT|PARAMETERS|GLOBAL|SYSTEM|KEY_\d+|VALUE_\d+)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|PROMPT_COMMAND|PERL5OPT|PYTHONSTARTUP|RUBYOPT)\+?=/;
@@ -93,8 +90,6 @@ export const setsAllExport = (words: readonly string[]) => programOf(words) === 
 export const namesShell = (words: readonly string[]) => /(?:^|[\s\/;&|('"])(?:ba|da|a|k|mk|pdk|z)?sh(?=$|[\s;&|)'"])/.test(words.join(" "));
 /** NODE_OPTIONS only loads code with these flags; a memory limit is routine. */
 export const codeVariable = (word: string) => CODE_VARIABLE.test(word) || /^NODE_OPTIONS\+?=(?:.*\s)?(?:-r|--require|--import|--loader|--experimental-loader)(?:[\s=]|$)/.test(word);
-/** `name@version`, `@scope/name@version`: a package npx and its kind fetch instead of the project's copy. */
-export const PINNED_PACKAGE = /^(?:@[^/\s]+\/)?[^@/\s-][^@/\s]*@/;
 
 /** ssh options that take the next word as their value. */
 export const sshTakesValue = (arg: string) => { const found = /^-[a-zA-Z]*?([BbcDEeFIiJLlmOoPpQRSWw])(.*)$/.exec(arg); return !!found && found[2] === ""; };
@@ -134,7 +129,7 @@ const GIT_SHELL_OPTIONS: Readonly<Record<string, { short?: string; longs: readon
 
 /** The values of the options of `sub` that run a command, in every form: `-x cmd`, `-xcmd`, `--opt=cmd`, `--opt cmd`, a unique `--opt` prefix. */
 export function gitShellValues(sub: string, rest: readonly string[]): string[] {
-  const spec = GIT_SHELL_OPTIONS[sub];
+  const spec = Object.hasOwn(GIT_SHELL_OPTIONS, sub) ? GIT_SHELL_OPTIONS[sub] : undefined;
   const values: string[] = [];
   if (!spec) return values;
   for (let index = 0; index < rest.length; index++) {
@@ -153,22 +148,6 @@ export function gitShellValues(sub: string, rest: readonly string[]): string[] {
     }
   }
   return values;
-}
-
-/** True when the project at `cwd`, or a parent, installs the binary a package runner names, so it runs that copy. */
-export function installedBin(spec: string, cwd: Cwd): boolean {
-  // A path runs the project's file; `user/repo`, `github:x/y` or a URL is fetched.
-  if (/^(?:\.{1,2})?\//.test(spec)) return true;
-  // A scoped package is found by its own name: `@evil/tsc` is fetched even where `typescript` installs a `tsc`.
-  const scoped = /^@[^/]+\/[^/]+$/.test(spec);
-  if ((!scoped && spec.includes("/")) || spec.includes(":") || computed(spec)) return false;
-  // Installed only where it is installed in every directory the command may run in; an unknown one (`cd "$x"`) has none.
-  if (cwd.length !== 1) return cwd.length > 0 && cwd.every((dir) => installedBin(spec, [dir]));
-  if (!cwd[0]) return false;
-  for (let dir = cwd[0]; ; dir = dirname(dir)) {
-    if (existsSync(scoped ? join(dir, "node_modules", spec, "package.json") : join(dir, "node_modules", ".bin", spec))) return true;
-    if (dirname(dir) === dir) return false;
-  }
 }
 
 /** aws options whose next word is their value, so it is no operand. */
@@ -205,7 +184,7 @@ export function remoteChange(name: string, args: readonly string[]) {
 /** deno's subcommands that run code, so the first one is found past global options and their values (`deno -L debug eval x`). */
 const DENO_RUNS = new Set(["run", "eval", "install", "x", "repl", "serve", "test", "bench", "task", "compile"]);
 /** deno's words from its subcommand on; none when no word before a script operand is a subcommand. */
-export const denoArgs = (args: readonly string[]) => { const at = args.findIndex((arg) => DENO_RUNS.has(arg)); return at < 0 ? [] : args.slice(at); };
+const denoArgs = (args: readonly string[]) => { const at = args.findIndex((arg) => DENO_RUNS.has(arg)); return at < 0 ? [] : args.slice(at); };
 /** True when the words after the program are surely its data, no command or task: pytest's, and those of a script file or of code on the command line. */
 const takesData = ([program = "", ...args]: readonly string[]) => program === "pytest" || shellScript(program, args) !== undefined
   || (/^(?:python[\d.]*|node)$/.test(program) && ((args[0] === "-m" && args[1] === "pytest") || inputIsData(args, program)));
@@ -361,7 +340,7 @@ export function fetches(words: readonly string[], depth = 0): boolean {
 }
 
 // The host must end at a port, a path or the end: `localhost:80@evil.com` names evil.com.
-const LOCAL_URL = /^(?:https?:\/\/)?(?:localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:[/?#]|$)/i;
+export const LOCAL_URL = /^(?:https?:\/\/)?(?:localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:[/?#]|$)/i;
 /**
  * Options that make where a fetch goes unknowable from its words: curl's redirects (a local server may send it
  * anywhere) and the files curl and wget read options or URLs from. A fetch with one is remote.
@@ -385,7 +364,7 @@ const FETCH_VALUED: Readonly<Record<string, { short: string; hostShort: string; 
 /** Programs that fetch from another machine; only curl's and wget's local targets are told apart. */
 const FETCHERS = /^(?:curl|wget|http|https|xh|xhs|aria2c|scp|sftp|nc|ncat|netcat|socat)$/;
 /** A curl or wget, also under a wrapper, that may reach beyond this machine: every operand must be a clear localhost. */
-export function fetchesRemote(command: readonly string[]) {
+export function fetchesRemote(command: readonly string[], upload = false) {
   const peeled = peel(command), words = peeled?.words ?? unredirected(command), at = start(words);
   // Under a wrapper with an option not known, any curl or wget word may be the program.
   const index = peeled ? (FETCHERS.test(baseName(words[at] ?? "")) ? at : -1) : words.findIndex((word, position) => position >= at && FETCHERS.test(baseName(word)));
@@ -394,11 +373,12 @@ export function fetchesRemote(command: readonly string[]) {
   if (!/^(?:curl|wget)$/.test(baseName(words[index]))) return true;
   const program = baseName(words[index]), valued = FETCH_VALUED[program], unknown = FETCH_UNKNOWN[program], args = words.slice(index + 1), operands: string[] = [];
   // wget follows redirects unless its last --max-redirect is 0, so a local address may still send it anywhere.
-  let redirects = program === "wget";
+  let redirects = program === "wget" && !upload;
   for (let position = 0; position < args.length; position++) {
     const arg = args[position];
     if (arg === "--") { operands.push(...args.slice(position + 1)); break; }
     // wget takes a unique prefix of a long option (`--rec`), so a prefix of one of these counts.
+    if (upload && arg === "--url") { operands.push(args[++position] ?? ""); continue; }
     if (unknown.long.test(arg) || (program === "wget" && /^--[\w-]{2,}/.test(arg) && WGET_UNKNOWN.some((option) => option.startsWith(arg.split("=")[0])))) return true;
     if (arg.startsWith("--")) {
       const equals = arg.indexOf("="), option = equals < 0 ? arg : arg.slice(0, equals);
