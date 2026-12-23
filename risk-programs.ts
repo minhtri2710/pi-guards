@@ -215,15 +215,29 @@ export function runnerTails(name: string, args: readonly string[]): (readonly st
 /** Options of shells and interpreters that take the next word as their value (`-o pipefail`, `-W ignore`), so it is no script. */
 export const valuedOption = (program: string, word: string) => SHELLS.has(program) ? /^(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file|--emulate)$/.test(word)
   : /^python/.test(program) ? /^-[a-zA-Z]*[WX]$/.test(word)
-  : /^(?:node|nodejs|bun)$/.test(program) ? /^(?:--input-type|-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--title|--env-file|--env-file-if-exists|--watch-path|--redirect-warnings|--disable-warning)$/.test(word)
+  : /^(?:node|nodejs|bun)$/.test(program) ? /^(?:--input-type|-r|--require|--import|--loader|--experimental-loader|-C|--conditions|--title|--env-file|--env-file-if-exists|--watch-path|--redirect-warnings|--disable-warning)$/.test(word) || (program === "bun" && /^--(?:cwd|preload)$/.test(word))
+  : program === "deno" ? /^(?:-c|--config|-L|--log-level|--import-map|--ext)$/.test(word)
   : program === "perl" ? /^-[a-zA-Z]*I$/.test(word)
-  : program === "ruby" ? /^-[a-zA-Z]*[IrCEFx]$/.test(word)
-  : program === "php" ? /^-[a-zA-Z]*[cdz]$/.test(word)
+  : program === "ruby" ? /^-[a-zA-Z]*[IrCE]$/.test(word)
+  : program === "php" ? /^-[a-zA-Z]*[cdtz]$/.test(word)
   : program === "lua" ? /^-[a-zA-Z]*l$/.test(word) : false;
+/** Options of interpreters that surely leave the next word alone and read no code from the input. One not listed may take the script's place. */
+const PLAIN_OPTIONS: readonly [RegExp, RegExp][] = [
+  [/^python/, /^-[bBdEIOPqRsStuvx]*(?:[bBdEIOPqRsStuvx]|[WX].+)$/],
+  [/^(?:node|nodejs)$/, /^-c$/],
+  [/^bun$/, /^(?:-b|--(?:bun|silent|smol|hot|watch|no-install|if-present))$/],
+  [/^deno$/, /^-[AqRWNES]+$/],
+  [/^ruby$/, /^-(?:[aclnpsSUvwy]+|W\w*|x|[rIEKFxi0].+)$/],
+  [/^perl$/, /^-(?:[acnpstTwWX]+|[l0CMmIiF].*)$/],
+  [/^php$/, /^-[nqf]$/],
+];
+const plainOption = (program: string, word: string) => /^--[\w-]+=/.test(word) || PLAIN_OPTIONS.some(([name, options]) => name.test(program) && options.test(word));
 /** A shell's or interpreter's own options, before its script operand, and that operand (undefined when none). */
 export function ownOptions(program: string, args: readonly string[]) {
   // deno's subcommand comes first: `deno run -` reads its input, `deno eval x` runs x.
   if (program === "deno" && /^(?:run|eval)$/.test(denoArgs(args)[0] ?? "")) args = denoArgs(args).slice(1);
+  // So does bun's `run`, past its flags.
+  if (program === "bun") { const run = args.findIndex((arg) => !plainOption(program, arg)); if (args[run] === "run") args = [...args.slice(0, run), ...args.slice(run + 1)]; }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === "--") return { options: args.slice(0, index), script: args[index + 1] };
@@ -242,30 +256,37 @@ export function shellScript(program: string, args: readonly string[]) {
   const known = options.every((arg, index) => /^[-+][abefhklmnuvxilETPoO]+$/.test(arg) || /^--(?:norc|noprofile|login|posix|rcfile|init-file)$/.test(arg) || valuedOption(program, options[index - 1] ?? ""));
   return known && script !== undefined && /[./]/.test(script) && !computed(script) && !/^\/(?:dev|proc)\//.test(posix.normalize(script)) ? script : undefined;
 }
+const STDIN_FILE = /^(?:\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/;
 /** True when a shell or interpreter reads its code from its input: no script operand, or `-`, `/dev/stdin`, `sh -s`. */
 export function readsInput(words: readonly string[], program: string) {
   const { options, script } = ownOptions(program, unredirected(words));
   // An interpreter's long option this does not know may take the next word as its value (`node --icu-data-dir /tmp`).
-  const unknownValue = !SHELLS.has(program) && script !== undefined && /^--[^=]+$/.test(options.at(-1) ?? "");
+  const unknownValue = !SHELLS.has(program) && script !== undefined && /^--[^=]+$/.test(options.at(-1) ?? "") && !plainOption(program, options.at(-1)!);
+  // An option's value names the input as code to load (`node -r /dev/stdin a.js`).
+  if (!SHELLS.has(program) && options.some((arg) => STDIN_FILE.test(posix.normalize(arg.slice(arg.indexOf("=") + 1))))) return true;
   // `.` and `source` need a file; with none they read nothing (`jq .` under a runner is jq's filter).
   if ((program === "." || program === "source") && script === undefined) return false;
-  return unknownValue || script === undefined || script === "-" || /^(?:\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/.test(posix.normalize(script)) || (SHELLS.has(program) && options.some((arg) => /^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg)));
+  return unknownValue || script === undefined || script === "-" || STDIN_FILE.test(posix.normalize(script)) || (SHELLS.has(program) && options.some((arg) => /^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg)));
 }
 
 /**
  * True when an interpreter surely takes its code from a script file or its own code option, so its input is that code's
- * data (`node cli.js <<EOF`). Anything less plain is not sure: a computed or device script, an interactive option, a module
- * that may run its input (`python3 -m code`), a subcommand, or an interpreter whose options are not in valuedOption.
+ * data (`node cli.js <<EOF`). Anything less plain is not sure: a computed or device script, an option not known here, which may
+ * take the script as its value or read the input, a module that may run its input (`python3 -m code`), or a subcommand.
  */
 export function inputIsData(words: readonly string[], program: string) {
   if (!/^(?:python[\d.]*|node|nodejs|bun|deno|ruby|perl|php)$/.test(program) || readsInput(words, program)) return false;
-  const args = unredirected(words), { options, script } = ownOptions(program, program === "bun" && args[0] === "run" ? args.slice(1) : args);
+  const args = unredirected(words), { options, script } = ownOptions(program, args);
   if (script === undefined || script === "-" || /^\/(?:dev|proc)\//.test(posix.normalize(script))) return false;
   const python = program.startsWith("python"), last = options.at(-1) ?? "";
-  if (options.some((arg) => arg === "--interactive" || (/^(?:python|node)/.test(program) && /^-[a-zA-Z]*i/.test(arg)))) return false;
-  if (python && /^-[a-zA-Z]*m/.test(last)) return /^-[a-zA-Z]*m$/.test(last) && script === "json.tool";
-  if (python ? /^-[a-zA-Z]*c$/.test(last) : /^(?:node|nodejs|bun)$/.test(program) ? /^(?:-e|-p|-pe|--eval|--print)$/.test(last) : /^(?:ruby|perl)$/.test(program) && /^-[a-zA-Z]*e$/.test(last)) return true;
-  return !computed(script) && /[./]/.test(script);
+  const module = python && /^-[bBdEIOPqRsSuvx]*m$/.test(last);
+  const code = python ? /^-[bBdEIOPqRsSuvx]*c$/.test(last) : /^(?:node|nodejs|bun)$/.test(program) ? /^(?:-e|-p|-pe|--eval|--print)$/.test(last) : program === "php" ? last === "-r" : /^(?:ruby|perl)$/.test(program) && /^-[aclnpsw0-9]*e$/.test(last);
+  // A long option before another option took no script; only the last one can.
+  const known = options.every((arg, index) => valuedOption(program, arg) || valuedOption(program, options[index - 1] ?? "") ? !/^\/(?:dev|proc)\//.test(posix.normalize(arg))
+    : (index === options.length - 1 && (module || code)) || plainOption(program, arg) || (/^--[\w-]+$/.test(arg) && arg !== "--interactive" && index < options.length - 1));
+  if (!known) return false;
+  if (module) return script === "json.tool";
+  return code || !computed(script) && /[./]/.test(script);
 }
 
 /**
