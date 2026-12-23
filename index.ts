@@ -108,10 +108,12 @@ export default function (pi: ExtensionAPI) {
   const prompting = new Map<string, AbortController>();
   const keyOf = (item: Pending) => `${id(item)}:${item.request.key}`;
   // Every answer goes through here, so a prompt still queued for the same call is skipped.
-  const answerCall = (item: Pending, allow: boolean, note?: string) => {
-    answered.add(keyOf(item));
-    prompting.get(keyOf(item))?.abort();
-    return decide(item.harness, item.token, item.request, allow, note);
+  const answerCall = async (item: Pending, allow: boolean, note?: string) => {
+    const key = keyOf(item);
+    answered.add(key);
+    prompting.get(key)?.abort();
+    // An answer that was not delivered is no answer: the call is still parked, so the next refresh asks again.
+    try { return await decide(item.harness, item.token, item.request, allow, note); } catch (error) { answered.delete(key); asked.delete(key); throw error; }
   };
   // `shut` only after a shutdown: a host opened before this instance's session_start is still followed, but a caller
   // holding a shut-down instance's host cannot start a watch that nothing would stop.

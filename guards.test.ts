@@ -2936,3 +2936,33 @@ test("gh asks for a remote change with -R before the group or the verb, and read
   for (const command of ["gh pr -R a/b merge 3", "gh -R a/b pr merge 3", "gh pr --repo=a/b close 3", "gh issue -R a/b delete 3", "gh release -R a/b delete v1", "gh release create v1", "gh release create list", "gh secret set X", "gh variable delete X"]) assert.equal(riskOf(command), "publishing or remote change", command);
   for (const command of ["gh -R a/b pr view 3", "gh pr -R a/b list", "gh release list", "gh release -R a/b view v1", "gh release download v1", "gh secret list", "gh variable get X"]) assert.equal(riskOf(command), undefined, command);
 });
+
+test("a call whose answer could not be delivered is asked again, from the prompt and from a host's decide", async () => {
+  let selects = 0, choice: string | undefined = "Allow";
+  const ui = { select: async (_title: string, _options: string[], opts: { signal: AbortSignal }) => { selects++; return choice ?? new Promise<undefined>((resolve) => opts.signal.addEventListener("abort", () => resolve(undefined), { once: true })); }, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const { handlers, host, parkedWorker, session } = await reproStart("lost-answer", ui);
+  session();
+  const { harness, submit } = await parkedWorker();
+  const signal = harness.signal;
+  (harness as any).signal = async () => { throw new Error("database is locked"); };
+  host.opened("lost-answer", harness, defineSignal);
+  await submit();
+  const refreshed = async () => { host.watch("lost-answer")(); await new Promise((resolve) => setTimeout(resolve, 100)); };
+  try {
+    while (!host.pending("lost-answer")[0] || selects < 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    choice = undefined;
+    await refreshed();
+    assert.equal(selects, 2, "asked again after the prompt's answer was lost");
+    await assert.rejects(host.decide("lost-answer", host.pending("lost-answer")[0].taskId, true), /locked/);
+    await refreshed();
+    assert.equal(selects, 3, "asked again after the host's answer was lost");
+  } finally {
+    (harness as any).signal = signal;
+    const [parked] = host.pending("lost-answer");
+    if (parked) await host.decide("lost-answer", parked.taskId, false);
+    host.closed("lost-answer");
+    handlers.session_shutdown({});
+    await harness.close(C);
+  }
+});
