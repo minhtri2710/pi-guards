@@ -1539,7 +1539,7 @@ test("a command that changes an existing file outside the workspace asks, as the
     const cases: [string, string | undefined][] = [
       [`rm ${loose}/notes.txt`, reason], [`echo x > ${loose}/notes.txt`, reason], [`mv ${loose}/notes.txt .`, reason], [`cp a.ts ${loose}/notes.txt`, reason], [`cd ${loose} && rm notes.txt`, reason],
       // Into an existing directory: a new name is a new file; an existing one, or names the text does not show, ask.
-      [`cp a.ts ${loose}/`, undefined], [`mv a.ts ${loose}`, undefined], [`cp notes.txt ${loose}/`, reason], [`cp *.txt ${loose}/`, reason], [`cp -R src/ ${loose}`, reason], [`cp -R . ${loose}`, reason], [`cp --parents a.ts ${loose}`, reason], [`rm -r ${loose}`, reason], [`mv ${loose} .`, reason],
+      [`cp a.ts ${loose}/`, undefined], [`mv a.ts ${loose}`, undefined], [`cp notes.txt ${loose}/`, reason], [`cp *.txt ${loose}/`, reason], [`cp -R src/ ${loose}`, reason], [`cp -R . ${loose}`, reason], [`cp -R ~ ${loose}`, reason], [`mv ~someone ${loose}`, reason], [`cp --parents a.ts ${loose}`, reason], [`rm -r ${loose}`, reason], [`mv ${loose} .`, reason],
       [`echo x > ${loose}/new.txt`, undefined], [`cat ${loose}/notes.txt`, undefined], [`rm ${repo}/a.ts`, undefined], ["rm a.ts", undefined], ["echo x > a.ts", undefined], ["npm test > /dev/null 2>&1", undefined],
     ];
     for (const [command, expected] of cases) assert.equal(riskOf(command, work), expected, command);

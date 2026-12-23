@@ -435,7 +435,7 @@ export function copyOperands(name: string, args: readonly string[]) {
  * The files `words` writes: its redirects wherever they stand, tee's files, a copy's or link's destination (and the
  * source's name inside it, as `cp .zshrc ~` writes), `sed -i`'s files, a download's output; and the directories it
  * writes into (`tar -C`, `unzip -d`, `cp -t`). `into` is the destination of a plain cp or mv: where it is a directory,
- * only the named files inside it are written. A source given by its content (`s/`, `.`), a glob or an option not listed
+ * only the named files inside it are written. A source given by its content (`s/`, `.`), a home (`~`), a glob or an option not listed
  * here may write other names, so there it is absent.
  */
 export function writtenBy(words: readonly string[]): { files: string[]; dirs: string[]; into?: string } {
@@ -455,7 +455,7 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
       for (const to of dirs) for (const from of copied) files.push(`${to.replace(/\/+$/, "")}/${baseName(from.replace(/\/+$/, ""))}`);
     } else if (copied.length > 1) {
       const to = copied.at(-1)!;
-      if (/^(?:cp|mv)$/.test(name) && args.every((arg) => !arg.startsWith("-") || /^-[RrapfinvLHPcX]+$/.test(arg)) && copied.slice(0, -1).every((from) => !computed(from) && !/(?:^|\/)\.{0,2}$/.test(from))) into = to;
+      if (/^(?:cp|mv)$/.test(name) && args.every((arg) => !arg.startsWith("-") || /^-[RrapfinvLHPcX]+$/.test(arg)) && copied.slice(0, -1).every((from) => !computed(from) && !/(?:^|\/)\.{0,2}$|^~[^/]*$/.test(from))) into = to;
       files.push(to, ...copied.slice(0, -1).map((from) => `${to}/${baseName(from.replace(/\/+$/, ""))}`));
     }
   }
