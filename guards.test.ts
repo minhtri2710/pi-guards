@@ -2931,3 +2931,8 @@ test("swarm verify checks are judged where they run and where nothing is install
     assert.equal(flagged(rules, "swarm", { action: "verify", repo: "api", checks: ["npm test", "git status"] }, caller), undefined);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("gh asks for a remote change with -R before the group or the verb, and reads releases, secrets and variables unasked", () => {
+  for (const command of ["gh pr -R a/b merge 3", "gh -R a/b pr merge 3", "gh pr --repo=a/b close 3", "gh issue -R a/b delete 3", "gh release -R a/b delete v1", "gh release create v1", "gh release create list", "gh secret set X", "gh variable delete X"]) assert.equal(riskOf(command), "publishing or remote change", command);
+  for (const command of ["gh -R a/b pr view 3", "gh pr -R a/b list", "gh release list", "gh release -R a/b view v1", "gh release download v1", "gh secret list", "gh variable get X"]) assert.equal(riskOf(command), undefined, command);
+});

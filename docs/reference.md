@@ -72,7 +72,7 @@ Code written in the command itself (`python3 -c`, `node -e`) and `kill` run with
 - Packages and images: `npm publish`, `cargo publish`, `docker push`
 - Scripts named `deploy`, `release` or `publish`
 - Servers and clouds: `terraform apply`, `kubectl delete`, `helm upgrade`, and `aws` commands that change something
-- GitHub: merging, closing, reopening or locking a pull request; closing, deleting, transferring or locking an issue; releases, secrets, variables, workflow runs, and deleting a repository, gist or label
+- GitHub: merging, closing, reopening or locking a pull request; closing, deleting, transferring or locking an issue; changing releases, secrets or variables; workflow runs, and deleting a repository, gist or label
 - Data: `docker system prune`, `docker volume rm`, `dropdb`, `redis-cli FLUSHALL`, and `DROP`, `TRUNCATE` or `DELETE FROM` given to a database program
 - `curl -X DELETE` to another machine, and `gh api -X DELETE`
 
