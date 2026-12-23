@@ -210,6 +210,7 @@ The cost of these calls is counted in your session.
 ## Limits
 
 - pi-guards reads commands; it does not contain them. A script the agent wrote, a build step or `python3 -c` can do anything your account can.
+- Input given to a script file or to code on the command line counts as its data, even where that program runs it, as `python3 manage.py shell` does.
 - A command too complex for the rules to follow is flagged, not trusted.
 - A file or link that is swapped between the check and the change is not noticed.
 - If a command's own path goes through a link and then `..` (`link/../file`), the command rules can judge a different file from the one the shell opens.
