@@ -68,7 +68,7 @@ export function writesProtected(written: string, cwd: Cwd): string[] {
   const reasons: string[] = [];
   // Only the part the command names: a project that lives under a dot directory is not metadata itself.
   // A relative target after `cd .git` is named by the directory it resolves to; the workspace itself is no metadata.
-  if (target.split("/").some(isMetadata) || paths.some((path) => (within(check.workspace, path) ? path.slice(check.workspace.length) : path).split("/").some(isMetadata))) reasons.push(METADATA_REASON);
+  if (namesMetadata(target) || paths.some((path) => namesMetadata(within(check.workspace, path) ? path.slice(check.workspace.length) : path))) reasons.push(METADATA_REASON);
   if (paths.some((path) => homeRoots().some((home) => withinFolded(join(home, "Library"), path) && STARTUP_ITEM.test(path.slice(home.length + 1).split("/")[1] ?? "")))) reasons.push(SYSTEM_FILE);
   // Wherever the command runs: running in /etc makes no system file the task's own.
   else if (paths.some((path) => SYSTEM_DIR.test(path))) reasons.push(SYSTEM_FILE);
@@ -169,7 +169,7 @@ export function inWorkspace(target: string, cwd: Cwd, root = false) {
     let file: string;
     try { file = real(opened(dir, target)); } catch { return false; }
     if (!ownWorkspace(file, check.workspace)) return false;
-    return file === check.workspace ? root : !file.slice(check.workspace.length + 1).split(sep).some(isMetadata);
+    return file === check.workspace ? root : !namesMetadata(file.slice(check.workspace.length + 1));
   });
 }
 
@@ -223,6 +223,10 @@ const METADATA = new Set([".git", ".jj", ".hg", CONFIG_DIR_NAME]);
 // macOS paths ignore case: `/ETC`, `~/library/launchagents` and `.GIT` name the same files.
 export const FOLDS = process.platform === "darwin";
 const isMetadata = (part: string) => METADATA.has(part) || (FOLDS && [...METADATA].some((name) => name.toLowerCase() === part.toLowerCase()));
+// A worker's checkout, `.pi/worktrees/<host>/<name>/` (pi-durable-shared's worktree.ts): project files that only live under `.pi`.
+const WORKTREE = new RegExp(String.raw`(^|/)${CONFIG_DIR_NAME.replace(/\./g, "\\.")}/worktrees/[A-Za-z0-9][^/]*/[A-Za-z0-9][^/]*/(?=[^/])`, FOLDS ? "gi" : "g");
+/** Whether `path` names VCS metadata or Pi's project config, a worktree's own included. */
+const namesMetadata = (path: string) => path.replace(WORKTREE, "$1").split("/").some(isMetadata);
 const STARTUP_ITEM = new RegExp("^(?:LaunchAgents|LaunchDaemons|StartupItems)$", FOLDS ? "i" : "");
 const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.toLowerCase(), child.toLowerCase()) : within(parent, child);
 // /var/folders holds each user's temp and cache directories, not system files.
@@ -285,7 +289,7 @@ function placeRisk(tool: string, path: string, directory: string): string | unde
   // Before the workspace: Pi running in /etc makes no system file the task's own.
   if (DEVICE.test(file)) return DISK_SYSTEM;
   if (SYSTEM_DIR.test(file)) return SYSTEM_FILE;
-  if (file.split(sep).some(isMetadata)) return METADATA_REASON;
+  if (namesMetadata(file)) return METADATA_REASON;
   if (home && withinFolded(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "") && !ownWorkspace(file, cwd)) return HOME_CONFIG;
   const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
   if (temp.some((dir) => dir !== sep && within(dir, file)) || within(cwd, file)) return undefined;

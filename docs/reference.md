@@ -88,10 +88,11 @@ This covers Pi's `edit` and `write` tools.
 | A new file elsewhere | Runs, unless it or its folder is hidden |
 | An existing file elsewhere | Asks |
 | `.git`, `.jj`, `.hg`, or Pi's own settings (`.pi`, `~/.pi/agent`) | Asks |
+| A project file in a worker's worktree, under `.pi/worktrees` | Runs |
 | A hidden file or folder in your home folder | Asks |
 | A system folder such as `/etc`, or a macOS startup item | Always asks you |
 
-The last three rows win over the others. The home folder row has one exception: a project that lives deeper inside a hidden home folder can change its own files.
+The rows from `.git` down win over the ones above them. The home folder row has one exception: a project that lives deeper inside a hidden home folder can change its own files.
 
 Links are followed. A link in the workspace that leads outside counts as outside.
 

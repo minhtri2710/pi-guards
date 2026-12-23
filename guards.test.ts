@@ -3047,3 +3047,19 @@ test("letters after perl's -l and -0 and ruby's -0 and -W are options of their o
   for (const args of ["perl -ld ./a.pl", "perl -l0d ./a.pl", "perl -0777d ./a.pl", "perl -0I ./lib", "ruby -0I ./lib", "ruby -W0I ./lib", "ruby -W0C ./lib"]) assert.equal(riskOf(args + " <<'EOF'\n1\nEOF"), "running inline code", args);
   for (const args of ["perl -l ./a.pl", "perl -l012 ./a.pl", "perl -0xff ./a.pl", "perl -wl0 ./a.pl", "perl -i.bak ./a.pl", "perl -l -0777 -ne 1", "ruby -W0 ./a.rb", "ruby -0777 ./a.rb", "ruby -Ku ./a.rb"]) assert.equal(riskOf(args + " <<'EOF'\n1\nEOF"), undefined, args);
 });
+
+test("a worker's worktree under .pi/worktrees holds project files; its own metadata and the rest of .pi still ask", () => {
+  const METADATA = "changing VCS metadata or agent config", root = "/w/repo", tree = `${root}/.pi/worktrees/swarm/api-1`;
+  // From the worker's own directory and from the project's.
+  for (const cwd of [tree, root]) {
+    assert.equal(fileRisk("write", `${tree}/src/new.ts`, cwd), undefined, cwd);
+    for (const path of [".pi/settings.json", ".git", ".git/config"]) assert.equal(fileRisk("write", `${tree}/${path}`, cwd), METADATA, path);
+    for (const path of [".pi/mcp.json", ".pi/worktrees/.gitignore", ".pi/worktrees/swarm/api-1", ".pi/worktrees/../mcp.json"]) assert.equal(fileRisk("write", `${root}/${path}`, cwd), METADATA, path);
+    assert.equal(riskOf(`echo x > ${tree}/src/new.ts`, cwd), undefined, cwd);
+    assert.equal(riskOf(`echo x > ${tree}/.pi/mcp.json`, cwd), METADATA, cwd);
+    assert.equal(riskOf(`echo x > ${root}/.pi/mcp.json`, cwd), METADATA, cwd);
+    assert.equal(riskOf(`echo x > ${tree}/../../../mcp.json`, cwd), METADATA, cwd);
+  }
+  assert.equal(riskOf("rm -rf dist", tree), riskOf("rm -rf dist", root));
+  assert.equal(riskOf("echo x > src/a.ts", tree), undefined);
+});

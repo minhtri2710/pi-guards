@@ -42,7 +42,7 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
   if (CHECK_TOOLS.has(tool) && input.action === "verify" && Array.isArray(input.checks)) {
     const checks = input.checks.filter((check): check is string => typeof check === "string" && check.trim() !== "").map((check) => check.trim());
     const repo = typeof input.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined;
-    // The checks run in a fresh checkout beside the repository, which does not exist yet, and pi-swarm may pick another
+    // The checks run in a fresh checkout, which does not exist yet, and pi-swarm may pick another
     // repository than the caller's when none is named. So each is judged twice and flagged if either finds a risk: where
     // it most likely runs (the named repository, else the caller's directory), and in a directory that does not exist,
     // where nothing is installed and no temp directory makes a deletion look routine. No directory would not do: the
