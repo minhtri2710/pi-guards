@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { DISK_SYSTEM, DOWNLOADED_PACKAGE, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, MAY_DEPLOY, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, WROTE_SCRIPT, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { BUDGET, type Cwd, FOLDS, type Target, addTarget, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, real, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
-import { DELETING_STDIN, GIT_KNOWN, GIT_VALUED, PINNED_PACKAGE, PM_VALUED, RISKY, RUNNERS, SHELLS, UV_COMMANDS, codeRunner, codeVariable, copyOperands, denoArgs, discarded, fetches, fetchesRemote, gitShellValues, hostMountPattern, inputIsData, installedBin, interpreterOf, namesShell, ownOptions, readsCode, readsInput, remoteChange, rmRisk, runnerTails, scriptFile, shellEnv, shellScript, sshTakesValue, valuedOption, writtenBy } from "./risk-programs.ts";
+import { DELETING_STDIN, GIT_KNOWN, GIT_VALUED, PINNED_PACKAGE, PM_VALUED, RISKY, RUNNERS, SHELLS, UV_COMMANDS, codeRunner, codeVariable, copyOperands, denoArgs, discarded, exportsEnv, fetches, fetchesRemote, gitShellValues, hostMountPattern, inputIsData, installedBin, interpreterOf, namesShell, ownOptions, readsCode, readsInput, remoteChange, rmRisk, runnerTails, scriptFile, setsAllExport, shellEnv, shellScript, sshTakesValue, valuedOption, writtenBy } from "./risk-programs.ts";
 
 function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   let index = 0, config = false;
@@ -133,7 +133,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
   // Redirected input feeds a shell or interpreter code as a pipe does.
   const fed = piped || stdinFrom(words) !== undefined;
   const reasons: string[] = [];
-  if (words.slice(0, at).some((word) => codeVariable(word) || (shellEnv(word) && namesShell(words.slice(at)))) || (/^(?:export|declare|typeset|readonly|local)$/.test(name) && words.some((word) => codeVariable(word) || shellEnv(word)))) reasons.push(VARIABLE_RUNS_CODE);
+  if (words.slice(0, at).some((word) => codeVariable(word) || (shellEnv(word) && namesShell(words.slice(at)))) || (/^(?:export|declare|typeset|readonly|local)$/.test(name) && words.some((word) => codeVariable(word) || shellEnv(word))) || exportsEnv(name, args)) reasons.push(VARIABLE_RUNS_CODE);
   const operands = args.filter((arg) => !arg.startsWith("-") && !REDIRECT.test(arg));
   const { files, dirs, into } = writtenBy(words);
   // A copy into a directory leaves the directory itself as it is.
@@ -333,6 +333,8 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
     else if (name === "cd" || name === "pushd") here = [...new Set([...here, ...(target === undefined ? moved(here, "~") : target === "-" ? [""] : moved(here, target))])];
     else if (name === "popd") here = [...new Set([...here, ""])];
   }
+  // Under `set -a` a plain assignment is an export.
+  if (commands.some((item) => setsAllExport(item.words)) && commands.some((item) => start(item.words) === item.words.length && item.words.some(shellEnv))) reasons.push(VARIABLE_RUNS_CODE);
   if (commands.some((item) => { const file = scriptFile(item.words); return file !== undefined && writtenNames.has(baseName(normalized(file))); })) reasons.push(WROTE_SCRIPT);
   return reasons;
 }

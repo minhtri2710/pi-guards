@@ -3037,3 +3037,8 @@ test("a project tool run by uv, pnpm and the like is checked by its later words 
     ["uv run python -m twine upload dist/x", "publishing or remote change"], ["uv run python -m semantic_release publish", "may deploy or publish"], ["pnpm exec node --run deploy", "may deploy or publish"]]) assert.equal(riskOf(command), reason, command);
   for (const command of ["uv run pytest -k release", "uv run python -m pytest -k release", "uv run python manage.py release", "uv run python -c \"print(a['x'])\"", "pnpm exec node x.js deploy", "uv run bash a.sh release", "pnpm exec tsc -p ."]) assert.equal(riskOf(command), undefined, command);
 });
+
+test("an ENV exported apart from its assignment asks as export ENV=... does", () => {
+  for (const command of ["ENV=./e.sh; export ENV; sh -i", "ENV=./e.sh; export -- FOO ENV; sh -i", "ENV=./e.sh; typeset -x ENV; sh -i", "set -a; ENV=./e.sh; sh -i", "set -eo allexport; ENV=./e.sh; sh -i"]) assert.equal(riskOf(command), "setting a variable that runs code", command);
+  for (const command of ["ENV=prod; echo $ENV", "set -a; source .env; set +a; npm test", "set -e; ENV=prod; npm test", "f() { local ENV; ENV=x; }; f", "export FOO; echo ENV"]) assert.equal(riskOf(command), undefined, command);
+});

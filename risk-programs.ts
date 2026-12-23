@@ -85,6 +85,10 @@ export const UV_COMMANDS = new Set(["run", "init", "add", "remove", "version", "
 const CODE_VARIABLE = /^(?:GIT_SSH(?:_COMMAND)?|GIT_PROXY_COMMAND|GIT_EXTERNAL_DIFF|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_(?:COUNT|PARAMETERS|GLOBAL|SYSTEM|KEY_\d+|VALUE_\d+)|LD_PRELOAD|LD_AUDIT|LD_LIBRARY_PATH|DYLD_\w+|BASH_ENV|PROMPT_COMMAND|PERL5OPT|PYTHONSTARTUP|RUBYOPT)\+?=/;
 /** ENV names a file only a POSIX shell runs; to any other program it is a plain setting (`ENV=test npm test`). */
 export const shellEnv = (word: string) => /^ENV\+?=/.test(word);
+/** True when a command exports an ENV set before (`export ENV`, `typeset -x ENV`), for any later shell to read. */
+export const exportsEnv = (name: string, args: readonly string[]) => args.includes("ENV") && (name === "export" || (/^(?:declare|typeset|local|readonly)$/.test(name) && args.some((arg) => /^-[a-zA-Z]*x/.test(arg))));
+/** `set -a` and `set -o allexport`: every later assignment is exported. */
+export const setsAllExport = (words: readonly string[]) => programOf(words) === "set" && words.slice(start(words) + 1).some((arg) => arg === "allexport" || /^-[a-zA-Z]*a/.test(arg));
 /** True when a word of `words`, or a script in one, names a shell that may read ENV. */
 export const namesShell = (words: readonly string[]) => /(?:^|[\s\/;&|('"])(?:ba|da|a|k|mk|pdk|z)?sh(?=$|[\s;&|)'"])/.test(words.join(" "));
 /** NODE_OPTIONS only loads code with these flags; a memory limit is routine. */
