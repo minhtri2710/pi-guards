@@ -236,6 +236,22 @@ export function readsInput(words: readonly string[], program: string) {
 }
 
 /**
+ * True when an interpreter surely takes its code from a script file or its own code option, so its input is that code's
+ * data (`node cli.js <<EOF`). Anything less plain is not sure: a computed or device script, an interactive option, a module
+ * that may run its input (`python3 -m code`), a subcommand, or an interpreter whose options are not in valuedOption.
+ */
+export function inputIsData(words: readonly string[], program: string) {
+  if (!/^(?:python[\d.]*|node|nodejs|bun|deno|ruby|perl|php)$/.test(program) || readsInput(words, program)) return false;
+  const args = unredirected(words), { options, script } = ownOptions(program, program === "bun" && args[0] === "run" ? args.slice(1) : args);
+  if (script === undefined || script === "-" || /^\/(?:dev|proc)\//.test(posix.normalize(script))) return false;
+  const python = program.startsWith("python"), last = options.at(-1) ?? "";
+  if (options.some((arg) => arg === "--interactive" || (/^(?:python|node)/.test(program) && /^-[a-zA-Z]*i/.test(arg)))) return false;
+  if (python && /^-[a-zA-Z]*m/.test(last)) return /^-[a-zA-Z]*m$/.test(last) && script === "json.tool";
+  if (python ? /^-[a-zA-Z]*c$/.test(last) : /^(?:node|nodejs|bun)$/.test(program) ? /^(?:-e|-p|-pe|--eval|--print)$/.test(last) : /^(?:ruby|perl)$/.test(program) && /^-[a-zA-Z]*e$/.test(last)) return true;
+  return !computed(script) && /[./]/.test(script);
+}
+
+/**
  * What runs code in `words`, past any wrappers: a shell, an interpreter or a file run by its path, with the words after
  * it, so `timeout 30 bash -s` gives bash and `-s`.
  */

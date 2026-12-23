@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { DISK_SYSTEM, DOWNLOADED_PACKAGE, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, MAY_DEPLOY, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, WROTE_SCRIPT, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { BUDGET, type Cwd, FOLDS, type Target, addTarget, check, homeRoots, inWorkspace, moved, normalized, noteDeletion, real, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
-import { DELETING_STDIN, GIT_KNOWN, GIT_VALUED, PINNED_PACKAGE, PM_VALUED, RISKY, RUNNERS, SHELLS, UV_COMMANDS, codeRunner, codeVariable, copyOperands, denoArgs, discarded, fetches, fetchesRemote, gitShellValues, hostMountPattern, installedBin, interpreterOf, ownOptions, readsCode, readsInput, remoteChange, rmRisk, runnerTails, scriptFile, sshTakesValue, valuedOption, writtenBy } from "./risk-programs.ts";
+import { DELETING_STDIN, GIT_KNOWN, GIT_VALUED, PINNED_PACKAGE, PM_VALUED, RISKY, RUNNERS, SHELLS, UV_COMMANDS, codeRunner, codeVariable, copyOperands, denoArgs, discarded, fetches, fetchesRemote, gitShellValues, hostMountPattern, inputIsData, installedBin, interpreterOf, ownOptions, readsCode, readsInput, remoteChange, rmRisk, runnerTails, scriptFile, sshTakesValue, valuedOption, writtenBy } from "./risk-programs.ts";
 
 function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   let index = 0, config = false;
@@ -215,7 +215,7 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
     const value = /^(?:-r|--require|--import|--loader|--experimental-loader)$/.test(arg) ? options[index + 1] : /^(?:--require|--import|--loader|--experimental-loader)=/.test(arg) ? arg.slice(arg.indexOf("=") + 1) : undefined;
     return value !== undefined && /^(?:data:|https?:)/i.test(value);
   });
-  if (interpreter && (preload || heredocs.length > 0 || operands[0] === SUBSTITUTED || (fed && readsInput(args, name)))) reasons.push("running inline code");
+  if (interpreter && (preload || (heredocs.length > 0 && !inputIsData(args, name)) || operands[0] === SUBSTITUTED || (fed && readsInput(args, name)))) reasons.push("running inline code");
   if (SHELLS.has(name)) {
     // Code a shell reads from a pipe or a trailing `-c` is not on this line.
     // ssh runs what it reads when its only operand is the host.
