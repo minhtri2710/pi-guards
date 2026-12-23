@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { DISK_SYSTEM, SECRET_UPLOAD, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, MAY_DEPLOY, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { BUDGET, type Cwd, FOLDS, type Target, addTarget, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, real, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
-import { DELETING_STDIN, LOCAL_URL, GIT_VALUED, PM_VALUED, RISKY, RUNNERS, SHELLS, codeRunner, codeVariable, copyOperands, discarded, exportsEnv, fetches, fetchesRemote, gitShellValues, hostMountPattern, inputIsData, interpreterOf, namesShell, ownOptions, readsCode, readsInput, remoteChange, rmRisk, runnerTails, scriptFile, setsAllExport, shellEnv, shellScript, sshTakesValue, valuedOption, writtenBy } from "./risk-programs.ts";
+import { DELETING_STDIN, LOCAL_URL, GIT_VALUED, PM_VALUED, RISKY, RUNNERS, SHELLS, codeRunner, codeVariable, copyOperands, discarded, downloadFiles, exportsEnv, fetches, fetchesRemote, gitShellValues, hostMountPattern, inputIsData, interpreterOf, namesShell, ownOptions, readsCode, readsInput, remoteChange, rmRisk, runnerTails, scriptFile, setsAllExport, shellEnv, shellScript, sshTakesValue, tarStreamsArchive, valuedOption, writtenBy } from "./risk-programs.ts";
 
 const CODE_KEYS = [
   /^core\.(?:hooksPath|fsmonitor|sshCommand|pager|editor|askPass|gitProxy|alternateRefsCommand|attributesFile|excludesFile)$/i,
@@ -75,7 +75,12 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
     || (sub === "symbolic-ref" && (flags.includes("d") || named("--delete")))) return ["history-changing git command"];
   if (/^(?:send-pack|http-push|send-email)$/.test(sub)) return [PUBLISH];
   const separator = rest.indexOf("--");
-  const checkout = sub === "checkout" && (forced || (separator >= 0 && separator < rest.length - 1) || rest.includes(".") || named("--pathspec-from-file"));
+  const checkoutArgs = separator < 0 ? rest : rest.slice(0, separator);
+  const createsBranch = /[bB]/.test(flags) || named("--track", "--orphan");
+  const checkoutOperands = checkoutArgs.filter((arg, index) => !arg.startsWith("-")
+    && !names(checkoutArgs[index - 1] ?? "", "--conflict", "--pathspec-from-file"));
+  const checkout = sub === "checkout" && (forced || (separator >= 0 && separator < rest.length - 1)
+    || rest.includes(".") || named("--pathspec-from-file") || (!createsBranch && checkoutOperands.length >= 2));
   const restore = sub === "restore" && (!rest.slice(0, separator < 0 ? undefined : separator).some((arg) => /^-[pqSW]*S/.test(arg) || names(arg, "--staged")) || flags.includes("W") || named("--worktree", "--no-staged"));
   if (checkout || restore || (sub === "switch" && (forced || named("--discard-changes")))
     || (sub === "stash" && /^(?:drop|clear)$/.test(rest[0] ?? "")) || (sub === "worktree" && rest.includes("remove") && forced)
@@ -134,11 +139,13 @@ function packageRisks(name: string, args: readonly string[], cwd: Cwd): string[]
 const REMOTE_OPERAND = /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/;
 /** Programs that remove, move, truncate or change the mode or owner of the files they name; a mode or owner operand is never a path that exists. */
 const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
-const secretFile = (file: string) => SECRET_FILE.test(file) || /^\/proc\/self\/environ$/.test(file);
+const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
+const secretFile = (file: string) => SECRET_FILE.test(file) || SECRET_DIRECTORY.test(file) || /^\/proc\/self\/environ$/.test(file);
 
 function secretSource(words: readonly string[]) {
   const inner = peel(words)?.words ?? words, name = programOf(inner);
-  return secretFile(stdinFrom(words) ?? "") || (programOf(words) === "env" && !name) || name === "printenv"
+  const args = unredirected(inner.slice(start(inner) + 1));
+  return (tarStreamsArchive(name, args) && args.some(secretFile)) || secretFile(stdinFrom(words) ?? "") || (programOf(words) === "env" && !name) || name === "printenv"
     || (name === "export" && inner.length === 1) || (/^(?:cat|head|tail|base64|sed|awk|grep|cut|jq|tr|strings)$/.test(name) && inner.some(secretFile));
 }
 
@@ -335,9 +342,15 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
     const runner = codeRunner(item.words);
     if (runner) {
       const fed = pipeline.some((other) => fetches(other.words));
-      const elsewhere = commands.some((other) => other !== item && !pipeline.includes(other) && fetches(other.words) && !discarded(other));
+      const file = scriptFile(item.words), sourcing = runner.program === "source" || runner.program === ".";
+      const elsewhere = commands.some((other) => {
+        if (other === item || pipeline.includes(other) || !fetches(other.words) || discarded(other)) return false;
+        if (!sourcing) return true;
+        return file !== undefined && ((file.includes(SUBSTITUTED) && other.substituted)
+          || downloadFiles(other.words).some((target) => baseName(normalized(target)) === baseName(normalized(file))));
+      });
       // A script an earlier command of the same pipeline wrote runs the download too (`curl x | (cat > a.sh && sh a.sh)`).
-      const file = scriptFile(item.words), saved = file !== undefined && pipeline.some((other) => { const peeled = peel(other.words); return [...writtenBy(other.words).files, ...(peeled ? writtenBy(peeled.words).files : [])].some((target) => baseName(normalized(target)) === baseName(normalized(file))); });
+      const saved = file !== undefined && pipeline.some((other) => { const peeled = peel(other.words); return [...writtenBy(other.words).files, ...(peeled ? writtenBy(peeled.words).files : [])].some((target) => baseName(normalized(target)) === baseName(normalized(file))); });
       if ((fed && (readsCode(item.words) || saved)) || elsewhere) reasons.push(DOWNLOAD_INTO_SHELL);
     }
     pipeline.push(item);
@@ -354,7 +367,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
       const remote = /^(?:curl|wget)$/.test(name) ? fetchesRemote(item.words, true) : !options.some((arg) => LOCAL_URL.test(arg));
       if (remote && uploadsSecret(name, options, input)) reasons.push(SECRET_UPLOAD);
     }
-    if (/^(?:scp|rsync)$/.test(name) && REMOTE_OPERAND.test(options.at(-1) ?? "") && options.slice(0, -1).some(secretFile)) reasons.push(SECRET_UPLOAD);
+    if (/^(?:scp|rsync)$/.test(name) && REMOTE_OPERAND.test(options.at(-1) ?? "") && options.slice(0, -1).some((arg) => !arg.startsWith("-") && !REMOTE_OPERAND.test(arg) && secretFile(arg))) reasons.push(SECRET_UPLOAD);
     if (scripts.size && [...writtenBy(item.words).files, ...writtenBy(words).files].some((target) => scripts.has(baseName(normalized(target))))) {
       const bodies = [...item.heredocs, ...hereStrings(item.words), ...feeds];
       if (name === "echo" || name === "printf") bodies.push(options.slice(/^-[neE]+$/.test(options[0] ?? "") ? 1 : 0).join(" "));

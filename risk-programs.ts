@@ -458,6 +458,30 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
 /** tar's mode letters: the old-style first word (`cf`) and every cluster of short flags (`-v -cf`), but no archive name or value. */
 const tarModes = (args: readonly string[]) => args.filter((arg, index) => (index === 0 ? /^-?[a-zA-Z]+$/ : /^-[a-zA-Z]+$/).test(arg)).join("");
 const tarExtracts = (args: readonly string[]) => tarModes(args).includes("x") || args.some((arg) => names(arg, "--extract", "--get"));
+/** A tar creation with no named output archive, or an archive explicitly written to stdout. */
+export function tarStreamsArchive(name: string, args: readonly string[]): boolean {
+  if (!/^(?:bsd|g)?tar$/.test(name) || !(tarModes(args).includes("c") || args.some((arg) => names(arg, "--create")))) return false;
+  const options = /^[a-zA-Z]+$/.test(args[0] ?? "") ? ["-" + args[0], ...args.slice(1)] : args;
+  const archive = optionValues(options, "f", ["--file"]).at(-1);
+  return archive === undefined || archive === "-" || archive === "/dev/stdout";
+}
+
+/** Explicit download outputs and the URL basenames saved by curl -O or wget by default. */
+export function downloadFiles(words: readonly string[]): string[] {
+  const inner = peel(words)?.words ?? words, name = programOf(inner);
+  const files = [...writtenBy(words).files, ...writtenBy(inner).files];
+  const args = unredirected(inner.slice(start(inner) + 1));
+  if ((name === "curl" && args.some((arg) => /^-[a-zA-Z]*O/.test(arg) || names(arg, "--remote-name", "--remote-name-all")))
+    || (name === "wget" && !optionValues(args, "O", ["--output-document"]).length)) {
+    for (const arg of args) {
+      const url = arg.replace(/^--url=/, "");
+      const path = /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/]+(\/[^?#]*)/i.exec(url)?.[1];
+      if (path && !path.endsWith("/")) files.push(baseName(path));
+    }
+  }
+  return files;
+}
+
 /** The script file `words` runs by name: a shell's or `source`'s file operand, or a program run by its path (`./a.sh`). */
 export function scriptFile(words: readonly string[]): string | undefined {
   const peeled = peel(words)?.words;
