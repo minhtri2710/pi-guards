@@ -47,7 +47,7 @@ export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval
  * Tools that run a command given in their later words, after the subcommand named here ("" when there is none), as
  * `uv run git push` or `docker exec box rm -rf /`. Their options are not modelled, so every later tail is checked as a
  * command and every later word holding a space as a script (`nix-shell --run 'git push'`), in an unknown directory.
- * Only where the first word is surely the command (`uv run pytest`) is it checked alone.
+ * Only a program known to take data (`uv run pytest`) is checked alone.
  * shortcut: a fixed list; a runner not named here passes its command unchecked. Add one when a new runner shows up.
  */
 export const RUNNERS: Readonly<Record<string, readonly string[]>> = {
@@ -202,6 +202,9 @@ export function remoteChange(name: string, args: readonly string[]) {
 const DENO_RUNS = new Set(["run", "eval", "install", "x", "repl", "serve", "test", "bench", "task", "compile"]);
 /** deno's words from its subcommand on; none when no word before a script operand is a subcommand. */
 export const denoArgs = (args: readonly string[]) => { const at = args.findIndex((arg) => DENO_RUNS.has(arg)); return at < 0 ? [] : args.slice(at); };
+/** True when the words after the program are surely its data, no command or task: pytest's, and those of a script file or of code on the command line. */
+const takesData = ([program = "", ...args]: readonly string[]) => program === "pytest" || shellScript(program, args) !== undefined
+  || (/^(?:python[\d.]*|node)$/.test(program) && ((args[0] === "-m" && args[1] === "pytest") || inputIsData(args, program)));
 /** The tails of a runner's words that may be the command it runs (`uv run git push` gives `git push`, `push`). */
 export function runnerTails(name: string, args: readonly string[]): (readonly string[])[] {
   const runner = RUNNERS[name];
@@ -210,7 +213,7 @@ export function runnerTails(name: string, args: readonly string[]): (readonly st
   if (sub === 0 && !runner.includes("")) return [];
   const rest = unredirected(args.slice(sub));
   // These run the word right after the subcommand; an option or an expansion there leaves the command's place unknown.
-  if (/^(?:uv|poetry|pipenv|pdm|pnpm)$/.test(name) && sub === 1 && /^(?:run|exec)$/.test(args[0]) && /^\w/.test(rest[0] ?? "") && !computed(rest[0])) return [rest];
+  if (/^(?:uv|poetry|pipenv|pdm|pnpm)$/.test(name) && sub === 1 && /^(?:run|exec)$/.test(args[0]) && takesData(rest)) return [rest];
   return rest.map((_, index) => rest.slice(index));
 }
 /** Options of shells and interpreters that take the next word as their value (`-o pipefail`, `-W ignore`), so it is no script. */
