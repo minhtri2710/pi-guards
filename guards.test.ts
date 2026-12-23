@@ -1280,6 +1280,8 @@ test("an edit or write asks outside the workspace unless a repository or a new f
       ["edit", "src/a.ts", undefined],
       ["write", `file://${join(work, "b.ts")}`, undefined],
       ["edit", join(repo, "src/a.ts"), undefined],
+      ["edit", join(repo, ".github/workflows/ci.yml"), undefined],
+      ["generate_image", join(repo, ".shots/a.png"), "editing a hidden file outside the workspace"],
       ["write", join(loose, "new.txt"), undefined],
       ["write", join(loose, "notes.txt"), "editing a file outside the workspace"],
       ["edit", join(loose, "notes.txt"), "editing a file outside the workspace"],

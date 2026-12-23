@@ -289,7 +289,8 @@ function placeRisk(tool: string, path: string, directory: string): string | unde
   if (home && withinFolded(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "") && !ownWorkspace(file, cwd)) return HOME_CONFIG;
   const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
   if (temp.some((dir) => dir !== sep && within(dir, file)) || within(cwd, file)) return undefined;
+  if (tool !== "generate_image" && inRepo(file)) return undefined;
   if (file.split(sep).some((part) => /^\.[^.]/.test(part))) return EDIT_HIDDEN;
-  if ((tool !== "generate_image" && inRepo(file)) || (tool === "write" && !existsSync(file))) return undefined;
+  if (tool === "write" && !existsSync(file)) return undefined;
   return tool === "generate_image" ? IMAGE_OUTSIDE : EDIT_OUTSIDE;
 }
