@@ -9,6 +9,7 @@ import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, sessionKind,
 import { type AgentVerdict, CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
+import { askPerson } from "./prompt.ts";
 import { fileRisk } from "./risk-paths.ts";
 import { commandKeys, riskOf } from "./risk.ts";
 
@@ -52,7 +53,7 @@ export default function (pi: ExtensionAPI) {
   const allowedForSession = new Set<string>();
   // Programs (with their subcommand) the user allowed for the rest of this session, whatever their arguments; never an always-ask reason.
   const allowedKeys = new Set<string>();
-  let ui: ExtensionContext["ui"] | undefined;
+  let ui: ExtensionContext["ui"] | undefined, mode: ExtensionContext["mode"];
   // Jev judges every flagged command but the always-ask reasons, as an auto mode does; its allow runs the command, its ask goes to the review model, and no verdict from it goes to the guard model.
   // `judgeAlwaysAsk` (pi-guards.json): the always-ask reasons go through Jev and the models as well, not straight to a person.
   let judgeAlwaysAsk = false;
@@ -85,7 +86,8 @@ export default function (pi: ExtensionAPI) {
     const listed = new Set(all.map(keyOf));
     for (const key of asked) if (!listed.has(key)) { asked.delete(key); answered.delete(key); }
     for (const key of answered) if (!listed.has(key)) answered.delete(key);
-    ui?.setWidget("guards-pending", all.length ? [`Workers waiting for approval: ${all.length}`, ...all.map((item) => `  ${id(item)} (${item.request.reason}): ${cut(item.request.command)}`)] : undefined);
+    const paint = (color: "warning" | "dim", text: string) => ui && mode === "tui" ? ui.theme.fg(color, text) : text;
+    ui?.setWidget("guards-pending", all.length ? [paint("warning", `Workers waiting for approval: ${all.length}`), ...all.map((item) => `  ${id(item)} ${paint("dim", `(${item.request.reason})`)}: ${cut(item.request.command)}`)] : undefined);
     for (const item of all) ask(item);
     // A prompt whose call left the list (answered elsewhere, cancelled, its host closed) or whose host now
     // shows it itself closes.
@@ -157,7 +159,7 @@ export default function (pi: ExtensionAPI) {
       prompting.set(key, own);
       try {
         // Deny is first, so preselected: a stray Enter blocks. Esc (undefined) is Deny, with no note; only the signal (answered elsewhere, left the list, shutdown) answers nothing.
-        const choice = await prompts.select(`${item.host} worker asks to run ${item.request.reason}${item.request.advice ? ` (${plain(item.request.advice)})` : ""}\n${shown(item.request.command)}`, [DENY, ALLOW, DENY_NOTE], { blockedKind: "permission", signal });
+        const choice = await askPerson({ ui: prompts, mode }, { title: `${item.host} worker asks to run ${item.request.reason}`, command: shown(item.request.command), advice: item.request.advice ? [plain(item.request.advice)] : [], options: [DENY, ALLOW, DENY_NOTE] }, signal);
         if (signal.aborted) return;
         let rawNote: string | undefined;
         if (choice === DENY_NOTE) {
@@ -290,6 +292,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     ui = ctx.hasUI ? ctx.ui : undefined;
+    mode = ctx.mode;
     started = true;
     shut = false;
     startedAt = Date.now();
@@ -366,9 +369,9 @@ export default function (pi: ExtensionAPI) {
     if (second?.failed && ctx.hasUI && !(verdict ? reviewTold : guardTold)) { if (verdict) reviewTold = true; else guardTold = true; ctx.ui.notify(`pi-guards: ${plain(second.why)}.`, "error"); }
     if (second?.verdict === "allow") { record("allow", verdict ? "review model" : "guard model", second); if (ctx.hasUI) ctx.ui.notify(`${speaker} allowed ${reason}: ${plain(second.why)}: ${brief}`, "info"); return undefined; }
     if (!ctx.hasUI) { record("deny", "no ui", second); return { block: true, reason: `Blocked without a UI to confirm (${reason}).` }; }
-    const advice = (verdict ? `\n${classifierLabel} says ask (allow ${verdict.probability.toFixed(2)})` : "") + (second ? `\n${speaker}: ${plain(second.why)}` : "");
+    const advice = [...(verdict ? [`${classifierLabel} says ask (allow ${verdict.probability.toFixed(2)})`] : []), ...(second ? [`${speaker}: ${plain(second.why)}`] : [])];
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
-    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; return ctx.ui.select(`Allow ${reason}?${advice}\n${shown(command)}`, [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), DENY_SESSION], { blockedKind: "permission", signal: ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal }); });
+    const turn = queue(async (signal) => { if (ctx.signal?.aborted) return undefined; return askPerson(ctx, { title: `Allow ${reason}?`, command: shown(command), advice, options: [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), DENY_SESSION] }, ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal); });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await untilAborted(turn, ctx.signal);
     // An aborted turn is no one's answer: the calibration log keeps only what a person chose.
