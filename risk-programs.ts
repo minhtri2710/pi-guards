@@ -257,7 +257,8 @@ export function shellScript(program: string, args: readonly string[]) {
   const known = options.every((arg, index) => /^[-+][abefhklmnuvxilETPoO]+$/.test(arg) || /^--(?:norc|noprofile|login|posix|rcfile|init-file)$/.test(arg) || valuedOption(program, options[index - 1] ?? ""));
   return known && script !== undefined && /[./]/.test(script) && !computed(script) && !/^\/(?:dev|proc)\//.test(posix.normalize(script)) ? script : undefined;
 }
-const STDIN_FILE = /^(?:\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/;
+/** A script named like the input's device, also by a relative path: `cd /dev && python3 ./stdin`. */
+const STDIN_FILE = /(?:^|\/)(?:stdin|fd\/\d+)$/;
 /** True when a shell or interpreter reads its code from its input: no script operand, or `-`, `/dev/stdin`, `sh -s`. */
 export function readsInput(words: readonly string[], program: string) {
   const { options, script } = ownOptions(program, unredirected(words));
