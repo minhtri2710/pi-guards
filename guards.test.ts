@@ -3020,3 +3020,8 @@ test("text glued to an array asks, as zsh runs it as a command", () => {
   for (const command of ["a=(x)sudo ls", "a=(x)su\\do ls", "a+=(x)'sudo' ls", "a=(x)\\\nsudo ls", "a=(x)eject"]) assert.equal(riskOf(command), "command too complex to check", command);
   for (const command of ["a=(x);ls", "a=(x)&& ls", "a=(x)\\\n ls", "echo $(a=(x))", "a=(x)"]) assert.equal(riskOf(command), undefined, command);
 });
+
+test("a gh option's value named like a read verb does not hide the verb", () => {
+  for (const command of ["gh secret --org list set X", "gh release --draft list create", "gh variable --env get delete X", "gh release -R a/b --draft view create"]) assert.equal(riskOf(command), "publishing or remote change", command);
+  for (const command of ["gh secret list --org acme", "gh release --repo=a/b list", "gh -R a/b variable get X"]) assert.equal(riskOf(command), undefined, command);
+});

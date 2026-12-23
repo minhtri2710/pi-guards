@@ -10,7 +10,7 @@ import { type Cwd, inWorkspace, insideTemp, normalized, noteDeletion } from "./r
  * `terraform -chdir=x destroy` reads as `terraform destroy`. A value taken for the subcommand only makes more match.
  */
 const OPTS = String.raw`(?:\s+[-+]\S+(?:\s+(?![-+])\S+)?)*`;
-const risky = (source: string, flags?: string) => new RegExp(source.replaceAll("<opts>", OPTS), flags);
+const risky = (source: string, flags?: string) => new RegExp(source.replaceAll("<opts>", OPTS).replaceAll("<repo>", String.raw`(?:\s+(?:-R|--repo)(?:\s+|=)[^\s-]\S*)*`), flags);
 /** The home directory as a mount source names it: `~`, `$HOME`, `${HOME}` or its absolute path, read from HOME at each check as the other home rules are. */
 const homeSource = (home = process.env.HOME?.replace(/\/*$/, "")) => String.raw`~|\$HOME|\$\{HOME\}` + (home ? `|${home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : "");
 /**
@@ -24,8 +24,9 @@ export const RISKY: readonly [RegExp, string][] = [
   [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, PRIVILEGE],
   [/^(?:mkfs\S*|shutdown|reboot|halt|poweroff|diskutil|fdisk|launchctl|systemctl)\b/, DISK_SYSTEM],
   // Every pr, issue, repo, gist and label subcommand but the ones that only read or change the local checkout. gh takes
-  // its options, -R included, before the group and before the verb. An unknown release, secret or variable verb counts.
-  [risky(String.raw`^gh<opts>\s+(?:release(?!<opts>\s+(?:list|ls|view|download|verify|verify-asset)(?:\s|$))|(?:secret|variable)(?!<opts>\s+(?:list|ls|get)(?:\s|$))|workflow<opts>\s+run|run<opts>\s+(?:cancel|rerun|delete)|pr<opts>\s+(?:merge|close|reopen|ready|lock)|issue<opts>\s+(?:delete|transfer|close|lock)|repo<opts>\s+(?:create|delete|edit|rename|archive|unarchive|fork|sync)|gist<opts>\s+delete|label<opts>\s+delete)\b`), PUBLISH],
+  // its options, -R included, before the group and before the verb. A release, secret or
+  // variable verb counts unless it surely only reads: after another option than -R, a read verb may be that option's value.
+  [risky(String.raw`^gh<opts>\s+(?:release(?!<repo>\s+(?:list|ls|view|download|verify|verify-asset)(?:\s|$))|(?:secret|variable)(?!<repo>\s+(?:list|ls|get)(?:\s|$))|workflow<opts>\s+run|run<opts>\s+(?:cancel|rerun|delete)|pr<opts>\s+(?:merge|close|reopen|ready|lock)|issue<opts>\s+(?:delete|transfer|close|lock)|repo<opts>\s+(?:create|delete|edit|rename|archive|unarchive|fork|sync)|gist<opts>\s+delete|label<opts>\s+delete)\b`), PUBLISH],
   [risky(String.raw`^(?:cargo<opts>\s+(?:publish|yank|owner)|twine<opts>\s+upload|gem<opts>\s+push|(?:uv|poetry|pdm|hatch|flit)<opts>\s+publish|(?:docker|podman)<opts>\s+(?:push|image\s+push|manifest\s+push|(?:buildx<opts>\s+)?(?:build|bake)\b.*\s--push(?!=false)(?=[\s=]|$))|(?:terraform|tofu)<opts>\s+(?:apply|destroy|import|taint|state\s+(?:rm|mv|push))|pulumi<opts>\s+(?:up|destroy)|vercel(?:<opts>\s+(?:deploy|--prod|rm|remove|promote|rollback|alias)|$)|(?:netlify|fly|flyctl|firebase|wrangler)<opts>\s+(?:deploy|publish|delete))\b`), PUBLISH],
   [/^(?:crontab(?!\s+-l$)|defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)|nvram|csrutil|spctl|tccutil|pmset|networksetup|systemsetup|dscl|kextload|kextunload|sysctl\s+-w)\b/, DISK_SYSTEM],
   [/^(?:(?:npm|pnpm|bun)(?=.*\s(?:-g|--global|--location(?:=|\s+)global)(?:\s|$))(?:\s+-\S+(?:\s+global)?)*\s+(?:i|install|add|uninstall|un|rm|remove|update|up|link)\b|yarn\s+global\s|brew\s+(?:install|uninstall|remove|reinstall|upgrade|tap|untap|link|unlink|services)\b|port\s+(?:install|uninstall)\b|cargo\s+install\b|pipx\s+(?:install|uninstall|inject|upgrade)\b|uv\s+tool\s+(?:install|uninstall|upgrade)\b|gem\s+(?:install|uninstall)\b|go\s+install\s+\S*@|pip3?\s+install\b.*\s(?:--user|--break-system-packages)\b)/, "installing system-wide"],
