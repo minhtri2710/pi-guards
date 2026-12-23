@@ -58,7 +58,7 @@ The quickest way is TypeSafe's Jev, a small model made for yes-or-no decisions. 
 ## Good to know
 
 - **It is a safety net, not a sandbox.** It reads the command, not what a program does once it runs. It checks visible commands, including risky text written to a script and run. It does not inspect installed aliases, packages, programs or project scripts. Package runners, global installs and unknown git subcommands do not ask by themselves.
-- **Some losses do not ask.** Worktree restores, explicit checkout paths and dropping a stash ask. Ambiguous `git checkout name`, local project cleanup, `git branch -D` and `git rebase` run without asking.
+- **Some losses do not ask.** Worktree restores, explicit checkout paths and dropping a stash ask. `git checkout name` asks when `name` is an existing file or directory, even if a branch has that name; a deleted file's name is not recognized and runs. Local project cleanup, `git branch -D` and `git rebase` run without asking.
 - **Without the interactive screen, risky calls are blocked** unless a model allows them. This applies to Pi's print and JSON modes. A worker's call waits until you open the session again.
 - **Models see your commands.** If you turn one on, risky commands go to its provider. A chat model also gets your recent messages.
 

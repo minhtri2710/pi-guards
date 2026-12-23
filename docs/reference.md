@@ -35,7 +35,7 @@ The rules read a command the way the shell does. Words inside quotes or a commit
 | `git push` with `--force`, `--force-with-lease`, `--delete`, `--mirror`, `--prune`, or a `+` or `:` before a branch | A plain `git push` |
 | `git reset` with `--hard`, `--merge` or `--keep`, and `git clean -f` | `git rebase`, `git branch -D` |
 | `git reflog expire`, `git gc --prune=now` | `git restore --staged`, switching or creating branches |
-| `checkout .`, `checkout [ref] -- path`, worktree restores, `stash drop/clear`, forced `rm` or `worktree remove`, `update-ref` and `filter-branch` | Ambiguous `checkout name`, unknown git commands |
+| `checkout .`, `checkout [ref] -- path`, `checkout name` where `name` is an existing file or directory, worktree restores, `stash drop/clear`, forced `rm` or `worktree remove`, `update-ref` and `filter-branch` | `checkout name` where no file or directory has that name, unknown git commands |
 | Inline `-c`, config edits, computed keys, shell or risky aliases, hooks, helpers, drivers, includes and other settings that load or run code | Reads, ordinary settings like `user.name` or `pull.rebase` (including unset), `alias.st status` |
 
 ### Deleting and overwriting
@@ -213,7 +213,7 @@ The cost of these calls is counted in your session.
 ## Limits
 
 - pi-guards reads commands; it does not contain them. It is a safety net, not a sandbox. Global installs, package runners like `npx` and `uvx`, and writing and running a script do not ask by themselves. Existing aliases, unknown git subcommands, programs and project scripts are not inspected. Any of them can do anything your account can.
-- Some losses do not ask: local cleanup or a checkout without an explicit path marker can discard work. The secret rule recognizes common file names and visible data flows, not contents or arbitrary program behavior.
+- Some losses do not ask: local cleanup can discard work, and so can `git checkout name` without `--` for a file already deleted from disk, or for a pattern or a computed name. The name is looked up where the command runs, after a visible `cd` or `git -C`, so a branch named like a file there asks too. The secret rule recognizes common file names and visible data flows, not contents or arbitrary program behavior.
 - Input given to a script file or to code on the command line counts as its data, even where that program runs it, as `python3 manage.py shell` does.
 - A command too complex for the rules to follow is flagged, not trusted.
 - A file or link that is swapped between the check and the change is not noticed.

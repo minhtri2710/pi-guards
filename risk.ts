@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, SECRET_UPLOAD, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, MAY_DEPLOY, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
-import { BUDGET, type Cwd, FOLDS, type Target, addTarget, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, real, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
+import { BUDGET, type Cwd, FOLDS, type Target, addTarget, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real,
+  writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   DELETING_STDIN,
   LOCAL_URL,
@@ -72,11 +73,13 @@ function configRisk(args: readonly string[], cwd: Cwd): string[] {
 }
 
 function gitRisk(args: readonly string[], cwd: Cwd): string[] {
-  let index = 0, config = false;
+  let index = 0, config = false, repo = cwd;
   while (index < args.length && args[index].startsWith("-")) {
     const arg = args[index];
     // `-c key=value`, `-ckey=value`, `--config-env` and `--exec-path=dir` set what git runs.
     config ||= /^-c/.test(arg) || /^--config-env(?:=|$)/.test(arg) || /^--exec-path=/.test(arg);
+    // Each `-C` moves git, a relative one from the last.
+    if (arg === "-C") repo = moved(repo, args[index + 1] ?? "");
     index += GIT_VALUED.has(arg) ? 2 : 1;
   }
   const sub = args[index], rest = args.slice(index + 1);
@@ -125,7 +128,9 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   const createsBranch = /[bB]/.test(flags) || named("--track", "--orphan");
   const checkoutOperands = checkoutArgs.filter((arg, index) => !arg.startsWith("-")
     && !names(checkoutArgs[index - 1] ?? "", "--conflict", "--pathspec-from-file"));
-  const checkout = sub === "checkout" && (forced || (separator >= 0 && separator < rest.length - 1)
+  // Text cannot tell a lone file from a branch: the operand that exists where git runs is read as the file. A deleted one passes.
+  const checkoutFile = separator < 0 && !createsBranch && !flags.includes("t") && checkoutOperands.length === 1 && present(checkoutOperands[0], repo);
+  const checkout = sub === "checkout" && (forced || (separator >= 0 && separator < rest.length - 1) || checkoutFile
     || rest.includes(".") || named("--pathspec-from-file") || (!createsBranch && checkoutOperands.length >= 2));
   const restore = sub === "restore" && (!rest.slice(0, separator < 0 ? undefined : separator).some((arg) => /^-[pqSW]*S/.test(arg) || names(arg, "--staged")) || flags.includes("W") || named("--worktree", "--no-staged"));
   if (checkout || restore || (sub === "switch" && (forced || named("--discard-changes")))

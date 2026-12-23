@@ -98,6 +98,8 @@ export const writesOutside = (written: string, cwd: Cwd) => {
     return !file.startsWith("/dev/") && existsSync(file) && !within(check.workspace, file) && !temp.some((root) => root !== sep && within(root, file)) && !inRepo(file);
   });
 };
+/** True when `written` is an existing file or directory in any directory the command may run in; an unknown one holds none. */
+export const present = (written: string, cwd: Cwd) => cwd.some((dir) => { const path = opened(dir, written); return path !== "" && existsSync(path); });
 /** True when `written` is an existing directory in every directory the command may run in. */
 export const isDirectory = (written: string, cwd: Cwd) => cwd.length > 0 && cwd.every((dir) => { const path = opened(dir, written); try { return path !== "" && statSync(path).isDirectory(); } catch { return false; } });
 /**
