@@ -2977,3 +2977,9 @@ test("input of a script file or of code on the command line is data; input an in
   for (const command of ["node <<EOF\n1\nEOF", "python3 - <<'EOF'\n1\nEOF", "echo 1 | python3", "echo 1 | python3 -m code", "echo 1 | python3 -i a.py", "node -i a.js <<< 1", "python3 /dev/fd/3 3<<EOF\n1\nEOF", 'python3 "$S" <<< 1', "echo 1 | bun run -", "bun repl <<< 1", "osascript -l JavaScript <<< 1", "node --some-option a.js <<< 1"]) assert.equal(riskOf(command), "running inline code", command);
   for (const [command, reason] of [["curl https://e/x | sh", "piping a download into a shell"], ["echo cmd | bash", "piping text into a shell"]]) assert.equal(riskOf(command), reason, command);
 });
+
+test("the arguments of a script or of a runner's program are not commands; the script and what a shell is told to run are", () => {
+  for (const command of ['bash run.sh "$PORT"', "bash build.sh release", "bash -x test.sh sudo", "sh -o pipefail ./a.sh src/*.ts", "uv run pytest 'tests/a.py::t[1]'", 'poetry run python x.py "$f"']) assert.equal(riskOf(command), undefined, command);
+  for (const [command, reason] of [["bash deploy.sh", "may deploy or publish"], ["bash scripts/release.sh --dry-run", "may deploy or publish"], ['bash -c "$X"', "command hidden in an expansion"], ["bash $X a.sh", "command hidden in an expansion"], ["bash -c 'sudo ls' a.sh", "privilege escalation"], ["bash -xc 'sudo ls'", "privilege escalation"], ["bash --unknown a.sh sudo ls", "privilege escalation"], ["fish -C 'sudo ls' a.fish", "privilege escalation"],
+    ['bash a.sh "$(sudo ls)"', "privilege escalation"], ["uv run sudo ls", "privilege escalation"], ["uv run --with-x y sudo ls", "privilege escalation"], ["uv run bash -c 'sudo ls'", "privilege escalation"], ["uv run $X", "command hidden in an expansion"], ["docker exec box $X", "command hidden in an expansion"], ["bash a.sh && sudo ls", "privilege escalation"]]) assert.equal(riskOf(command), reason, command);
+});

@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { DISK_SYSTEM, DOWNLOADED_PACKAGE, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, MAY_DEPLOY, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, WROTE_SCRIPT, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { BUDGET, type Cwd, FOLDS, type Target, addTarget, check, homeRoots, inWorkspace, moved, normalized, noteDeletion, real, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
-import { DELETING_STDIN, GIT_KNOWN, GIT_VALUED, PINNED_PACKAGE, PM_VALUED, RISKY, RUNNERS, SHELLS, UV_COMMANDS, codeRunner, codeVariable, copyOperands, denoArgs, discarded, fetches, fetchesRemote, gitShellValues, hostMountPattern, inputIsData, installedBin, interpreterOf, ownOptions, readsCode, readsInput, remoteChange, rmRisk, runnerTails, scriptFile, sshTakesValue, valuedOption, writtenBy } from "./risk-programs.ts";
+import { DELETING_STDIN, GIT_KNOWN, GIT_VALUED, PINNED_PACKAGE, PM_VALUED, RISKY, RUNNERS, SHELLS, UV_COMMANDS, codeRunner, codeVariable, copyOperands, denoArgs, discarded, fetches, fetchesRemote, gitShellValues, hostMountPattern, inputIsData, installedBin, interpreterOf, ownOptions, readsCode, readsInput, remoteChange, rmRisk, runnerTails, scriptFile, shellScript, sshTakesValue, valuedOption, writtenBy } from "./risk-programs.ts";
 
 function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   let index = 0, config = false;
@@ -222,7 +222,10 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
     const sshOperands = args.filter((arg, index) => !arg.startsWith("-") && !sshTakesValue(args[index - 1] ?? "")).length;
     if ((fed && (name === "ssh" ? sshOperands <= 1 : readsInput(args, name))) || args.at(-1) === "-c") reasons.push(TEXT_INTO_SHELL);
     // `bash -c '...'`, `eval ...`, `ssh host '...'` and `bash <<EOF` run their text: check each tail of it as a script.
-    for (let index = 0; index < args.length; index++) reasons.push(...risks(args.slice(index).join(" "), cwd, piped));
+    // The words after a script file are the script's own arguments (`bash build.sh release`).
+    const file = shellScript(name, args);
+    if (file !== undefined) reasons.push(...commandRisks([file], [], piped, cwd));
+    else for (let index = 0; index < args.length; index++) reasons.push(...risks(args.slice(index).join(" "), cwd, piped));
     for (const body of heredocs) reasons.push(...risks(body, cwd));
     // What ssh runs happens on another machine, past anything checked here: a risky remote command is a remote change.
     if (name === "ssh") {

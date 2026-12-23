@@ -46,6 +46,7 @@ export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval
  * Tools that run a command given in their later words, after the subcommand named here ("" when there is none), as
  * `uv run git push` or `docker exec box rm -rf /`. Their options are not modelled, so every later tail is checked as a
  * command and every later word holding a space as a script (`nix-shell --run 'git push'`), in an unknown directory.
+ * Only where the first word is surely the command (`uv run pytest`) is it checked alone.
  * shortcut: a fixed list; a runner not named here passes its command unchecked. Add one when a new runner shows up.
  */
 export const RUNNERS: Readonly<Record<string, readonly string[]>> = {
@@ -203,6 +204,8 @@ export function runnerTails(name: string, args: readonly string[]): (readonly st
   const sub = runner.includes("") ? 0 : args.findIndex((arg) => runner.includes(arg)) + 1;
   if (sub === 0 && !runner.includes("")) return [];
   const rest = unredirected(args.slice(sub));
+  // These run the word right after the subcommand; an option or an expansion there leaves the command's place unknown.
+  if (/^(?:uv|poetry|pipenv|pdm|pnpm)$/.test(name) && sub === 1 && /^(?:run|exec)$/.test(args[0]) && /^\w/.test(rest[0] ?? "") && !computed(rest[0])) return [rest];
   return rest.map((_, index) => rest.slice(index));
 }
 /** Options of shells and interpreters that take the next word as their value (`-o pipefail`, `-W ignore`), so it is no script. */
@@ -224,6 +227,16 @@ export function ownOptions(program: string, args: readonly string[]) {
     if (valuedOption(program, arg)) index++;
   }
   return { options: args, script: undefined };
+}
+/**
+ * The script file a shell surely runs (`bash -x build.sh release`), whose later words are its arguments. Undefined for `-c`, `-s`,
+ * an option not known here, or a script that is computed or not spelled as a file.
+ */
+export function shellScript(program: string, args: readonly string[]) {
+  if (!/^(?:ba|z|da|k)?sh$/.test(program)) return undefined;
+  const { options, script } = ownOptions(program, args);
+  const known = options.every((arg, index) => /^[-+][abefhklmnuvxilETPoO]+$/.test(arg) || /^--(?:norc|noprofile|login|posix|rcfile|init-file)$/.test(arg) || valuedOption(program, options[index - 1] ?? ""));
+  return known && script !== undefined && /[./]/.test(script) && !computed(script) && !/^\/(?:dev|proc)\//.test(posix.normalize(script)) ? script : undefined;
 }
 /** True when a shell or interpreter reads its code from its input: no script operand, or `-`, `/dev/stdin`, `sh -s`. */
 export function readsInput(words: readonly string[], program: string) {
