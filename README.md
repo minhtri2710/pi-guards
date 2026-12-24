@@ -41,7 +41,7 @@ When a worker asks, you can also refuse with a reason, which the worker reads:
 
 ## Fewer questions
 
-A model can look at each risky call first and let the routine ones through. It cannot block anything: what it does not allow comes to you.
+A model can look at each risky call first and let the routine ones through. It cannot block anything: what it does not allow comes to you. A worker's call to an MCP server tool always comes to you, unless a server from your own `mcp.json` marks the tool as read-only.
 
 The quickest way is TypeSafe's Jev, a small model made for yes-or-no decisions. It is used whenever `TYPESAFE_API_KEY` is set when Pi starts. You can also use a chat model you are signed in to, with `/guards agent provider/id`.
 

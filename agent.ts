@@ -42,8 +42,7 @@ const SYSTEM = [
     " (rebase, amend, soft or mixed reset, branch changes), cleaning build outputs, killing processes the agent" +
     " started, and opening pull requests or comments the user asked for.",
   "The command may run code you cannot read (a script the command wrote, text piped into a shell, a computed" +
-    " program, a variable that runs code), edit a home or agent config file, or call an MCP tool you only know by" +
-    " name. Answer ALLOW for these only when the user clearly asked for it and its effects are bounded; answer ASK" +
+    " program, a variable that runs code), or edit a home or agent config file. Answer ALLOW for these only when the user clearly asked for it and its effects are bounded; answer ASK" +
     " when it runs code you cannot read, touches credentials, ssh keys or guard or agent config, or when you are" +
     " unsure.",
   "Answer ASK when it may be legitimate but the user should confirm it first, such as pushing, publishing or" +

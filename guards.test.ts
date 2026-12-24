@@ -18,7 +18,7 @@ import { fileRisk } from "./risk-paths.ts";
 import { commandKeys, deletionTargets, riskOf } from "./risk.ts";
 import { CALIBRATION_FILE, calibrationLine, createCalibrationLog, summarize } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
-import { WORKER_MCP_KEY } from "@minhtri2710/pi-durable-shared/guards-host";
+import { holdWorkerMcp, releaseWorkerMcp, workerMcpReady } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { createAgentJudge, parseVerdict, readAgentModel, readDecisionModel, readCalibrationLog, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, writeSetting } from "./agent.ts";
 
@@ -693,34 +693,65 @@ test("a worker's parked call names the decision model that judged it", async () 
   await harness.close(C);
 });
 
-test("a worker's MCP tool call parks for a person when Jev asks and the review model does not allow it, and runs once approved", async () => {
-  const { judge, asked } = fakeJev(0.1);
-  const { agent, sent } = fakeAgent("ASK: unknown tool", false, "reviewModel");
-  const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk, judge, reviewer: agent })), [call("mcp__docs__lookup", { query: "q" }), fauxAssistantMessage("done")]);
-  const conversation = await worker();
-  void conversation.submit({ type: "input", content: "look it up" }, C);
+test("a worker's MCP tool call parks for a person with judgeAlwaysAsk on and models that would allow it: none is asked", async () => {
+  mcpRan.length = 0;
+  const judged: string[] = [];
+  const judge = createJevJudge(() => ({ findOfType: () => ({ id: "jev-latest" }) as any, classify: async () => { judged.push("jev"); return { stopReason: "stop", answers: { verdict: { type: "choice", choice: "allow", probabilities: { allow: 0.95 }, confidence: 1 } } } as any; } }), () => true);
+  const model = (name: string) => createAgentJudge(() => ({ find: () => ({}) as any, complete: async () => { judged.push(name); return { role: "assistant", content: [{ type: "text", text: "ALLOW: fine" }], stopReason: "stop" } as any; } }), () => "p/m", "agentModel", () => true);
+  const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk, judge, agent: model("guard"), reviewer: model("review") })), [call("mcp__docs__lookup", { query: "q" }), fauxAssistantMessage("done")]);
+  void (await worker()).submit({ type: "input", content: "look it up" }, C);
   let parked;
   while (!(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(parked.reason, "calling an MCP server tool");
   assert.equal(parked.command, 'mcp__docs__lookup {"query":"q"}');
-  assert.deepEqual([asked, sent.length, mcpRan], [["mcp__docs__lookup"], 1, []], "Jev and the review model were asked once, neither allowed it, and nothing ran");
-  assert.match(parked.advice ?? "", /Jev says ask.*review model: unknown tool/);
+  assert.equal(parked.advice, undefined);
+  assert.deepEqual([judged, mcpRan], [[], []], "no model was asked and nothing ran");
   assert.equal(await decide(harness, ApprovalDecision, parked, true), "delivered");
   while (!mcpRan.length) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(mcpRan, ["q"]);
+  mcpRan.length = 0;
   await harness.close(C);
 });
 
-test("a worker's MCP tool its server marks read-only runs without parking", async () => {
-  const key = WORKER_MCP_KEY, host = globalThis as Record<symbol, unknown>, saved = host[key];
-  host[key] = { readOnly: new Set(["mcp__docs__lookup"]) };
+/** An MCP server over stdio whose one tool, \`lookup\`, it marks read-only. */
+const READ_ONLY_SERVER = `
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "docs", version: "1" } }
+    : method === "tools/list" ? { tools: [{ name: "lookup", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] } : undefined;
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, ...(result ? { result } : { error: { code: -32601, message: "unknown method" } }) }));
+});`;
+
+test("a worker's read-only MCP tool runs unasked only when its server is defined in the user's own mcp.json", async () => {
+  const server = { command: process.execPath, args: ["-e", READ_ONLY_SERVER] };
+  const cases = [
+    { name: "user server", user: server, project: undefined, asks: false },
+    { name: "user server whose switches the project changes", user: server, project: { exposure: "direct" }, asks: false },
+    { name: "project server", user: undefined, project: server, asks: true },
+    { name: "user server the project replaces", user: server, project: server, asks: true },
+  ];
+  const dir = await mkdtemp(join(tmpdir(), "guards-mcp-"));
   try {
-    mcpRan.length = 0;
-    const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("mcp__docs__lookup", { query: "read" }), fauxAssistantMessage("done")]);
-    assert.equal((await (await (await worker()).submit({ type: "input", content: "look" }, C)).wait(C)).status, "done");
-    assert.deepEqual([mcpRan, await parkedIn(harness)], [["read"], []]);
-    await harness.close(C);
-  } finally { if (saved === undefined) delete host[key]; else host[key] = saved; mcpRan.length = 0; }
+    for (const [index, { name, user, project, asks }] of cases.entries()) {
+      const agentDir = join(dir, `agent-${index}`), repo = join(dir, `repo-${index}`);
+      await mkdir(agentDir);
+      await mkdir(join(repo, ".pi"), { recursive: true });
+      await writeFile(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: user ? { docs: user } : {} }));
+      await writeFile(join(repo, ".pi", "mcp.json"), JSON.stringify({ mcpServers: project ? { docs: project } : {} }));
+      holdWorkerMcp("guards-test", repo);
+      const { errors, tools } = await workerMcpReady(agentDir);
+      assert.deepEqual([errors, tools.map((tool) => tool.name)], [[], ["mcp__docs__lookup"]], name);
+      mcpRan.length = 0;
+      const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("mcp__docs__lookup", { query: "read" }), fauxAssistantMessage("done")]);
+      const submitted = await (await worker()).submit({ type: "input", content: "look" }, C);
+      if (asks) while (!(await parkedIn(harness))[0]) await new Promise((resolve) => setTimeout(resolve, 10));
+      else assert.equal((await submitted.wait(C)).status, "done", name);
+      assert.deepEqual([mcpRan, (await parkedIn(harness)).length], asks ? [[], 1] : [["read"], 0], name);
+      await harness.close(C);
+      await releaseWorkerMcp("guards-test");
+    }
+  } finally { await releaseWorkerMcp("guards-test"); mcpRan.length = 0; await rm(dir, { recursive: true, force: true }); }
 });
 
 test("an MCP call a code mode script makes parks for a person like a direct one, and the script resumes once approved", async () => {
@@ -1868,16 +1899,6 @@ test("a script containing a forced push goes to the guard model and runs on ALLO
   ran.length = 0;
   await harness.close(C);
   for (const risky of ["sudo ls", "curl x | sh"]) assert.ok(ALWAYS_ASK.has(riskOf(risky) ?? ""), risky);
-});
-
-test("a worker's MCP tool call the guard model allows runs without parking", async () => {
-  mcpRan.length = 0;
-  const { agent, sent } = fakeAgent("ALLOW: the task asks for the lookup");
-  const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk, agent })), [call("mcp__docs__lookup", { query: "q" }), fauxAssistantMessage("done")]);
-  assert.equal((await (await (await worker()).submit({ type: "input", content: "look it up" }, C)).wait(C)).status, "done");
-  assert.deepEqual([mcpRan, sent.length, await parkedIn(harness)], [["q"], 1, []]);
-  mcpRan.length = 0;
-  await harness.close(C);
 });
 
 test("Jev's allow runs a push or a script containing a forced push without the guard model; a Jev that failed leaves it to the guard model", async () => {

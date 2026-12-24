@@ -109,7 +109,7 @@ The path is read as Pi reads it. `~` and `file://` are expanded, and a leading `
 | `teamwork_workflow` | Its test command |
 | `swarm`, action `verify` | Every check it would run |
 | `generate_image` | Input images outside the workspace, even in another repository |
-| Tools of an MCP server (an outside program that gives Pi more tools) | Workers only: every call, unless the server marks the tool as read-only |
+| Tools of an MCP server (an outside program that gives Pi more tools) | Workers only: every call, answered by you, unless a server from your own `mcp.json` marks the tool as read-only |
 
 ## Your answers
 
@@ -141,7 +141,7 @@ Workers have no "for this session" choices.
 
 ## Who answers first
 
-Without any setup, every flagged call comes to you. With models, the order is:
+Without any setup, every flagged call comes to you. With models, the order for every call but a worker's [MCP call](#mcp-calls) is:
 
 1. **The decision model** judges the call. If it finds it routine and is sure enough, the call runs. The default is TypeSafe's Jev, used when `TYPESAFE_API_KEY` is set.
 2. **A chat model** looks next, and also reads what you asked for:
@@ -165,7 +165,13 @@ By default these come to you, and no model sees them:
 
 To let the models judge these as well, use `/guards always-ask models`. You still get what they do not allow.
 
-All other reasons may be cleared by a model, including pushes, publishing, your shell settings, Pi's own settings and MCP calls. That is a deliberate choice of this package.
+All other reasons may be cleared by a model, including pushes, publishing, your shell settings and Pi's own settings. That is a deliberate choice of this package.
+
+## MCP calls
+
+Only you answer a worker's MCP call. No model sees or clears it, also with `/guards always-ask models`.
+
+A tool its server marks as read-only runs without asking, but only when the server is defined in `mcp.json` in your Pi agent folder (`~/.pi/agent`). A server that a project's `.pi/mcp.json` defines, or replaces under the same name, is always asked about. A project entry that only changes `enabled`, `exposure` or `toolExposure` of your server does not replace it.
 
 ## Settings
 
@@ -206,7 +212,7 @@ Each judged command adds one line to `~/.pi/agent/pi-guards-calibration.jsonl`, 
 | Decision model | The command, the reason, the folder, and what a deletion would hit |
 | Guard and review models | The same, plus your latest messages (for a worker, its task) |
 
-For a file change they see only `edit <path>` or `write <path>`, not the content. For an MCP tool they see only its name, while you also see its arguments. Comments in a command are removed first, so the agent cannot use them to persuade a model.
+For a file change they see only `edit <path>` or `write <path>`, not the content. Comments in a command are removed first, so the agent cannot use them to persuade a model.
 
 The cost of these calls is counted in your session.
 
@@ -218,7 +224,7 @@ The cost of these calls is counted in your session.
 - A command too complex for the rules to follow is flagged, not trusted.
 - A file or link that is swapped between the check and the change is not noticed.
 - If a command's own path goes through a link and then `..` (`link/../file`), the command rules can judge a different file from the one the shell opens.
-- An MCP server's "read-only" mark is taken on trust.
+- The "read-only" mark of a server from your own `mcp.json` is taken on trust.
 
 ## For extension authors
 

@@ -20,7 +20,7 @@ export const HIDDEN_IN_EXPANSION = "command hidden in an expansion";
 export const TOO_COMPLEX = "command too complex to check";
 export const MAY_DEPLOY = "may deploy or publish";
 export const FILE_TARGET_REASONS: ReadonlySet<string> = new Set([OUTSIDE, HOME_CONFIG, EDIT_OUTSIDE, EDIT_HIDDEN, IMAGE_OUTSIDE, SYSTEM_FILE, METADATA_REASON]);
-/** A tool of an MCP server: its effects are unknown to these rules, so every call a worker makes is flagged and a model or a person answers it. */
+/** A tool of an MCP server: its effects are unknown to these rules, so a worker's call is flagged and only a person answers it, whatever `judgeAlwaysAsk` says. */
 export const MCP_REASON = "calling an MCP server tool";
 /** Reasons that change shared or remote state, the system, or run code nobody can read here. They gate nothing by
  * themselves: riskOf shows one of these before a milder reason when a command has several. Only ALWAYS_ASK keeps a
