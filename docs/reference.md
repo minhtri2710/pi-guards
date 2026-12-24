@@ -222,15 +222,17 @@ In a path, `*` stays within one folder and `**` crosses folders. A path starts w
 
 **Deny and ask are wide.** A `bash` rule holds when any command in the call matches, also behind `git -C`, `timeout`, `sudo`, `bash -c` or `&&`. `edit` and `read` rules also hold for files a shell command visibly changes or reads. A command too hidden to check, such as `$G push` or one with an unclosed quote, asks you when you have such rules. Operands are not guessed: a rule does not see a file or word that comes from a variable, a wildcard or the input, such as `cat "$f"`.
 
-**Allow is narrow.** It holds only for what you can read in the rule: every flagged command in the call must match, as written. An allow never clears:
+**Allow is narrow.** It runs a command only where, and with what, the rule shows. Every flagged command in the call must match, as written, and anything pi-guards does not know keeps the question. An allow never clears:
 
 - an [always-ask reason](#always-ask-reasons)
+- a command that runs outside the project, or in a folder that is not known: after `cd ../other`, `cd "$d"`, `cd -` or `popd`. `cd sub && git push` is fine, but `cd sub && cd ..` asks: the first `cd` may fail
 - a command that cannot be fully read: one with a variable, a wildcard, or text run by another program such as `bash -c`
-- a call that runs a substitution (`$(...)`) or sets a variable (`A=1 npm publish`, `export A=1`) anywhere
+- code from a here-document, the input or an option, such as `node -e` or `make -f -`
+- a call that runs a substitution (`$(...)`), or that may change the shell the command runs in: it sets a variable (`A=1 npm publish`, `read`, `for`, `$((...))`), defines a function, or uses a shell builtin such as `source`, `alias` or `trap`. `echo`, `printf`, `test`, `[`, `set -euo pipefail` and similar are fine, and so is any other program
 - a call that writes to a computed path, or outside the project and the temp folders, unless an `edit` rule allows that file
 - the read of a [sensitive file](#sensitive-files), unless a `read` rule allows it. A `bash` rule is not enough
 - a shell command that changes a home config file, Pi's project settings or `.git`. Use an `edit` rule for those files
-- a change to a `pi-guards.json` that holds rules, also through a link or in the file it links to
+- a change to a `pi-guards.json` that holds rules, also through a link, in the file it links to, or by a git command that names it or its folder. A git command that switches the whole tree (`git checkout branch`, `git reset --hard`) is not seen as such a change
 - a call to an MCP server that a project defines or replaces
 
 **A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. An `allow` there has no effect, and you are told. Workers follow the rules of the project your session is open in, whatever folder they work in. A relative path then counts in both folders.

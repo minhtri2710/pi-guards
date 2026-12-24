@@ -76,6 +76,7 @@ const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", 
 // `+=` appends, and is an assignment prefix as `=` is.
 export const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 export const REDIRECT = /^(?:\d*|&)[<>]/;
+const EMPTY_PARENS = /\(\s*\)/y;
 /** Marks a word holding a substitution's output, which nobody can read before it runs. */
 export const SUBSTITUTED = "$()";
 /** Marks a word that only looks like a redirect because of quoting (`'>~/.bashrc'`), so it stays data. */
@@ -87,12 +88,12 @@ export const OUTPUT = /^(?:\d*|&)(?:>>?(?:&[|!]?|[|!])?|<>)(.*)$/;
  * Splits shell text into simple commands, at `; & | ( )`, newlines, `$(...)`, `<(...)` and backticks. Quotes and heredoc
  * bodies become words or bodies of their command, never commands; substitutions inside double quotes and unquoted
  * heredocs still run, so they are commands of their own, and the word holding one reads `$()`. `closed` is false when
- * a quote, substitution or heredoc never ends.
+ * a quote, substitution or heredoc never ends, `defines` true when it defines a function (`name() ...`).
  */
-export function lex(s: string, from: number, until?: ")", spans?: [number, number][]): { commands: Command[]; end: number; closed: boolean; complex: boolean } {
+export function lex(s: string, from: number, until?: ")", spans?: [number, number][]): { commands: Command[]; end: number; closed: boolean; complex: boolean; defines: boolean } {
   const commands: Command[] = [], nested: Command[] = [];
   const pending: { delimiter: string; strip: boolean; expand: boolean; into: string[] }[] = [];
-  let words: string[] = [], heredocs: string[] = [], word: string | undefined, piped = false, closed = true, depth = 0, complex = false;
+  let words: string[] = [], heredocs: string[] = [], word: string | undefined, piped = false, closed = true, depth = 0, complex = false, defines = false;
   // Whether the word so far began quoted or escaped: a quoted `>` is data, so its word is marked LITERAL, and an unquoted
   // `<` or `>` after it starts a redirect of its own (`''>x`, `"2">x`).
   let literal = false;
@@ -137,7 +138,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     const open = pattern();
     if (open) open.from = 0;
   };
-  const take = (inner: { commands: Command[]; closed: boolean; complex: boolean }) => { for (const item of inner.commands) item.substituted = true; nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; };
+  const take = (inner: { commands: Command[]; closed: boolean; complex: boolean; defines: boolean }) => { for (const item of inner.commands) item.substituted = true; nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; defines ||= inner.defines; };
   // `$(...)` in `text` from `start`, the index after `$(`: returns the index of its `)`.
   const paren = (text: string, start: number) => { const inner = lex(text, start, ")", text === s ? spans : undefined); take(inner); return inner.end; };
   // A backtick substitution, as the shell reads it: `\\`, `` \` `` and `\$` (and `\"` inside double quotes) unescaped.
@@ -253,7 +254,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       if (open) { if (c === ")") { words.length = open.from!; open.from = undefined; endCommand(); piped = grouped(); } continue; }
     }
     if (c === ")" && cases.length && cases.at(-1)!.depth === depth && !(word === "esac" && atStart())) { endCommand(); piped = grouped(); continue; }
-    if (c === until && depth === 0) { endCommand(); return { commands: [...commands, ...nested], end: i, closed, complex }; }
+    if (c === until && depth === 0) { endCommand(); return { commands: [...commands, ...nested], end: i, closed, complex, defines }; }
     if (c === "\\") { if (s[i + 1] !== "\n") { quoting(); word = `${word ?? ""}${s[i + 1] ?? ""}`; } i++; }
     else if (c === "'") {
       quoting();
@@ -337,7 +338,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     // zsh's `>!` and `>&!` write over a file as `>|` does; `!` ends no word, so only the redirect word is checked here.
     else if (c === "!" && word !== undefined && !literal && /^(?:\d*|&)>>?&?$/.test(word)) word += c;
     else if (c === "|") { const pipe = s[i + 1] !== "|"; if (s[i + 1] === "|" || s[i + 1] === "&") i++; endCommand(pipe); }
-    else if (c === "(") { depth++; const reads: boolean = piped && !words.length && word === undefined; endCommand(); groups.push(reads); piped = piped || reads || grouped(); }
+    else if (c === "(") { if (word !== undefined || words.length) { EMPTY_PARENS.lastIndex = i; defines ||= EMPTY_PARENS.test(s); } depth++; const reads: boolean = piped && !words.length && word === undefined; endCommand(); groups.push(reads); piped = piped || reads || grouped(); }
     else if (c === ")") { depth = Math.max(0, depth - 1); endCommand(); groups.pop(); piped = grouped(); }
     else if (c === ";" || c === "&") {
       const open = cases.at(-1), next = c === ";" && /[;&]/.test(s[i + 1] ?? "") && open?.depth === depth && open.head < 0;
@@ -355,7 +356,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   endCommand();
   if (until || pending.length || array || regex) closed = false;
   for (const heredoc of pending) heredoc.into.push("");
-  return { commands: [...commands, ...nested], end: i, closed, complex };
+  return { commands: [...commands, ...nested], end: i, closed, complex, defines };
 }
 
 /** Where the comments of `command` stand, as [from, to) index pairs; each ends before its newline. */

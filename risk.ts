@@ -1,12 +1,13 @@
 import { resolve } from "node:path";
-import { DISK_SYSTEM, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, MAY_DEPLOY, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
+import { DISK_SYSTEM, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
-import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
+import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, check, holdsRules, homeRoots, inWorkspace, isDirectory, isRulesFile, moved, normalized, noteDeletion, places, present, real, secretFile, sensitive,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   DELETING_STDIN,
   LOCAL_URL,
   GIT_VALUED,
+  gitWrites,
   PM_VALUED,
   RISKY,
   RUNNERS,
@@ -267,7 +268,10 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   if (--check.budget < 0) return [TOO_COMPLEX];
   if (computed(name) && name !== "[" && name !== "[[") return [HIDDEN_IN_EXPANSION];
   if (name === "rm") { const risk = rmRisk(args, cwd); if (risk) reasons.push(risk); }
-  else if (name === "git") reasons.push(...gitRisk(args, cwd));
+  else if (name === "git") {
+    reasons.push(...gitRisk(args, cwd));
+    if (gitWrites(args).some((path) => places(path, cwd).leads.some((lead) => isRulesFile(lead) || holdsRules(lead)))) reasons.push(METADATA_REASON);
+  }
   if (/^(?:psql|mysql|mariadb|sqlite3|redis-cli)$/.test(name) && heredocs.some((body) => DELETING_STDIN.test(body))) reasons.push("deleting data");
   if (/^mongo(?:sh)?$/.test(name) && [...args, ...heredocs].some((body) => /\.\s*(?:dropDatabase|drop|deleteMany)\s*\(/.test(body))) reasons.push("deleting data");
   const line = [name, ...args].join(" ");
@@ -303,7 +307,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
     reasons.push(PUBLISH);
   reasons.push(...packageRisks(name, args, cwd));
   if (/^(?:deploy|release|publish)\b/.test(name)) reasons.push(MAY_DEPLOY);
-  if (/^(?:bsd|g)?tar$/.test(name) && args.some((arg) => names(arg, "--checkpoint-action", "--to-command", "--rmt-command", "--rsh-command"))) reasons.push("running inline code");
+  if (/^(?:bsd|g)?tar$/.test(name) && args.some((arg) => names(arg, "--checkpoint-action", "--to-command", "--rmt-command", "--rsh-command"))) reasons.push(INLINE_CODE);
   if (
     /^g?make$/.test(name) &&
     (heredocs.length > 0 ||
@@ -313,7 +317,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
           (/^(?:-f|--file|--makefile)$/.test(arg) && /^(?:-|\/dev\/stdin|\$\(\))$/.test(args[index + 1] ?? "")) ||
           /^--(?:file|makefile)=(?:-|\/dev\/stdin|\$\(\))$/.test(arg) ||
           /^-f(?:-|\/dev\/stdin|\$\(\))$/.test(arg))))
-    reasons.push("running inline code");
+    reasons.push(INLINE_CODE);
   if (/^python[\d.]*$/.test(name)) {
     for (let index = 0; index < args.length; index++) {
       const arg = args[index];
@@ -362,7 +366,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
     const value = /^(?:-r|--require|--import|--loader|--experimental-loader)$/.test(arg) ? options[index + 1] : /^(?:--require|--import|--loader|--experimental-loader)=/.test(arg) ? arg.slice(arg.indexOf("=") + 1) : undefined;
     return value !== undefined && /^(?:data:|https?:)/i.test(value);
   });
-  if (interpreter && (preload || (heredocs.length > 0 && !inputIsData(args, name)) || operands[0] === SUBSTITUTED || (fed && readsInput(args, name)))) reasons.push("running inline code");
+  if (interpreter && (preload || (heredocs.length > 0 && !inputIsData(args, name)) || operands[0] === SUBSTITUTED || (fed && readsInput(args, name)))) reasons.push(INLINE_CODE);
   if (SHELLS.has(name)) {
     // Code a shell reads from a pipe or a trailing `-c` is not on this line.
     // ssh runs what it reads when its only operand is the host.
@@ -438,7 +442,8 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
 function risks(text: string, cwd: Cwd, inherited = false): string[] {
   // Text run as a script is shell again: a word marked as quoted data is read afresh, so its marker goes.
   const command = text.replaceAll(LITERAL, "");
-  const { commands, closed, complex } = lex(command, 0);
+  const { commands, closed, complex, defines } = lex(command, 0);
+  if (defines) check.defines = true;
   const reasons: string[] = complex ? [TOO_COMPLEX] : [];
   if (commands.some((item) => item.substituted)) check.substituted = true;
   if (!closed) {
@@ -521,6 +526,7 @@ function walk(command: string, directory?: string): { reasons: string[]; targets
   check.runs = [];
   check.closed = true;
   check.substituted = false;
+  check.defines = false;
   try {
     check.workspace = real(cwd[0]);
   } catch {
@@ -556,10 +562,10 @@ export function reasonsOf(command: string, directory?: string): string[] {
   try { return walk(command, directory).reasons; } catch (error) { if (error instanceof RangeError) return [TOO_COMPLEX]; throw error; }
 }
 
-/** Every command the walk reaches in `command`, for the permission rules; `closed` is false when any text it runs has no clear end, `substituted` true when any runs a substitution. */
-export function runsOf(command: string, directory?: string): { runs: readonly Run[]; reasons: readonly string[]; closed: boolean; substituted: boolean } {
+/** Every command the walk reaches in `command`, for the permission rules; `closed` is false when any text it runs has no clear end, `substituted` and `defines` true when any runs a substitution or defines a function. */
+export function runsOf(command: string, directory?: string): { runs: readonly Run[]; reasons: readonly string[]; closed: boolean; substituted: boolean; defines: boolean } {
   const reasons = reasonsOf(command, directory);
-  return { runs: check.runs, reasons, closed: check.closed, substituted: check.substituted };
+  return { runs: check.runs, reasons, closed: check.closed, substituted: check.substituted, defines: check.defines };
 }
 
 /** Programs whose first word after the name picks what they do (`git push`, `npm publish`): that word belongs to the key. */

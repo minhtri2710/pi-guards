@@ -1,13 +1,14 @@
 /** The user's permission rules: `permissions` in pi-guards.json, read once per session and asked by both gates before anything else judges a call. */
+import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { callOf, mcpServerOf } from "./calls.ts";
-import { GIT_VALUED, codeRunner, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
-import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Run, isRulesFile, normalized, places, real, rulesFiles, sensitive, writeRisks, writesInside } from "./risk-paths.ts";
-import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
-import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
+import { GIT_VALUED, codeRunner, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
+import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, holdsRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
+import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
+import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { runsOf } from "./risk.ts";
 
 type Kind = "bash" | "edit" | "read" | "mcp";
@@ -85,29 +86,33 @@ function matcher(pattern: string): (text: string) => boolean {
   };
 }
 export const wild = (pattern: string, text: string) => matcher(pattern)(text);
-/** As `wild`, by path parts: `*` stays within a part, `**` is any number of parts, none included. */
-export function wildPath(pattern: string, path: string): boolean {
-  // No system opens a longer path.
-  if (path.length > 4_096) return false;
-  const fold = (value: string) => (FOLDS ? value.toLowerCase() : value).split("/").filter(Boolean);
-  const names = fold(path), runs: ((name: string) => boolean)[][] = [[]];
+const fold = (path: string) => (FOLDS ? path.toLowerCase() : path).split("/").filter(Boolean);
+/** The parts of `path`; none a pattern fits when it is longer than any system opens. */
+const partsOf = (path: string) => path.length > 4_096 ? undefined : fold(path);
+/** As `matcher`, by path parts: `*` stays within a part, `**` is any number of parts, none included. */
+function pathMatcher(pattern: string): (names: readonly string[] | undefined) => boolean {
+  const runs: ((name: string) => boolean)[][] = [[]];
   for (const part of fold(pattern)) {
     if (part === "**") runs.push([]);
     else runs.at(-1)!.push(matcher(part));
   }
-  const fits = (run: typeof runs[number], at: number) => run.every((matches, index) => matches(names[at + index]));
   const first = runs.shift()!, last = runs.pop();
-  if (last === undefined) return names.length === first.length && fits(first, 0);
-  const end = names.length - last.length;
-  if (end < first.length || !fits(first, 0) || !fits(last, end)) return false;
-  let at = first.length;
-  for (const run of runs) {
-    while (at + run.length <= end && !fits(run, at)) at++;
-    at += run.length;
-    if (at > end) return false;
-  }
-  return true;
+  return (names) => {
+    if (!names) return false;
+    const fits = (run: typeof first, at: number) => run.every((matches, index) => matches(names[at + index]));
+    if (last === undefined) return names.length === first.length && fits(first, 0);
+    const end = names.length - last.length;
+    if (end < first.length || !fits(first, 0) || !fits(last, end)) return false;
+    let at = first.length;
+    for (const run of runs) {
+      while (at + run.length <= end && !fits(run, at)) at++;
+      at += run.length;
+      if (at > end) return false;
+    }
+    return true;
+  };
 }
+export const wildPath = (pattern: string, path: string) => pathMatcher(pattern)(partsOf(path));
 /** The absolute patterns a path rule stands for: a relative one in the session's project and in the call's directory, each as spelled and with the links of its literal part followed. */
 function absolute(pattern: string, bases: readonly string[]): string[] {
   return bases.flatMap((base) => {
@@ -147,21 +152,55 @@ function readings(words: readonly string[]): string[] | undefined {
   return found.map((item) => item.join(" "));
 }
 
-/** Reasons no bash rule clears: a person's alone, text that cannot be fully read, and changes to config that steers later runs, the rules files among them. */
-const NEVER: ReadonlySet<string> = new Set([...ALWAYS_ASK, TOO_COMPLEX, HIDDEN_IN_EXPANSION, VARIABLE_RUNS_CODE, TEXT_INTO_SHELL, HOME_CONFIG, METADATA_REASON]);
+/** Reasons no bash rule clears: a person's alone, text that cannot be fully read, code the command does not show, and changes to config that steers later runs, the rules files among them. */
+const NEVER: ReadonlySet<string> = new Set([...ALWAYS_ASK, TOO_COMPLEX, HIDDEN_IN_EXPANSION, VARIABLE_RUNS_CODE, TEXT_INTO_SHELL, HOME_CONFIG, INLINE_CODE, METADATA_REASON]);
 
-/** What an allow may let through of a call's files: a sensitive one read, and one written. */
-type Reach = { reads(path: string, run: Run): boolean; writes(path: string, run: Run): boolean };
+/** What an allow may let through: a sensitive file read, a path written, and the directories a command may run in. */
+type Reach = { reads(path: string, run: Run): boolean; writes(path: string, run: Run): boolean; inside(cwd: Cwd): boolean };
 /** A redirect to an open stream, which names no file. */
 const DUPLICATE = /^\d*>&(?:\d+-?|-)$/;
-/** Whether a command beside or under an allowed one does nothing the rule does not show: it writes only where `reach` lets it and sets no variable another may read. */
+/**
+ * Every builtin of bash and zsh, and the reserved words that set a variable or declare. Only these change the shell a
+ * later command runs in, and the set is closed: one that is not known to be inert may change what an allowed command does.
+ */
+const BUILTINS: ReadonlySet<string> = new Set(`. : [ alias autoload bg bind bindkey break builtin bye caller cd chdir command compadd compcall compctl compgen complete compopt comptry compset continue
+  declare dirs disable disown echo echotc echoti emulate enable eval exec exit export false fc fg float functions getln getopts hash help history integer jobs kill let limit local logout mapfile nocorrect noglob popd print printf private
+  pushd pushln pwd r read readarray readonly rehash return sched set setopt shift shopt source suspend test times trap true ttyctl type typeset ulimit umask unalias unfunction unhash unlimit unset unsetopt vared wait whence where which
+  zcompile zformat zle zmodload zparseopts zpty zregexparse zselect zsocket zstyle ztcp for foreach select repeat function (( -`.split(/\s+/));
+const INERT: ReadonlySet<string> = new Set([":", "break", "builtin", "command", "continue", "echo", "exec", "exit", "false", "pwd", "return", "true", "type", "which"]);
+/** `set` with nothing but the options that stop or trace a script. */
+const SET_INERT = /^(?:[-+](?:[euvx]+|[euvx]*o (?:pipefail|errexit|nounset|xtrace))(?: |$))+$/;
+/** Whether the command `name` leaves the shell as it is, a `cd` within reach aside; what `command` and the like run is a command of its own. */
+function inert(name: string, args: readonly string[], run: Run, reach: Reach): boolean {
+  if (/^\[{1,2}$|^test$/.test(name)) {
+    // A number test evaluates its operands, and `-v` an index: `[[ PATH=1 -eq 1 ]]` assigns.
+    return !args.some((arg) => /^-[vR]$/.test(arg)) && !(args.some((arg) => /^-(?:eq|ne|lt|le|gt|ge)$/.test(arg)) && args.some((arg) => !/^[=!]?=$/.test(arg) && /=|\+\+|--|\[./.test(arg)));
+  }
+  if (!BUILTINS.has(name) || INERT.has(name)) return true;
+  if (name === "cd" || name === "pushd") {
+    const [target, ...more] = args[0] === "--" ? args.slice(1) : args;
+    return target !== undefined && !more.length && !/^[-+]/.test(target) && reach.inside(moved(run.cwd, target));
+  }
+  if (name === "printf") return args[0] === "--" || !args[0]?.startsWith("-");
+  if (name === "set") return SET_INERT.test(args.join(" "));
+  return name === "wait" && !args.some((arg) => arg.startsWith("-"));
+}
+/** The parameter expansions that only read. Any other (`${x:=1}`, `${a[i=1]}`, `${x@P}`) and arithmetic may set a variable or run its value. */
+const READING = /\$\{#?\w+(?::?[-+?][^=[\]@$`{}]*|:\d+(?::\d+)?|(?:##?|%%?|\/\/?)[^=[\]@$`{}]*)?\}/g;
+const onlyReads = (text: string) => !/\$(?:\{|\(\(|\[)/.test(text.replaceAll("\\\n", "").replace(READING, ""));
+/** Whether a command beside or under an allowed one does nothing the rule does not show: it writes only where `reach` lets it and leaves the shell as it is. */
 function plain(run: Run, reach: Reach): boolean {
-  if (run.words.slice(0, start(run.words)).some((word) => ASSIGNMENT.test(word)) || /^(?:export|declare|typeset)$/.test(programOf(run.words))) return false;
-  const { files, dirs } = writtenBy(run.words.filter((word) => !DUPLICATE.test(word)));
-  return [...files, ...dirs, ...(peel(run.words)?.writes ?? []).map(({ target }) => target)].every((path) => reach.writes(path, run));
+  const { words } = run;
+  // `{name}>file` sets `name`, wherever it stands.
+  if (words.slice(0, start(words)).some((word) => ASSIGNMENT.test(word) || word === "function" || word === "coproc") || words.some((word) => /^\{\w+\}$/.test(word))) return false;
+  const [program = "", ...args] = plainWords(words);
+  return inert(baseName(program), args, run, reach)
+    && [...changed(words.filter((word) => !DUPLICATE.test(word))), ...(peel(words)?.writes ?? []).map(({ target }) => target)].every((path) => reach.writes(path, run))
+    && !whole(words).some((path) => places(path, run.cwd).leads.some(holdsRules));
 }
 /** Whether an allow rule covers `run`, a flagged command read whole, as written. A sensitive file it reads needs a read rule of its own. */
 function covered(run: Run, rules: readonly Rule[], reach: Reach): boolean {
+  if (!reach.inside(run.cwd)) return false;
   const peeled = peel(run.words);
   if (!peeled || peeled.hidden || peeled.xargs || peeled.scripts.length || peeled.writes.length || peeled.chdir.length) return false;
   if (codeRunner(run.words)) return false;
@@ -177,11 +216,13 @@ function covered(run: Run, rules: readonly Rule[], reach: Reach): boolean {
   return rules.some((rule) => rule.kind === "bash" && matchesText(rule.pattern, text));
 }
 
-/** The files `words` visibly changes. */
-const changed = (words: readonly string[]) => {
-  const { files, dirs } = writtenBy(words), [program = "", ...args] = plainWords(words);
-  return [...files, ...dirs, ...(FILE_CHANGERS.test(baseName(program)) ? args.filter((arg) => !arg.startsWith("-")) : [])];
+/** The files and folders `words` changes with all they hold: what git, rm, mv and the like name. */
+const whole = (words: readonly string[]) => {
+  const [program = "", ...args] = plainWords(words), name = baseName(program);
+  return name === "git" ? gitWrites(args) : FILE_CHANGERS.test(name) ? args.filter((arg) => !arg.startsWith("-")) : [];
 };
+/** The files `words` visibly changes. */
+const changed = (words: readonly string[]) => { const { files, dirs } = writtenBy(words); return [...files, ...dirs, ...whole(words)]; };
 
 /**
  * What the rules say of a call, flagged (for `reason`) or not: deny before ask before allow, and undefined when none
@@ -205,7 +246,15 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const edits = call.edit === undefined ? shellFiles(changed) : opened(() => tool === "write" ? [writtenPath(call.edit!, here)] : readPaths(call.edit!, here));
   const reads = call.reads ? opened(() => call.reads!.flatMap((path) => readPaths(path, here))) : shellFiles(readFiles);
   const said = runs.flatMap((run) => { const texts = readings(run.words); unread ||= !texts; return texts ?? []; });
-  const names = (rule: Rule, path: string) => absolute(rule.pattern, bases).some((pattern) => wildPath(pattern, path));
+  // Each pattern is followed and each path split once, however many of the other there are.
+  const patterns = new Map<Rule, ReturnType<typeof pathMatcher>[]>(), split = new Map<string, readonly string[] | undefined>();
+  const names = (rule: Rule, path: string) => {
+    let matchers = patterns.get(rule);
+    if (!matchers) patterns.set(rule, matchers = [...new Set(absolute(rule.pattern, bases))].map(pathMatcher));
+    if (!split.has(path)) split.set(path, partsOf(path));
+    const parts = split.get(path);
+    return matchers.some((matches) => matches(parts));
+  };
   const hits = (rule: Rule) => rule.kind === "mcp" ? call.mcp === true && wild(rule.pattern, tool)
     : rule.kind === "bash" ? said.some((text) => matchesText(rule.pattern, text))
     : (rule.kind === "edit" ? edits : reads).some(({ spelled, leads }) => [...spelled, ...leads].some((path) => names(rule, path)));
@@ -220,7 +269,9 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
 
   if (reason !== undefined && ALWAYS_ASK.has(reason)) return undefined;
   const allows = (kind: Kind, { leads }: File) => leads.length > 0 && leads.every((path) => allow.some((rule) => rule.kind === kind && names(rule, path)));
+  const roots = bases.flatMap((base) => { try { return [real(base)]; } catch { return []; } });
   const reach: Reach = {
+    inside: (dirs) => dirs.length > 0 && dirs.every((dir) => { try { const path = real(dir); return dir !== "" && statSync(path).isDirectory() && roots.some((root) => withinFolded(root, path)); } catch { return false; } }),
     reads: (path, run) => allows("read", places(path, run.cwd)),
     writes: (path, run) => /^\/dev\/(?:null|stdout|stderr|tty)$/.test(normalized(path)) || (writesInside(path, run.cwd) && !writeRisks(path, run.cwd).length) || allows("edit", places(path, run.cwd)),
   };
@@ -228,6 +279,6 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const allowed = call.mcp ? !!server && server.server.project === undefined && allow.some(hits)
     : call.edit !== undefined ? !unread && edits.every((file) => allows("edit", file) && ![...file.spelled, ...file.leads].some(isRulesFile))
     : call.reads ? !unread && reads.length > 0 && reads.every((file) => allows("read", file))
-    : reason !== undefined && walks.every((walk) => walk.closed && !walk.substituted && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => plain(run, reach) && (!run.reasons.length || covered(run, allow, reach))));
+    : reason !== undefined && call.shell!.texts.every(onlyReads) && walks.every((walk) => walk.closed && !walk.substituted && !walk.defines && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => plain(run, reach) && (!run.reasons.length || covered(run, allow, reach))));
   return allowed ? { kind: "allow" } : undefined;
 }

@@ -146,8 +146,8 @@ const DEVICE = /^\/dev\/(?!null$|zero$|u?random$|std(?:in|out|err)$|tty\w*$|fd\/
 export const BUDGET = 2_000;
 /** One command the walk reached, behind wrappers and in nested scripts too, where it may run and why it was flagged. */
 export type Run = { words: readonly string[]; cwd: Cwd; reasons: readonly string[] };
-/** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, `budget` the simple commands left to check, `closed` whether every script in it has a clear end and `substituted` whether any runs a substitution. A /reload loads this file again, so a gate kept across it must see the same cell. */
-export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[], runs: [] as Run[], closed: true, substituted: false }));
+/** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, `budget` the simple commands left to check, `closed` whether every script in it has a clear end and `substituted` and `defines` whether any runs a substitution or defines a function. A /reload loads this file again, so a gate kept across it must see the same cell. */
+export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[], runs: [] as Run[], closed: true, substituted: false, defines: false }));
 
 /**
  * One path a deletion command (rm, find -delete, rsync --delete) removes, as the guard itself resolves it, for the models that judge the command.
@@ -267,8 +267,10 @@ const sameInode = (a: string, b: string) => { try { const one = statSync(a), oth
 export const isRulesFile = (path: string) => (sameFile(basename(path), CONFIG_FILE)
   && (sameFile(basename(dirname(path)), CONFIG_DIR_NAME) || [getAgentDir(), ...realRoots(getAgentDir())].some((dir) => sameFile(dirname(path), dir))))
   || rulesFiles.paths.some((file) => [file, ...realRoots(file)].some((other) => sameFile(other, path)) || sameInode(file, path));
+/** Whether the folder `path` holds a rules file in use, which a change to all of it replaces. */
+export const holdsRules = (path: string) => rulesFiles.paths.some((file) => existsSync(file) && [file, ...realRoots(file)].some((other) => withinFolded(path, other)));
 const STARTUP_ITEM = new RegExp("^(?:LaunchAgents|LaunchDaemons|StartupItems)$", FOLDS ? "i" : "");
-const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.toLowerCase(), child.toLowerCase()) : within(parent, child);
+export const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.toLowerCase(), child.toLowerCase()) : within(parent, child);
 // /var/folders holds each user's temp and cache directories, not system files.
 const SYSTEM_DIR = new RegExp(String.raw`^\/(?:etc|bin|sbin|usr|opt|var(?!\/folders\/)|boot|lib\w*|System|Library|Applications|private\/(?:etc|var(?!\/folders\/)))(?:\/|$)`, FOLDS ? "i" : "");
 

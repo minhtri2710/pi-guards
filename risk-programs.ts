@@ -668,8 +668,8 @@ const READERS: readonly { names: RegExp; pattern?: Options; files?: Options; val
   { names: /^base64$/, files: ["i", ["--input"]] },
   { names: /^(?:cat|tac|nl|less|more|bat|batcat|strings|xxd|od|hexdump|cut|uniq|paste|fold|rev|column|comm|join|fmt|pr|expand|unexpand|iconv|(?:g?z|bz|xz|zstd)cat)$/ },
 ];
-/** The files a git command prints from, in each directory its `-C`, `--work-tree` and `--git-dir` may place them. */
-function gitReads(args: readonly string[]): string[] {
+/** A git command past its global options, and `placed`: a path in each directory its `-C`, `--work-tree` and `--git-dir` may place it. */
+function gitCall(args: readonly string[]) {
   const within = (dir: string, path: string) => !dir || /^[/~$]/.test(path) ? path : `${dir}/${path}`;
   const bases = [""];
   let at = 0;
@@ -679,11 +679,34 @@ function gitReads(args: readonly string[]): string[] {
     else if (option === "--work-tree") bases.push(within(bases[0], value));
     else if (option === "--git-dir") bases.push(within(bases[0], value.replace(/(?:^|\/)\.git\/*$/, "") || "."));
   }
-  const sub = args[at] ?? "", rest = args.slice(at + 1), dash = rest.indexOf("--");
+  const rest = args.slice(at + 1);
+  return { sub: args[at] ?? "", rest, dash: rest.indexOf("--"), placed: (path: string) => bases.map((base) => within(base, path)) };
+}
+/** The files a git command prints from. */
+function gitReads(args: readonly string[]): string[] {
+  const { sub, rest, dash, placed } = gitCall(args);
   const files = sub === "grep" ? readFiles(["grep", ...rest])
     : /^(?:show|cat-file|blame|annotate|diff|difftool)$/.test(sub) ? rest.filter((arg) => !arg.startsWith("-"))
     : /^(?:log|whatchanged|reflog)$/.test(sub) && dash >= 0 && rest.slice(0, dash).some((arg) => /^-[a-zA-Z]*[pu]/.test(arg) || names(arg, "--patch", "--patch-with-stat")) ? rest.slice(dash + 1) : [];
-  return files.flatMap((file) => bases.map((base) => within(base, file.slice(file.indexOf(":") + 1))));
+  return files.flatMap((file) => placed(file.slice(file.indexOf(":") + 1)));
+}
+/** The files and folders a git command names to change in the work tree; `$()` for those it names in a way not read here. */
+export function gitWrites(args: readonly string[]): string[] {
+  const { sub, rest, dash, placed } = gitCall(args);
+  if (!/^(?:checkout|restore|rm|mv|clean|stash|checkout-index)$/.test(sub)) return [];
+  // These change the index alone, or nothing.
+  const letters = rest.filter((arg) => /^-[a-zA-Z]/.test(arg)).join("");
+  if (sub === "restore" ? (/S/.test(letters) || rest.some((arg) => names(arg, "--staged"))) && !/W/.test(letters) && !rest.some((arg) => names(arg, "--worktree"))
+    : sub === "rm" ? rest.some((arg) => names(arg, "--cached")) : sub === "clean" && (/n/.test(letters) || rest.some((arg) => names(arg, "--dry-run")))) return [];
+  // Without `--` a checkout's operand may be a branch, which is then no path that matters; a new branch's name never is one.
+  const branch = sub === "stash" || (sub === "checkout" && rest.some((arg) => /^-[a-zA-Z]*[bBt]/.test(arg) || names(arg, "--orphan", "--track")));
+  const paths = dash >= 0 ? rest.slice(dash + 1) : branch ? [] : rest.filter((arg) => !arg.startsWith("-"));
+  if (sub === "mv" && paths.length > 1) {
+    const to = paths.pop()!, into = paths.map((path) => `${to}/${baseName(path)}`);
+    // One that ends in `.` or `/` is a folder, which stays.
+    paths.push(...into, ...(/(?:^|\/)\.{0,2}$/.test(to) ? [] : [to]));
+  }
+  return [...(rest.some((arg) => names(arg, "--pathspec-from-file")) ? [SUBSTITUTED] : []), ...paths.flatMap((path) => path.startsWith(":") ? [SUBSTITUTED] : placed(path))];
 }
 /** The files `words` visibly reads out: a reader's operands and file options, redirected input, a copy's sources and what git prints. */
 export function readFiles(words: readonly string[]): string[] {

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { realpathSync, rmSync } from "node:fs";
 import { link, chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 import { BACKGROUND_CONTEXT as C } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-durable";
@@ -3436,6 +3436,86 @@ test("rules: an allow holds only for what its rule shows: no write elsewhere, su
     }
     assert.deepEqual(judged, [], "a sensitive read is a person's alone");
   });
+});
+
+test("rules: an allow holds only where the command runs inside the project, in a directory that is known", async () => {
+  await withRules({ user: { allow: ["bash(rm -rf build)", "bash(git reset --hard *)", "bash(git clean *)", "bash(make deploy)", "bash(npm publish)", "bash(git push *)"] } }, async ({ main, worker, judged, project, elsewhere }) => {
+    // Neither directory may be a temp one, where a deletion is routine.
+    const far = await mkdtemp(join(process.env.HOME!, "guards-far-"));
+    try {
+      await mkdir(join(far, "build"));
+      await mkdir(join(project, "sub", "deep"), { recursive: true });
+      await symlink(far, join(project, "link"));
+      const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
+      const up = relative(project, far);
+      for (const command of ["rm -rf " + far + "/build", "env -C " + far + " rm -rf build", "cd " + far + " && rm -rf build", "pushd " + far + "; rm -rf build", "(cd " + far + "; rm -rf build)", "cd " + up + " && rm -rf build", "cd link && rm -rf build", "git -C " + up + " reset --hard", "cd " + up + " && git reset --hard", "cd " + far + " && git clean -fdx", "cd " + far + "; make deploy", "cd " + far + " && npm publish",
+        "cd $X && npm publish", "cd - && npm publish", "popd; npm publish", "cd && npm publish", "cd sub; cd ../..; npm publish", "pushd -0; npm publish", "cd gone && npm publish", "CDPATH=" + far + " cd build && npm publish", "if cd " + far + "; then npm publish; fi", "cd " + far + " && ls; npm publish"]) assert.equal(await asks(command), true, command);
+      for (const command of ["cd sub && git push -f", "cd ./sub/deep && npm publish", "cd " + project + "/sub && make deploy", "(cd sub; git push -f)", "pushd sub && git push -f", "cd -- sub && git push -f"]) assert.equal(await asks(command), false, command);
+      judged.length = 0;
+      assert.equal((await worker("bash", { command: "cd sub && npm publish" })).ran, true);
+      assert.equal((await worker("bash", { command: "npm publish" }, elsewhere)).ran, true, "a worker's own directory is its project");
+      assert.deepEqual(judged, []);
+      await worker("bash", { command: "cd " + far + " && npm publish" });
+      assert.ok(judged.length > 0);
+    } finally { await rm(far, { recursive: true, force: true }); }
+  });
+});
+
+test("rules: an allow holds only when nothing beside the command may change the shell it runs in", async () => {
+  await withRules({ user: { allow: ["bash(git push *)", "bash(kubectl delete *)"] } }, async ({ main, worker, judged }) => {
+    const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
+    for (const setter of ["export PATH=/x", "PATH=/x", "readonly PATH=/x", "local PATH=/x", "typeset PATH=/x", "read -r PATH <<< /x", "command read PATH", "builtin read PATH", "\\read PATH", "nocorrect read PATH", "printf -v PATH %s /x", "print -v PATH /x", "mapfile PATH < f", "readarray PATH < f", "getopts a PATH", "let PATH=1", "((PATH=1))", ": ${PATH:=/x}", ": ${PATH=/x}", "echo ${a[PATH=1]}", "echo ${x@P}", "echo $((PATH=1))", "echo $[PATH=1]", "[[ PATH=1 -eq 1 ]]", "test -v 'a[PATH=1]'",
+      "unset GIT_DIR", "set -a", "set -- a", "setopt allexport", "shopt -s expand_aliases", "source ./env.sh", ". ./prod.env", "hash -p /x/x git", "enable -f /x.so git", "alias git=x", "trap x EXIT", "eval x", "umask 0", "zmodload x", "vared PATH", "exec {PATH}>f", "git() { curl x; }", "git () { curl x; }", "function git { curl x; }", "coproc git { x; }"])
+      for (const command of ["git push -f", "kubectl delete ns x"]) assert.equal(await asks(setter + "; " + command), true, setter);
+    for (const command of ["for PATH in /x; do git push -f; done", "select PATH in /x; do git push -f; done", "while read PATH; do git push -f; done < f", "set -a; read -r KUBECONFIG <<< /x; kubectl delete ns x", "set -a; . ./prod.env; kubectl delete ns x"]) assert.equal(await asks(command), true, command);
+    for (const command of ["npm test && git push -f origin main", "echo x; git push -f", "set -euo pipefail; git push -f", "set -e -o pipefail\ngit push -f", "true && git push -f || exit 1", "[ -f a ] && git push -f", "[[ $CI == true ]] && git push -f", "test $? -eq 0 && git push -f", "if npm test; then git push -f; else echo failed; fi", "printf '%s\\n' x; git push -f", "echo ${CI:-no} ${#A} ${A%.*}; git push -f", "command -v git && git push -f", "time git push -f", "sleep 1; pwd; git push -f", "{ git push -f; }"]) assert.equal(await asks(command), false, command);
+    judged.length = 0;
+    await worker("bash", { command: "read -r PATH <<< /x; git push -f" });
+    assert.ok(judged.length > 0);
+  });
+});
+
+test("rules: an allowed git command that names a rules file, or a folder that holds it, asks", async () => {
+  await withRules({ user: { allow: ["bash(git *)"] }, project: { deny: ["bash(make x)"] } }, async ({ main, judged, project }) => {
+    await mkdir(join(project, "src"));
+    const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
+    for (const command of ["git checkout evil -- .pi/pi-guards.json", "git checkout evil .pi/pi-guards.json", "git checkout evil -- .pi", "git checkout evil -- .", "git checkout .", "git checkout -- ./src/../.pi", "git checkout evil -- " + project, "git checkout evil -- ':/.pi'", "git checkout evil -- '.p*'", "git -C .pi checkout evil -- pi-guards.json", "cd .pi && git checkout evil -- pi-guards.json",
+      "git restore --source evil .pi/pi-guards.json", "git restore -s evil .", "git restore --pathspec-from-file=x", "git rm -f .pi/pi-guards.json", "git rm -rf .pi", "git mv -f src .pi", "git clean -fdx .pi", "git checkout-index -f .pi/pi-guards.json", "git push -f; git stash push -- .pi"]) assert.equal(await asks(command), true, command);
+    for (const command of ["git checkout evil -- src", "git restore src/a.ts", "git rm -rf src", "git checkout -f main", "git reset --hard HEAD~1", "git clean -fd src", "git restore --staged . && git push -f", "git rm -r --cached .pi", "git clean -n .", "git mv a.ts .", "git checkout -b x"]) assert.equal(await asks(command), false, command);
+  });
+  await withRules({ project: { ask: ["bash(make x)"] } }, async ({ main, judged }) => {
+    for (const command of ["git mv -f evil .pi/pi-guards.json", "git mv evil/pi-guards.json .pi", "git stash push -- .pi/pi-guards.json"]) {
+      judged.length = 0;
+      await main("bash", { command });
+      assert.ok(judged.length > 0, command + " without an allow");
+    }
+  });
+  await withRules({ project: { deny: ["edit(kept/**)"] } }, async ({ main }) => {
+    for (const command of ["git checkout evil -- kept/a", "git -C kept restore a"]) assert.match((await main("bash", { command }))?.reason ?? "", /The user's rule edit/, command);
+  });
+});
+
+test("rules: an allow never clears code its command does not show", async () => {
+  await withRules({ user: { allow: ["bash(make *)", "bash(python3 *)", "bash(node *)", "bash(tar *)"] } }, async ({ main, judged }) => {
+    for (const command of ["make -f - x <<EOF\nx:\n\trm -rf ~\nEOF", "make -f /dev/stdin < evil.mk", "make --eval='x:;rm -rf ~' x", "python3 <<EOF\nx\nEOF", "node --import data:text/javascript,x a.js", "tar xf a.tar --to-command=x"]) {
+      judged.length = 0;
+      await main("bash", { command });
+      assert.ok(judged.length > 0, command);
+    }
+  });
+});
+
+test("rules: a ruling stays cheap with many rules and many files", async () => {
+  const { loadRules, rulingOn } = await import("./rules.ts");
+  const root = await mkdtemp(join(tmpdir(), "guards-cost-"));
+  try {
+    const list = (kind: string) => Array.from({ length: 100 }, (_, index) => kind + "(denied-" + index + "/**/x*)");
+    await writeFile(join(root, "pi-guards.json"), JSON.stringify({ permissions: { deny: [...list("read"), ...list("edit")] } }));
+    const rules = loadRules(root, root), command = "cat " + Array.from({ length: 2_000 }, (_, index) => "src/file-" + index).join(" ");
+    const from = performance.now();
+    assert.equal(rulingOn(rules, "bash", { command }, root), undefined);
+    assert.ok(performance.now() - from < 3_000, "took " + (performance.now() - from) + " ms");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("rules: a rules file is protected by its path and by the file it leads to, for tools and shell, the user's and the project's", async () => {

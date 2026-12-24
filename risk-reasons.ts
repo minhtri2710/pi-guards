@@ -19,6 +19,8 @@ export const TEXT_INTO_SHELL = "piping text into a shell";
 export const HIDDEN_IN_EXPANSION = "command hidden in an expansion";
 export const TOO_COMPLEX = "command too complex to check";
 export const MAY_DEPLOY = "may deploy or publish";
+/** Code from an option, a here-document or the input: the command itself does not show what runs. */
+export const INLINE_CODE = "running inline code";
 /** A read of a file that names keys, tokens or passwords: what it returns goes to the model's provider. */
 export const SENSITIVE_READ = "reading a sensitive file";
 export const FILE_TARGET_REASONS: ReadonlySet<string> = new Set([OUTSIDE, HOME_CONFIG, EDIT_OUTSIDE, EDIT_HIDDEN, IMAGE_OUTSIDE, SYSTEM_FILE, METADATA_REASON, SENSITIVE_READ]);
