@@ -37,7 +37,7 @@ process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 const ran: string[] = [];
 const mcpRan: string[] = [];
 /** Publishes `docs` as the connected server that gives workers mcp__docs__lookup. */
-const serveDocs = ({ project, fingerprint = "docs", readOnly = [] }: { project?: string; fingerprint?: string; readOnly?: string[] } = {}) => publishDocs({ server: { project, fingerprint }, status: "connected", extension: { tools: [{ name: "mcp__docs__lookup" }] }, readOnly });
+const serveDocs = ({ project, fingerprint = "docs", readOnly = [] }: { project?: string; fingerprint?: string; readOnly?: string[] } = {}) => publishDocs({ server: { project, fingerprint }, extension: { tools: [{ name: "mcp__docs__lookup" }] }, readOnly });
 const publishDocs = (entry?: WorkerMcpEntry) => { ((globalThis as any)[WORKER_MCP_KEY] ??= {}).entries = entry && new Map([["docs", entry]]); };
 const Fake = defineExtension({
   name: "fake-tools",
@@ -874,14 +874,14 @@ test("an MCP call asks about one server definition only: once it changes the cal
     await submission.wait(C);
     assert.deepEqual(mcpRan.splice(0), ["q"]);
   } finally { await harness.close(C); }
-  for (const status of ["connecting", "failed"] as const) {
+  for (const [state, entry] of [["not connected", { server: { project: undefined, fingerprint: "docs" }, extension: {}, readOnly: [] }], ["gone", undefined]] as const) {
     serveDocs();
     const waiting = await park();
     try {
-      publishDocs({ server: { project: undefined, fingerprint: "docs" }, status, extension: {}, readOnly: [] });
+      publishDocs(entry);
       await decide(waiting.harness, ApprovalDecision, waiting.asked, true);
       await waiting.submission.wait(C);
-      assert.deepEqual([mcpRan, await parkedIn(waiting.harness)], [[], []], status);
+      assert.deepEqual([mcpRan, await parkedIn(waiting.harness)], [[], []], state);
       assert.match(await answerOf(waiting.harness, waiting.id), /is not connected/);
     } finally { await waiting.harness.close(C); }
   }
