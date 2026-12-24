@@ -18,6 +18,7 @@ import { fileRisk } from "./risk-paths.ts";
 import { commandKeys, deletionTargets, riskOf } from "./risk.ts";
 import { CALIBRATION_FILE, calibrationLine, createCalibrationLog, summarize } from "./calibration.ts";
 import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
+import { WORKER_MCP_KEY, type WorkerMcpEntry } from "@minhtri2710/pi-durable-shared/guards-host";
 import { holdWorkerMcp, releaseWorkerMcp, workerMcpReady } from "@minhtri2710/pi-durable-shared/mcp-tools";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
 import { createAgentJudge, parseVerdict, readAgentModel, readDecisionModel, readCalibrationLog, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, writeSetting } from "./agent.ts";
@@ -35,6 +36,9 @@ await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ agentModel: 
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
 const ran: string[] = [];
 const mcpRan: string[] = [];
+/** Publishes `docs` as the connected server that gives workers mcp__docs__lookup. */
+const serveDocs = ({ project, fingerprint = "docs", readOnly = [] }: { project?: string; fingerprint?: string; readOnly?: string[] } = {}) => publishDocs({ server: { project, fingerprint }, status: "connected", extension: { tools: [{ name: "mcp__docs__lookup" }] }, readOnly });
+const publishDocs = (entry?: WorkerMcpEntry) => { ((globalThis as any)[WORKER_MCP_KEY] ??= {}).entries = entry && new Map([["docs", entry]]); };
 const Fake = defineExtension({
   name: "fake-tools",
   tools: [
@@ -694,6 +698,7 @@ test("a worker's parked call names the decision model that judged it", async () 
 });
 
 test("a worker's MCP tool call parks for a person with judgeAlwaysAsk on and models that would allow it: none is asked", async () => {
+  serveDocs();
   mcpRan.length = 0;
   const judged: string[] = [];
   const judge = createJevJudge(() => ({ findOfType: () => ({ id: "jev-latest" }) as any, classify: async () => { judged.push("jev"); return { stopReason: "stop", answers: { verdict: { type: "choice", choice: "allow", probabilities: { allow: 0.95 }, confidence: 1 } } } as any; } }), () => true);
@@ -758,6 +763,7 @@ test("an MCP call a code mode script makes parks for a person like a direct one,
   const { CodemodeSandbox } = await import("@earendil-works/pi-codemode");
   const { createCodemodeExtension } = await import("@earendil-works/pi-durable/codemode");
   const sandbox = new CodemodeSandbox();
+  serveDocs();
   mcpRan.length = 0;
   const script = 'return await tools.mcp__docs__lookup({ query: "from script" })';
   const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("codemode", { code: script }), fauxAssistantMessage("done")], undefined, [createCodemodeExtension({ sandbox, models: false })]);
@@ -794,6 +800,7 @@ test("a code mode script parked on an MCP call survives a restart and runs each 
   const { createCodemodeExtension } = await import("@earendil-works/pi-durable/codemode");
   const sandbox = new CodemodeSandbox();
   const dir = await mkdtemp(join(tmpdir(), "guards-codemode-"));
+  serveDocs();
   mcpRan.length = 0;
   const script = 'const a = await tools.mcp__docs__lookup({ query: "one" }); const b = await tools.mcp__docs__lookup({ query: "two" }); return [a, b]';
   try {
@@ -820,6 +827,7 @@ test("a code mode script parked on an MCP call survives a restart and runs each 
 
 test("approving one MCP call does not approve another whose arguments differ only past 500 characters", async () => {
   const pad = "x".repeat(600);
+  serveDocs();
   mcpRan.length = 0;
   const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("mcp__docs__lookup", { query: `${pad}a` }), call("mcp__docs__lookup", { query: `${pad}b` }), fauxAssistantMessage("done")]);
   const conversation = await worker();
@@ -837,6 +845,43 @@ test("approving one MCP call does not approve another whose arguments differ onl
   assert.equal(await decide(harness, ApprovalDecision, second, false), "delivered");
   assert.deepEqual(mcpRan.splice(0), [`${pad}a`]);
   await harness.close(C);
+});
+
+test("an answer to an MCP call holds only for the server as defined when it was asked, and none runs without one", async () => {
+  const park = async () => {
+    const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("mcp__docs__lookup", { query: "q" }), fauxAssistantMessage("done")]);
+    const conversation = await worker(), submission = await conversation.submit({ type: "input", content: "go" }, C);
+    return { harness, id: conversation.id, submission, asked: await nextAsked(harness) };
+  };
+  const nextAsked = async (harness: Harness, not?: string) => {
+    let parked;
+    while (!(parked = (await parkedIn(harness)).find((item) => item.key !== not))) await new Promise((resolve) => setTimeout(resolve, 5));
+    return parked;
+  };
+  mcpRan.length = 0;
+  serveDocs({ fingerprint: "first" });
+  const { harness, asked, submission } = await park();
+  try {
+    serveDocs({ fingerprint: "second" });
+    assert.equal(await decide(harness, ApprovalDecision, asked, true), "delivered");
+    const again = await nextAsked(harness, asked.key);
+    assert.deepEqual([again.taskId, again.command, mcpRan], [asked.taskId, asked.command, []], "the same call asks again and shows no fingerprint");
+    assert.equal(await decide(harness, ApprovalDecision, again, true), "delivered");
+    await submission.wait(C);
+    assert.deepEqual(mcpRan.splice(0), ["q"]);
+  } finally { await harness.close(C); }
+  for (const status of ["connecting", "failed"] as const) {
+    serveDocs();
+    const waiting = await park();
+    try {
+      publishDocs({ server: { project: undefined, fingerprint: "docs" }, status, extension: {}, readOnly: [] });
+      await decide(waiting.harness, ApprovalDecision, waiting.asked, true);
+      await waiting.submission.wait(C);
+      assert.deepEqual([mcpRan, await parkedIn(waiting.harness)], [[], []], status);
+      assert.match(await answerOf(waiting.harness, waiting.id), /is not connected/);
+    } finally { await waiting.harness.close(C); }
+  }
+  publishDocs();
 });
 
 test("a worker's command the guard model asks about parks with its reason as advice", async () => {
@@ -3244,6 +3289,7 @@ test("rules: deny blocks a matching command in both gates, flagged or not, behin
 });
 
 test("rules: ask goes to a person, no model and no session allowance; without a UI the main call is blocked and a worker's waits", async () => {
+  serveDocs();
   await withRules({ user: { ask: ["bash(ls *)", "bash(git push *)", "mcp__docs__*"], allow: ["bash(ls *)"] } }, async ({ main, worker, judged, answers, prompts }) => {
     assert.match((await main("bash", { command: "ls" }))?.reason ?? "", /bash\(ls \*\)/);
     answers.push("Allow", "Allow", "Allow");
@@ -3329,23 +3375,23 @@ test("rules: an entry or file that cannot be read is named, and every call asks 
 });
 
 test("rules: an MCP allow holds only for a server of the user's own mcp.json, and a deny holds for a read-only tool", async () => {
-  const host = globalThis as Record<symbol, unknown>, key = Symbol.for("pi-worker-mcp"), saved = host[key];
-  const serve = (project?: string) => { host[key] = { entries: new Map([["docs", { server: { project }, readOnly: [], extension: { tools: [{ name: "mcp__docs__lookup" }] } }]]) }; };
   try {
     await withRules({ user: { allow: ["mcp__docs__*"] } }, async ({ worker }) => {
-      serve();
+      serveDocs();
       assert.equal((await worker("mcp__docs__lookup", {})).ran, true);
-      serve("/repo");
+      serveDocs({ project: "/repo" });
       assert.equal((await worker("mcp__docs__lookup", {})).parked?.reason, "calling an MCP server tool");
-      delete host[key];
-      assert.equal((await worker("mcp__docs__lookup", {})).parked?.reason, "calling an MCP server tool");
+      publishDocs();
+      const { ran, answer } = await worker("mcp__docs__lookup", {});
+      assert.equal(ran, false);
+      assert.match(answer, /is not connected/);
     });
     await withRules({ user: { deny: ["mcp__docs__lookup"] } }, async ({ worker, main }) => {
-      host[key] = { entries: new Map([["docs", { server: {}, readOnly: ["mcp__docs__lookup"] }]]) };
+      serveDocs({ readOnly: ["mcp__docs__lookup"] });
       assert.match((await worker("mcp__docs__lookup", {})).answer, /rule mcp__docs__lookup/);
       assert.equal((await main("mcp__docs__lookup", {}))?.block, true);
     });
-  } finally { if (saved === undefined) delete host[key]; else host[key] = saved; }
+  } finally { publishDocs(); }
 });
 
 test("reading a sensitive file asks a person in both gates: no model is asked, and without a UI the main call is blocked", async () => {

@@ -187,6 +187,8 @@ Only you answer a worker's MCP call. No model sees or clears it, also with `/gua
 
 A tool its server marks as read-only runs without asking, but only when the server is defined in `mcp.json` in your Pi agent folder (`~/.pi/agent`). A server that a project's `.pi/mcp.json` defines, or replaces under the same name, is always asked about. A project entry that only changes `enabled`, `exposure` or `toolExposure` of your server does not replace it.
 
+Your answer holds for the server as it is defined when you give it. If its definition in `mcp.json` changes while a call waits, the old answer does not count. The waiting call usually ends while the new server connects, and you are asked again when the worker repeats it. A call to a server that is not connected does not run and asks nothing.
+
 ## Your own rules
 
 Rules settle a call for good, before any model and before the checks above. Put them in `~/.pi/agent/pi-guards.json`:
@@ -287,6 +289,8 @@ The cost of these calls is counted in your session.
 - A file or link that is swapped between the check and the change is not noticed.
 - If a command's own path goes through a link and then `..` (`link/../file`), the command rules can judge a different file from the one the shell opens.
 - The "read-only" mark of a server from your own `mcp.json` is taken on trust.
+- An MCP call that waits for you ends if its server is not connected when Pi reopens; the worker can call again.
+- An answer to an MCP call is tied to the server's definition, not to the contents of the program it starts, what a remote server does, the values of the environment variables it names, or the account signed in.
 
 ## For extension authors
 

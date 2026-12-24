@@ -1,5 +1,6 @@
 /** What a tool call does, read from its arguments: the shell text it runs, the files it opens, the MCP tool it is. */
 import { resolve } from "node:path";
+import { WORKER_MCP_KEY, type WorkerMcpEntry, type WorkerMcpState } from "@minhtri2710/pi-durable-shared/guards-host";
 import { FILE_TOOLS } from "./risk-paths.ts";
 
 /** Tools that run their `command` in a shell: Pi's own and pi-background's. */
@@ -15,8 +16,11 @@ export const READ_TOOLS: ReadonlySet<string> = new Set(["read", "grep"]);
 const NO_DIRECTORY = "/nonexistent-pi-guards-check-directory";
 /** Pi names a server's tool `mcp__<server>__<tool>`; workers reach them only through durable workers' (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) own connections. */
 export const isMcpTool = (tool: string) => tool.startsWith("mcp__");
+/** The server that gives workers `tool` now; undefined while none is connected. */
+export const mcpServerOf = (tool: string): WorkerMcpEntry | undefined => [...(globalThis as Record<symbol, WorkerMcpState | undefined>)[WORKER_MCP_KEY]?.entries?.values() ?? []]
+  .find(({ extension }) => extension.tools?.some(({ name }) => name === tool));
 
-/** `command` is the call as a person reads it, whole: it is the approval key too. `shell` holds the texts a shell runs and the directories each may run in. */
+/** `command` is the call as a person reads it, whole: the approval key is made from it. `shell` holds the texts a shell runs and the directories each may run in. */
 export type Call = { command: string; shell?: { texts: readonly string[]; dirs: readonly (string | undefined)[] }; edit?: string; reads?: readonly string[]; mcp?: true };
 
 /** Undefined for a call the guards do not read. */

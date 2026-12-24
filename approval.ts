@@ -4,8 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
 import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent.ts";
-import { WORKER_MCP_KEY } from "@minhtri2710/pi-durable-shared/guards-host";
-import { CHECK_TOOLS, READ_TOOLS, SHELL_TOOLS, TEST_COMMAND_TOOLS, callOf, isMcpTool } from "./calls.ts";
+import { CHECK_TOOLS, READ_TOOLS, SHELL_TOOLS, TEST_COMMAND_TOOLS, callOf, isMcpTool, mcpServerOf } from "./calls.ts";
 import { cascade, speakerOf, type Cascaded, type Memory } from "./cascade.ts";
 import type { CalibrationInput } from "./calibration.ts";
 import { classifierLabel, type Judge, type Verdict } from "./judge.ts";
@@ -55,14 +54,6 @@ const marks = (reasons: readonly string[]) => ({ ...(needsExactText(reasons) ? {
  * text (a file tool's key holds the path, not what is written). A session allowance holds for its own kind only.
  */
 export const sessionKind = (tool: string): "shell" | "testCommand" | undefined => SHELL_TOOLS.has(tool) ? "shell" : TEST_COMMAND_TOOLS.has(tool) ? "testCommand" : undefined;
-/** What pi-durable-shared keeps of each server a worker is connected to; `project` is set when a project's .pi/mcp.json defines or replaces it. */
-type WorkerMcpServers = { entries?: ReadonlyMap<string, { server: { project?: string }; readOnly: readonly string[] }> };
-/**
- * A worker MCP tool marked `readOnlyHint` by a server of the user's own mcp.json. The mark is the server's word, so a
- * project's server, or one whose origin is not recorded, is not believed.
- */
-const isReadOnlyMcp = (tool: string) => [...(globalThis as Record<symbol, WorkerMcpServers | undefined>)[WORKER_MCP_KEY]?.entries?.values() ?? []]
-  .some(({ server, readOnly }) => server.project === undefined && readOnly.includes(tool));
 const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || READ_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || CHECK_TOOLS.has(tool) || tool === "generate_image";
 /** What the agent is told of a call a deny rule matches. */
 export const deniedBy = (why: string) => `The user's rule ${why} forbids this call. Do not retry it or do the same another way; ask the user how to proceed.`;
@@ -95,18 +86,24 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           const { judge, agent, reviewer } = current;
           // The worker's own directory: its workspace, and what Jev is told.
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
+          const mcp = isMcpTool(call.name), server = mcp ? mcpServerOf(call.name) : undefined;
+          // The read-only mark is the server's word, so only one of the user's own mcp.json is believed.
+          const trusted = server?.server.project === undefined && server?.readOnly.includes(call.name);
           // Every call but a trusted read-only one, whatever its arguments: nothing here can read what an MCP tool will do, so only a person answers it, and sees the arguments; no model is asked.
-          // Never cut: the command is the approval key, so a cut one would let an approval cover calls differing past the cut.
-          const found: ReturnType<typeof flagged> = isMcpTool(call.name)
-            ? isReadOnlyMcp(call.name) ? undefined : { command: callOf(call.name, call.arguments)!.command, judged: call.name, reason: MCP_REASON, person: true }
+          // Never cut: the approval key is made from the command, so a cut one would let an approval cover calls differing past the cut.
+          const found: ReturnType<typeof flagged> = mcp
+            ? trusted ? undefined : { command: callOf(call.name, call.arguments)!.command, judged: call.name, reason: MCP_REASON, person: true }
             : flagged(current, call.name, call.arguments, cwd);
           const ruling = current.off?.() ? undefined : current.ruling?.(call.name, call.arguments, cwd, found?.reason);
           // Before the approval is read: a rule forbids what a person allowed too.
           if (ruling?.kind === "deny") return { block: deniedBy(ruling.why) };
           if (ruling?.kind === "allow" || (!found && !ruling)) return undefined;
+          // No question and no answer holds for a server nobody can name.
+          if (mcp && !server) return current.off?.() ? undefined : { block: `The MCP server of ${call.name} is not connected, so the call did not run. Call it again once the server is connected.` };
           const { command, judged: text, targets } = found ?? { command: callOf(call.name, call.arguments, cwd)!.command, judged: "" };
           const reason = ruling?.why ?? found!.reason;
-          const key = createHash("sha256").update(command).digest("hex").slice(0, 32);
+          // An answer about an MCP call holds for the server as it was defined then, not for another under its name.
+          const key = createHash("sha256").update(server ? `${server.server.fingerprint}\n${command}` : command).digest("hex").slice(0, 32);
           const once = `${api.conversationId}:${key}`;
           // What judged the call before a person did, read back from its memos once the person has answered.
           const logOutcome = async (outcome: CalibrationInput["outcome"]) => {

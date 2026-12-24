@@ -2,9 +2,8 @@
 import { join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
-import { WORKER_MCP_KEY } from "@minhtri2710/pi-durable-shared/guards-host";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
-import { callOf } from "./calls.ts";
+import { callOf, mcpServerOf } from "./calls.ts";
 import { codeRunner, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
 import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Run, isRulesFile, places, real, sensitive, writeRisks } from "./risk-paths.ts";
 import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
@@ -150,11 +149,6 @@ const changed = (words: readonly string[]) => {
   return [...files, ...dirs, ...(FILE_CHANGERS.test(baseName(program)) ? args.filter((arg) => !arg.startsWith("-")) : [])];
 };
 
-type McpServers = { entries?: ReadonlyMap<string, { server: { project?: string }; extension?: { tools?: readonly { name: string }[] } }> };
-/** Whether a server of the user's own mcp.json gave workers `tool`; false when its origin is not recorded. */
-const isUserMcp = (tool: string) => [...(globalThis as Record<symbol, McpServers | undefined>)[WORKER_MCP_KEY]?.entries?.values() ?? []]
-  .some(({ server, extension }) => server.project === undefined && extension?.tools?.some(({ name }) => name === tool));
-
 /**
  * What the rules say of a call, flagged (for `reason`) or not: deny before ask before allow, and undefined when none
  * matches. Deny and ask hold when any command or file of the call matches; allow only when all that is flagged does.
@@ -192,7 +186,8 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
 
   if (reason !== undefined && ALWAYS_ASK.has(reason)) return undefined;
   const allows = (kind: Kind, { leads }: File) => leads.length > 0 && leads.every((path) => allow.some((rule) => rule.kind === kind && names(rule, path)));
-  const allowed = call.mcp ? isUserMcp(tool) && allow.some(hits)
+  const server = call.mcp && mcpServerOf(tool);
+  const allowed = call.mcp ? !!server && server.server.project === undefined && allow.some(hits)
     : call.edit !== undefined ? !unread && edits.every((file) => allows("edit", file) && !file.leads.some(isRulesFile))
     : call.reads ? !unread && reads.length > 0 && reads.every((file) => allows("read", file))
     : reason !== undefined && walks.every((walk) => walk.closed && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => !run.reasons.length || covered(run, allow, (path) => allows("read", places(path, run.cwd)))));
