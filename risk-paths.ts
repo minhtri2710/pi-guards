@@ -4,7 +4,7 @@ import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
-import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SYSTEM_FILE, TOO_COMPLEX, strongest } from "./risk-reasons.ts";
+import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SENSITIVE_READ, SYSTEM_FILE, TOO_COMPLEX, strongest } from "./risk-reasons.ts";
 import { XARGS_INPUT, computed } from "./risk-shell.ts";
 
 /**
@@ -207,6 +207,14 @@ export function places(written: string, cwd: Cwd): { spelled: string[]; leads: s
   const leads = linked(written, cwd);
   return { spelled, leads: !computed(target) && leads.length === cwd.length ? leads : [] };
 }
+const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:(?:mcp-)?auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
+const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
+/** Whether `file` is named like one that holds keys, tokens or passwords. */
+export const secretFile = (file: string) => SECRET_FILE.test(file) || SECRET_DIRECTORY.test(file) || /^\/proc\/self\/environ$/.test(file);
+const PUBLIC_KEY = /\.pub$|(?:^|[/._-])pub(?:lic)?(?:[._-][^/]*)?\.(?:pem|key)$/i;
+/** Whether reading `written` may return secrets: by its name, by where it leads, and for a pattern by the name before its `*`. Public keys and example files do not. */
+export const sensitive = (written: string, cwd: Cwd) => [normalized(written), ...places(written, cwd).spelled, ...linked(written, cwd)]
+  .some((path) => [path, path.replace(/[.*?]+$/, "")].some((name) => secretFile(name) && !PUBLIC_KEY.test(name)));
 /** What deleting the word `arg` reaches, in each directory the command may run in. */
 function targetsOf(arg: string, cwd: Cwd): Target[] {
   const word = normalized(arg);
@@ -282,7 +290,8 @@ const within = (parent: string, child: string) => child === parent || child.star
 const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname(dir)) { if ([".git", ".jj", ".hg"].some((name) => existsSync(join(dir, name)))) return true; if (dirname(dir) === dir) return false; } };
 
 /**
- * Why an `edit` or `write` of `path` needs a person's approval, or undefined when it does not. Inside the workspace,
+ * Why a file tool's call on `path` needs a person's approval, or undefined when it does not. A `read` or `grep` asks for a
+ * file that may hold secrets. For a change: inside the workspace,
  * a temp directory, a VCS repository or as a new file (it only adds content) a change can be undone or is the task's
  * own; VCS metadata, Pi's project config, home config, and system or startup files always ask, wherever they are.
  * Symlinks are followed, so a link inside the workspace to a file outside it counts as outside.
@@ -290,6 +299,10 @@ const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname
  * exists when they run, which an earlier call or a long wait for approval can change: every spelling is judged.
  */
 export function fileRisk(tool: string, path: string, directory?: string): string | undefined {
+  if (tool === "read" || tool === "grep") {
+    const base = resolve(directory ?? process.cwd());
+    try { return readPaths(path, base).some((path) => sensitive(path, [base])) ? SENSITIVE_READ : undefined; } catch { return TOO_COMPLEX; }
+  }
   if (!FILE_TOOLS.has(tool) && tool !== "generate_image") return undefined;
   // Pi places a relative path in the directory as given, before any symlink in it is followed.
   const base = resolve(directory ?? process.cwd());

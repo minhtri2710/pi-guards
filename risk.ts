@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
-import { DISK_SYSTEM, SECRET_UPLOAD, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, MAY_DEPLOY, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
+import { DISK_SYSTEM, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, MAY_DEPLOY, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
-import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real,
+import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   DELETING_STDIN,
@@ -25,6 +25,7 @@ import {
   interpreterOf,
   namesShell,
   ownOptions,
+  readFiles,
   readsCode,
   readsInput,
   remoteChange,
@@ -188,10 +189,6 @@ function packageRisks(name: string, args: readonly string[], cwd: Cwd): string[]
 
 /** A copy operand on another machine: `host:path`, `user@host:path` or an rsync:// or scp:// URL. */
 const REMOTE_OPERAND = /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/;
-const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
-const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
-const secretFile = (file: string) => SECRET_FILE.test(file) || SECRET_DIRECTORY.test(file) || /^\/proc\/self\/environ$/.test(file);
-
 function secretSource(words: readonly string[]) {
   const inner = peel(words)?.words ?? words, name = programOf(inner);
   const args = unredirected(inner.slice(start(inner) + 1));
@@ -207,6 +204,14 @@ function uploadsSecret(name: string, args: readonly string[], input: boolean) {
   return input || optionValues(args, "T", ["--upload-file"]).some(secretFile)
     || data.some((value) => /^[^@\s]*@/.test(value) && secretFile(value.slice(value.indexOf("@") + 1)))
     || forms.some((value) => value.split(/=[@<]/)[1]?.split(";")[0].split(",").some(secretFile));
+}
+
+/** Whether `words` visibly reads out a file that holds secrets. A copy that keeps a secret's name (`cp .env ../wt/.env`) shows nothing, and its copy still asks. */
+function readsSecret(name: string, args: readonly string[], words: readonly string[], cwd: Cwd): boolean {
+  const files = readFiles(words).filter((file) => sensitive(file, cwd));
+  if (name !== "cp" || !files.length) return files.length > 0;
+  const { dirs } = writtenBy(words), to = dirs[0] ?? copyOperands(name, args).at(-1) ?? "";
+  return files.some((file) => !sensitive(to, cwd) && !((dirs.length > 0 || isDirectory(to, cwd)) && sensitive(`${to}/${baseName(file)}`, cwd)));
 }
 
 /** Every reason `words` needs a person; the caller takes the hardest. Each command is recorded with its own, for the permission rules. */
@@ -257,6 +262,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   // What `rm` removes and `mv` takes away is gone from where it was, as a write over it would be.
   const mvSources = name === "mv" ? (optionValues(args, "t", ["--target-directory"]).length > 0 ? copyOperands("mv", args) : copyOperands("mv", args).slice(0, -1)) : [];
   if ((name === "mv" ? mvSources : /^(?:rm|rmdir|unlink|truncate|shred)$/.test(name) ? operands : []).some((target) => writesOutside(target, cwd))) reasons.push(OUTSIDE);
+  if (readsSecret(name, args, words, cwd)) reasons.push(SENSITIVE_READ);
   if (!name) return reasons;
   if (--check.budget < 0) return [TOO_COMPLEX];
   if (computed(name) && name !== "[" && name !== "[[") return [HIDDEN_IN_EXPANSION];
@@ -347,7 +353,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
       )); }
   }
   // What these run is already a person's to answer; it is walked for the permission rules, which may forbid it.
-  if (/^(?:sudo|doas|pkexec|run0)$/.test(name)) for (let index = 0; index < args.length; index++) commandRisks(args.slice(index), [], false, [...cwd, ""]);
+  if (/^(?:sudo|doas|pkexec|run0)$/.test(name)) for (let index = 0; index < args.length; index++) reasons.push(...commandRisks(args.slice(index), [], false, [...cwd, ""]).filter((reason) => reason === SENSITIVE_READ));
   const interpreter = interpreterOf(name);
   // Code on the command line, in a heredoc or from the input, or a script nobody can read first (`<(...)`, a found path).
   // Only the interpreter's own options hand it code; words after the script are the script's (`python3 a.py -c x`).

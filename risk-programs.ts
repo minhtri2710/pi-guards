@@ -657,12 +657,17 @@ export function readFiles(words: readonly string[]): string[] {
   const name = programOf(words), args = unredirected(words.slice(start(words) + 1)), input = stdinFrom(words);
   const files = input === undefined || input === SUBSTITUTED ? [] : [input];
   const dash = args.indexOf("--");
-  const operands = args.filter((arg, index) => index > dash && dash >= 0 || (!arg.startsWith("-") && !/^--exclude(?:-dir)?$/.test(args[index - 1] ?? "")));
+  // An option's value is no file; a pattern or program that is one would otherwise count.
+  const valued = /^(?:rg|ag)$/.test(name) ? /^(?:-[ABCgmtT]|--(?:i?glob|type|type-not|max-count|context))$/ : /awk$/.test(name) ? /^-[Fv]$/ : /grep$/.test(name) ? /^(?:-[ABCm]|--(?:exclude|exclude-dir|include))$/ : /^(?:head|tail)$/.test(name) ? /^-[nc]$/ : undefined;
+  const operands = args.filter((arg, index) => index > dash && dash >= 0 || (!arg.startsWith("-") && !valued?.test(args[index - 1] ?? "") && !(name === "jq" && args.slice(Math.max(0, index - 2), index).some((word) => /^--arg(?:json)?$/.test(word)))));
   if (READERS.test(name)) {
     // `sed -i` changes its files and prints nothing.
     if (/^g?sed$/.test(name) && args.some((arg) => /^-[a-zA-Z]*i/.test(arg) || names(arg, "--in-place"))) return files;
     const given = args.some((arg) => /^-[a-zA-Z]*[ef]/.test(arg) || /^--(?:regexp|file|expression|from-file|files)(?:=|$)/.test(arg));
     files.push(...(PATTERN_FIRST.test(name) && !given ? operands.slice(1) : operands));
+    // What `rg -g .env` searches is named by its glob.
+    if (/^(?:rg|ag)$/.test(name)) files.push(...optionValues(args, "g", ["--glob", "--iglob"]));
+    if (/grep$/.test(name)) files.push(...optionValues(args, "", ["--include"]));
   } else if (name === "cp") {
     const { dirs } = writtenBy(words), copied = copyOperands(name, args);
     files.push(...(dirs.length ? copied : copied.slice(0, -1)));

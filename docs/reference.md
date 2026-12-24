@@ -109,7 +109,7 @@ The path is read as Pi reads it. `~` and `file://` are expanded, and a leading `
 | `teamwork_workflow` | Its test command |
 | `swarm`, action `verify` | Every check it would run |
 | `generate_image` | Input images outside the workspace, even in another repository |
-| `read`, `grep` | Only against [your own rules](#your-own-rules) |
+| `read`, `grep` | [Sensitive files](#sensitive-files), and [your own rules](#your-own-rules) |
 | Tools of an MCP server (an outside program that gives Pi more tools) | Workers only: every call, answered by you, unless a server from your own `mcp.json` marks the tool as read-only |
 
 ## Your answers
@@ -142,7 +142,7 @@ Workers have no "for this session" choices.
 
 ## Who answers first
 
-Without any setup, every flagged call comes to you. With models, the order for every call but a worker's [MCP call](#mcp-calls) is:
+Without any setup, every flagged call comes to you. With models, the order for every call but a worker's [MCP call](#mcp-calls) and the read of a [sensitive file](#sensitive-files) is:
 
 1. **The decision model** judges the call. If it finds it routine and is sure enough, the call runs. The default is TypeSafe's Jev, used when `TYPESAFE_API_KEY` is set.
 2. **A chat model** looks next, and also reads what you asked for:
@@ -153,6 +153,19 @@ Without any setup, every flagged call comes to you. With models, the order for e
 No model can block a call. A failure, an unclear answer, or no answer within 30 seconds (10 for the decision model) leaves the call to you. A command longer than 8,000 characters is never judged by a model.
 
 If a chat model you chose is missing or fails, you get a notice. Neither chat model is set by default.
+
+## Sensitive files
+
+What an agent reads goes to its model's provider. So reading a file that is named like a secret asks you, and no model sees or clears the question, also with `/guards always-ask models`. Without the interactive screen your main session's call is blocked, and a worker's waits.
+
+- Files: `.env` and `.env.*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, private ssh keys, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `auth.json` (Pi's own too), `mcp-auth.json`, `credentials.json` and service account files.
+- Folders: `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.config/gcloud` and `.config/gh`.
+
+`.env.example`, `.env.sample`, `.env.template` and public keys do not ask.
+
+This covers `read`, `grep` when its path or glob names such a file, and shell commands that visibly read one: `cat`, `head`, `grep`, `jq`, `sed` and similar, `git show HEAD:.env`, `< .env`, and copying one to another name. Calls from code mode scripts are checked the same way. Listing names (`ls ~/.ssh`) and using a key (`ssh host`) do not ask.
+
+To read one without a question, allow it: `read(~/.kube/config)` in [your own rules](#your-own-rules).
 
 ## Always-ask reasons
 
@@ -270,6 +283,7 @@ The cost of these calls is counted in your session.
 - Some losses do not ask: local cleanup can discard work, and so can `git checkout name` without `--` for a file already deleted from disk, or for a pattern or a computed name. The name is looked up where the command runs, after a visible `cd` or `git -C`, so a branch named like a file there asks too. The secret rule recognizes common file names and visible data flows, not contents or arbitrary program behavior.
 - Input given to a script file or to code on the command line counts as its data, even where that program runs it, as `python3 manage.py shell` does.
 - A command too complex for the rules to follow is flagged, not trusted.
+- Sensitive files are known by name. A search over a whole folder, a program or script that opens one itself, `source .env`, and a secret under an ordinary name do not ask.
 - A file or link that is swapped between the check and the change is not noticed.
 - If a command's own path goes through a link and then `..` (`link/../file`), the command rules can judge a different file from the one the shell opens.
 - The "read-only" mark of a server from your own `mcp.json` is taken on trust.

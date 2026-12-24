@@ -6,9 +6,9 @@ import { WORKER_MCP_KEY } from "@minhtri2710/pi-durable-shared/guards-host";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { callOf } from "./calls.ts";
 import { codeRunner, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
-import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Run, isRulesFile, places, real, writeRisks } from "./risk-paths.ts";
-import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, METADATA_REASON, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
-import { ASSIGNMENT, LITERAL, OUTPUT, baseName, computed, peel, start, unredirected } from "./risk-shell.ts";
+import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Run, isRulesFile, places, real, sensitive, writeRisks } from "./risk-paths.ts";
+import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
+import { ASSIGNMENT, LITERAL, OUTPUT, baseName, computed, peel, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { GIT_VALUED } from "./risk-programs.ts";
 import { runsOf } from "./risk.ts";
 
@@ -127,17 +127,22 @@ function readings(words: readonly string[]): string[] {
 const NEVER: ReadonlySet<string> = new Set([...ALWAYS_ASK, TOO_COMPLEX, HIDDEN_IN_EXPANSION, VARIABLE_RUNS_CODE, TEXT_INTO_SHELL, HOME_CONFIG, METADATA_REASON]);
 
 /** Whether an allow rule covers `run`, a flagged command: read whole, as written, and writing nowhere else. */
-function covered(run: Run, rules: readonly Rule[]): boolean {
+function covered(run: Run, rules: readonly Rule[], readable: (path: string, run: Run) => boolean): boolean {
   const peeled = peel(run.words);
   if (!peeled || peeled.hidden || peeled.xargs || peeled.scripts.length || peeled.writes.length || peeled.chdir.length) return false;
   if (codeRunner(run.words)) return false;
   const words = plainWords(peeled.words);
+  // A read rule for each sensitive file covers a command that is flagged for nothing else.
+  if (run.reasons.every((reason) => reason === SENSITIVE_READ) && readFiles([...peeled.words, ...redirected(run.words)]).filter((path) => sensitive(path, run.cwd)).every((path) => readable(path, run))) return true;
   if (!words.length || words.some(computed) || runnerTails(baseName(words[0]), words.slice(1)).length) return false;
   const redirects = run.words.flatMap((word, index) => { const output = OUTPUT.exec(word); return output ? [output[1] || (run.words[index + 1] ?? "")] : []; });
   if (redirects.some((target) => writeRisks(target, run.cwd).length > 0)) return false;
   const text = words.join(" ");
   return rules.some((rule) => rule.kind === "bash" && matchesText(rule.pattern, text));
 }
+
+/** The input redirects of `words`, which peeling its wrappers drops. */
+const redirected = (words: readonly string[]) => { const input = stdinFrom(words); return input === undefined ? [] : [`<${input}`]; };
 
 /** The files `words` visibly changes. */
 const changed = (words: readonly string[]) => {
@@ -190,6 +195,6 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const allowed = call.mcp ? isUserMcp(tool) && allow.some(hits)
     : call.edit !== undefined ? !unread && edits.every((file) => allows("edit", file) && !file.leads.some(isRulesFile))
     : call.reads ? !unread && reads.length > 0 && reads.every((file) => allows("read", file))
-    : reason !== undefined && walks.every((walk) => walk.closed && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => !run.reasons.length || covered(run, allow)));
+    : reason !== undefined && walks.every((walk) => walk.closed && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => !run.reasons.length || covered(run, allow, (path) => allows("read", places(path, run.cwd)))));
   return allowed ? { kind: "allow" } : undefined;
 }

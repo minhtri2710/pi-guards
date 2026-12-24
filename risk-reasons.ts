@@ -19,7 +19,9 @@ export const TEXT_INTO_SHELL = "piping text into a shell";
 export const HIDDEN_IN_EXPANSION = "command hidden in an expansion";
 export const TOO_COMPLEX = "command too complex to check";
 export const MAY_DEPLOY = "may deploy or publish";
-export const FILE_TARGET_REASONS: ReadonlySet<string> = new Set([OUTSIDE, HOME_CONFIG, EDIT_OUTSIDE, EDIT_HIDDEN, IMAGE_OUTSIDE, SYSTEM_FILE, METADATA_REASON]);
+/** A read of a file that names keys, tokens or passwords: what it returns goes to the model's provider. */
+export const SENSITIVE_READ = "reading a sensitive file";
+export const FILE_TARGET_REASONS: ReadonlySet<string> = new Set([OUTSIDE, HOME_CONFIG, EDIT_OUTSIDE, EDIT_HIDDEN, IMAGE_OUTSIDE, SYSTEM_FILE, METADATA_REASON, SENSITIVE_READ]);
 /** A tool of an MCP server: its effects are unknown to these rules, so a worker's call is flagged and only a person answers it, whatever `judgeAlwaysAsk` says. */
 export const MCP_REASON = "calling an MCP server tool";
 /** Reasons that change shared or remote state, the system, or run code nobody can read here. They gate nothing by
@@ -47,10 +49,13 @@ export const HARD_REASONS: ReadonlySet<string> = new Set([
  * guard and review models judge every other flagged reason, opaque code included, and may only allow or ask. */
 export const ALWAYS_ASK: ReadonlySet<string> = new Set([PRIVILEGE, DISK_SYSTEM, SYSTEM_FILE, DOWNLOAD_INTO_SHELL, SECRET_UPLOAD]);
 
+/** Reasons only a person answers, whatever `judgeAlwaysAsk` says and whatever other reason the call has. */
+export const PERSON_ONLY: ReadonlySet<string> = new Set([MCP_REASON, SENSITIVE_READ]);
+
 /** True when any of `reasons` is person-only or names a file: a session key for the program would clear the command it hides, so only its exact text may be allowed. */
 export const needsExactText = (reasons: readonly string[]) => reasons.some((reason) => ALWAYS_ASK.has(reason) || FILE_TARGET_REASONS.has(reason));
 
-/** The reason that decides who answers when a call has several: a person-only one, then a hard one, then a file-target one (it keeps a session key from clearing the call), then the first. */
+/** The reason that decides who answers when a call has several: an always-ask one, then a sensitive read, then a hard one, then a file-target one (it keeps a session key from clearing the call), then the first. */
 export function strongest(reasons: readonly string[]): string | undefined {
-  return reasons.find((reason) => ALWAYS_ASK.has(reason)) ?? reasons.find((reason) => HARD_REASONS.has(reason)) ?? reasons.find((reason) => FILE_TARGET_REASONS.has(reason)) ?? reasons[0];
+  return reasons.find((reason) => ALWAYS_ASK.has(reason)) ?? reasons.find((reason) => PERSON_ONLY.has(reason)) ?? reasons.find((reason) => HARD_REASONS.has(reason)) ?? reasons.find((reason) => FILE_TARGET_REASONS.has(reason)) ?? reasons[0];
 }

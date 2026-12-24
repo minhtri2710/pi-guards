@@ -9,7 +9,7 @@ import { CHECK_TOOLS, READ_TOOLS, SHELL_TOOLS, TEST_COMMAND_TOOLS, callOf, isMcp
 import { cascade, speakerOf, type Cascaded, type Memory } from "./cascade.ts";
 import type { CalibrationInput } from "./calibration.ts";
 import { classifierLabel, type Judge, type Verdict } from "./judge.ts";
-import { MCP_REASON, needsExactText, strongest } from "./risk-reasons.ts";
+import { MCP_REASON, PERSON_ONLY, needsExactText, strongest } from "./risk-reasons.ts";
 import { fileRisk, FILE_TOOLS, type Target } from "./risk-paths.ts";
 import { deletionTargets, reasonsOf, riskOf } from "./risk.ts";
 import type { Ruling } from "./rules.ts";
@@ -31,8 +31,9 @@ export type Rules = {
  * What a call does, as a person reads it and as the models do (`judged`, without the agent's shell comments), and why
  * it is flagged; undefined when it is not. `targets` is what the guard resolved for each path a shell or test command deletes; absent when it deletes none.
  * `exact` is set when any reason the call has, not only the strongest, is person-only or names a file: no program key may cover it.
+ * `person` is set when any reason is one no model may clear.
  */
-export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[]; exact?: true } | undefined {
+export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[]; exact?: true; person?: true } | undefined {
   const call = callOf(tool, args, cwd);
   if (!call || call.mcp) return undefined;
   const { command, shell } = call;
@@ -41,13 +42,14 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
     const reason = strongest(judge((text, dir) => { const found = rules.riskOf(text, dir); return found ? [found] : []; }));
     if (!reason) return undefined;
     const targets = shell.texts.flatMap((text) => deletionTargets(text, shell.dirs[0]));
-    return { command, judged: shell.texts.map(uncommented).join("\n"), reason, ...(targets.length ? { targets } : {}), ...(needsExactText(judge(reasonsOf)) ? { exact: true as const } : {}) };
+    return { command, judged: shell.texts.map(uncommented).join("\n"), reason, ...(targets.length ? { targets } : {}), ...marks(judge(reasonsOf)) };
   }
   const hits = (call.edit === undefined ? call.reads ?? [] : [call.edit]).flatMap((path) => { const reason = rules.fileRisk(tool, path, cwd); return reason ? [{ path, reason }] : []; });
   if (!hits.length) return undefined;
   const reasons = hits.map((hit) => hit.reason), text = tool === "generate_image" ? `${tool} ${hits.map((hit) => hit.path).join(" ")}` : command;
-  return { command: text, judged: text, reason: strongest(reasons)!, ...(needsExactText(reasons) ? { exact: true as const } : {}) };
+  return { command: text, judged: text, reason: strongest(reasons)!, ...marks(reasons) };
 }
+const marks = (reasons: readonly string[]) => ({ ...(needsExactText(reasons) ? { exact: true as const } : {}), ...(reasons.some((reason) => PERSON_ONLY.has(reason)) ? { person: true as const } : {}) });
 /**
  * The kind of command a tool runs, when its approval may repeat for the session: only a shell or test command is its whole
  * text (a file tool's key holds the path, not what is written). A session allowance holds for its own kind only.
@@ -96,7 +98,7 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           // Every call but a trusted read-only one, whatever its arguments: nothing here can read what an MCP tool will do, so only a person answers it, and sees the arguments; no model is asked.
           // Never cut: the command is the approval key, so a cut one would let an approval cover calls differing past the cut.
           const found: ReturnType<typeof flagged> = isMcpTool(call.name)
-            ? isReadOnlyMcp(call.name) ? undefined : { command: callOf(call.name, call.arguments)!.command, judged: call.name, reason: MCP_REASON }
+            ? isReadOnlyMcp(call.name) ? undefined : { command: callOf(call.name, call.arguments)!.command, judged: call.name, reason: MCP_REASON, person: true }
             : flagged(current, call.name, call.arguments, cwd);
           const ruling = current.off?.() ? undefined : current.ruling?.(call.name, call.arguments, cwd, found?.reason);
           // Before the approval is read: a rule forbids what a person allowed too.
@@ -128,7 +130,7 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           // What the worker was asked to do, read when a model needs it.
           const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
             .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse();
-          const { verdict, second } = asked || ruling || reason === MCP_REASON
+          const { verdict, second } = asked || ruling || found?.person
             ? {} as Cascaded
             : await cascade(
                 { judge, agent, reviewer },

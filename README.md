@@ -62,6 +62,7 @@ To settle a call for good, write a rule in `~/.pi/agent/pi-guards.json`: `deny`,
 - **It is a safety net, not a sandbox.** It reads the command, not what a program does once it runs. It checks visible commands, including risky text written to a script and run. It does not inspect installed aliases, packages, programs or project scripts. Package runners, global installs and unknown git subcommands do not ask by themselves.
 - **Some losses do not ask.** Worktree restores, explicit checkout paths and dropping a stash ask. `git checkout name` asks when `name` is an existing file or directory, even if a branch has that name; a deleted file's name is not recognized and runs. Local project cleanup, `git branch -D` and `git rebase` run without asking.
 - **Without the interactive screen, risky calls are blocked** unless a model allows them. This applies to Pi's print and JSON modes. A worker's call waits until you open the session again.
+- **Reading a secret asks you.** Files such as `.env`, private keys and `~/.aws/credentials` always come to you first, unless you allow them with a rule.
 - **Models see your commands.** If you turn one on, risky commands go to its provider. A chat model also gets your recent messages.
 
 The full list of what asks, and every setting, is in the [reference](docs/reference.md).
