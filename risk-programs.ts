@@ -648,34 +648,63 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
         target) => target !== "-"));
   return { files, dirs, ...(into === undefined ? {} : { into }) };
 }
-/** Programs that print what is in the files they are given. */
-const READERS = /^(?:cat|tac|nl|head|tail|less|more|bat|batcat|strings|base64|xxd|od|hexdump|cut|sort|uniq|paste|fold|rev|column|diff|[gmn]?awk|g?sed|jq|yq|[efz]?grep|rg|ag)$/;
-/** Readers whose first operand is a pattern or program, unless an option gave it. */
-const PATTERN_FIRST = /^(?:[gmn]?awk|g?sed|jq|yq|[efz]?grep|rg|ag)$/;
-/** The files `words` visibly reads out: a reader's operands, redirected input, a copy's sources and `git show rev:path`. */
+/** Options by their short letters and long names, as optionValues reads them. */
+type Options = readonly [string, readonly string[]];
+/**
+ * Programs that print what is in the files they are given. `pattern`: the first operand is a pattern or program, unless
+ * one of these options gave it. `files`: options whose value is a file it reads. `values`: options whose value is no file.
+ */
+const READERS: readonly { names: RegExp; pattern?: Options; files?: Options; values?: RegExp }[] = [
+  { names: /^[efz]?grep$/, pattern: ["ef", ["--regexp", "--file"]], files: ["f", ["--file", "--include"]], values: /^(?:-[ABCem]|--(?:regexp|exclude|exclude-dir|include))$/ },
+  // What `rg -g .env` searches is named by its glob.
+  { names: /^rg$/, pattern: ["ef", ["--regexp", "--file", "--files"]], files: ["fg", ["--file", "--glob", "--iglob"]], values: /^(?:-[ABCegmtT]|--(?:regexp|i?glob|type|type-not|max-count|context))$/ },
+  { names: /^ag$/, pattern: ["", []], values: /^-[ABCGm]$/ },
+  { names: /^g?sed$/, pattern: ["ef", ["--expression", "--file"]], files: ["f", ["--file"]], values: /^(?:-e|--expression)$/ },
+  { names: /^[gmn]?awk$/, pattern: ["efE", ["--source", "--file", "--exec"]], files: ["fE", ["--file", "--exec"]], values: /^(?:-[eFv]|--source)$/ },
+  { names: /^[jy]q$/, pattern: ["f", ["--from-file"]], files: ["f", ["--from-file"]] },
+  { names: /^(?:head|tail)$/, values: /^-[nc]$/ },
+  { names: /^sort$/, files: ["", ["--files0-from"]] },
+  { names: /^diff$/, files: ["", ["--from-file", "--to-file"]] },
+  { names: /^base64$/, files: ["i", ["--input"]] },
+  { names: /^(?:cat|tac|nl|less|more|bat|batcat|strings|xxd|od|hexdump|cut|uniq|paste|fold|rev|column|comm|join|fmt|pr|expand|unexpand|iconv|(?:g?z|bz|xz|zstd)cat)$/ },
+];
+/** The files a git command prints from, in each directory its `-C`, `--work-tree` and `--git-dir` may place them. */
+function gitReads(args: readonly string[]): string[] {
+  const within = (dir: string, path: string) => !dir || /^[/~$]/.test(path) ? path : `${dir}/${path}`;
+  const bases = [""];
+  let at = 0;
+  for (; args[at]?.startsWith("-"); at++) {
+    const [option, glued] = args[at].split(/=(.*)/s), value = GIT_VALUED.has(args[at]) ? args[++at] ?? "" : glued ?? "";
+    if (option === "-C") bases[0] = within(bases[0], value);
+    else if (option === "--work-tree") bases.push(within(bases[0], value));
+    else if (option === "--git-dir") bases.push(within(bases[0], value.replace(/(?:^|\/)\.git\/*$/, "") || "."));
+  }
+  const sub = args[at] ?? "", rest = args.slice(at + 1), dash = rest.indexOf("--");
+  const files = sub === "grep" ? readFiles(["grep", ...rest])
+    : /^(?:show|cat-file|blame|annotate|diff|difftool)$/.test(sub) ? rest.filter((arg) => !arg.startsWith("-"))
+    : /^(?:log|whatchanged|reflog)$/.test(sub) && dash >= 0 && rest.slice(0, dash).some((arg) => /^-[a-zA-Z]*[pu]/.test(arg) || names(arg, "--patch", "--patch-with-stat")) ? rest.slice(dash + 1) : [];
+  return files.flatMap((file) => bases.map((base) => within(base, file.slice(file.indexOf(":") + 1))));
+}
+/** The files `words` visibly reads out: a reader's operands and file options, redirected input, a copy's sources and what git prints. */
 export function readFiles(words: readonly string[]): string[] {
   const name = programOf(words), args = unredirected(words.slice(start(words) + 1)), input = stdinFrom(words);
   const files = input === undefined || input === SUBSTITUTED ? [] : [input];
-  const dash = args.indexOf("--");
-  // An option's value is no file; a pattern or program that is one would otherwise count.
-  const valued = /^(?:rg|ag)$/.test(name) ? /^(?:-[ABCgmtT]|--(?:i?glob|type|type-not|max-count|context))$/ : /awk$/.test(name) ? /^-[Fv]$/ : /grep$/.test(name) ? /^(?:-[ABCm]|--(?:exclude|exclude-dir|include))$/ : /^(?:head|tail)$/.test(name) ? /^-[nc]$/ : undefined;
-  const operands = args.filter((arg, index) => index > dash && dash >= 0 || (!arg.startsWith("-") && !valued?.test(args[index - 1] ?? "") && !(name === "jq" && args.slice(Math.max(0, index - 2), index).some((word) => /^--arg(?:json)?$/.test(word)))));
-  if (READERS.test(name)) {
+  const reader = READERS.find((item) => item.names.test(name));
+  if (reader) {
     // `sed -i` changes its files and prints nothing.
     if (/^g?sed$/.test(name) && args.some((arg) => /^-[a-zA-Z]*i/.test(arg) || names(arg, "--in-place"))) return files;
-    const given = args.some((arg) => /^-[a-zA-Z]*[ef]/.test(arg) || /^--(?:regexp|file|expression|from-file|files)(?:=|$)/.test(arg));
-    files.push(...(PATTERN_FIRST.test(name) && !given ? operands.slice(1) : operands));
-    // What `rg -g .env` searches is named by its glob.
-    if (/^(?:rg|ag)$/.test(name)) files.push(...optionValues(args, "g", ["--glob", "--iglob"]));
-    if (/grep$/.test(name)) files.push(...optionValues(args, "", ["--include"]));
+    const dash = args.indexOf("--"), [letters, longs] = reader.pattern ?? ["", []];
+    const operands = args.filter((arg, index) => index > dash && dash >= 0 || (!arg.startsWith("-") && !reader.values?.test(args[index - 1] ?? "") && !(name === "jq" && args.slice(Math.max(0, index - 2), index).some((word) => /^--arg(?:json)?$/.test(word)))));
+    const given = args.some((arg) => (/^-[a-zA-Z]/.test(arg) && [...letters].some((letter) => /^-[a-zA-Z]*/.exec(arg)![0].includes(letter))) || names(arg, ...longs));
+    files.push(...(reader.pattern && !given ? operands.slice(1) : operands));
+    if (reader.files) for (const short of reader.files[0] || " ") files.push(...optionValues(args, short.trim(), reader.files[1]));
   } else if (name === "cp") {
     const { dirs } = writtenBy(words), copied = copyOperands(name, args);
     files.push(...(dirs.length ? copied : copied.slice(0, -1)));
-  } else if (name === "git") {
-    const at = args.findIndex((arg) => /^(?:show|cat-file|blame|diff)$/.test(arg));
-    if (at >= 0) files.push(...args.slice(at + 1).filter((arg) => !arg.startsWith("-")).map((arg) => arg.slice(arg.indexOf(":") + 1)));
-  }
-  return files.filter((file) => file && !file.includes(XARGS_INPUT));
+  } else if (name === "dd") files.push(...args.filter((arg) => arg.startsWith("if=")).map((arg) => arg.slice(3)));
+  else if (name === "git") files.push(...gitReads(args));
+  // A glob that starts with ! leaves files out.
+  return files.filter((file) => file && !file.startsWith("!") && !file.includes(XARGS_INPUT));
 }
 /** tar's mode letters: the old-style first word (`cf`) and every cluster of short flags (`-v -cf`), but no archive name or value. */
 const tarModes = (args: readonly string[]) => args.filter((arg, index) => (index === 0 ? /^-?[a-zA-Z]+$/ : /^-[a-zA-Z]+$/).test(arg)).join("");

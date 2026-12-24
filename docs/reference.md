@@ -183,7 +183,7 @@ All other reasons may be cleared by a model, including pushes, publishing, your 
 
 ## MCP calls
 
-Only you answer a worker's MCP call. No model sees or clears it, also with `/guards always-ask models`.
+Only you answer a worker's MCP call. No model sees or clears it, also with `/guards always-ask models`. An `allow` in [your own rules](#your-own-rules) can answer it for good, for a server from your own `mcp.json`.
 
 A tool its server marks as read-only runs without asking, but only when the server is defined in `mcp.json` in your Pi agent folder (`~/.pi/agent`). A server that a project's `.pi/mcp.json` defines, or replaces under the same name, is always asked about. A project entry that only changes `enabled`, `exposure` or `toolExposure` of your server does not replace it.
 
@@ -216,23 +216,26 @@ Deny wins over ask, and ask over allow. The order in the file does not matter.
 | `bash(git push *)` | A shell command. `*` is any text, and a final ` *` also covers the command without arguments. Without `*` the whole command must be equal |
 | `edit(~/notes/**)` | Changing a file, with `edit` or `write` |
 | `read(~/.ssh/**)` | Reading a file, with `read`, `grep` or as an image |
-| `mcp__server__tool`, `mcp__server__*` | A tool of an MCP server. This is the only way a rule reaches your main session's MCP calls |
+| `mcp__server__tool`, `mcp__server__*` | A tool of an MCP server. The tool part is required. This is the only way a rule reaches your main session's MCP calls |
 
 In a path, `*` stays within one folder and `**` crosses folders. A path starts with `/` or `~/`, or is relative to the project. Links are followed.
 
-**Deny and ask are wide.** A `bash` rule holds when any command in the call matches, also behind `git -C`, `timeout`, `sudo`, `bash -c` or `&&`. `edit` and `read` rules also hold for files a shell command visibly changes or reads. A command too hidden to check, such as `$G push`, asks you when you have such rules.
+**Deny and ask are wide.** A `bash` rule holds when any command in the call matches, also behind `git -C`, `timeout`, `sudo`, `bash -c` or `&&`. `edit` and `read` rules also hold for files a shell command visibly changes or reads. A command too hidden to check, such as `$G push` or one with an unclosed quote, asks you when you have such rules. Operands are not guessed: a rule does not see a file or word that comes from a variable, a wildcard or the input, such as `cat "$f"`.
 
-**Allow is narrow.** Every flagged command in the call must match, as written. An allow never clears:
+**Allow is narrow.** It holds only for what you can read in the rule: every flagged command in the call must match, as written. An allow never clears:
 
 - an [always-ask reason](#always-ask-reasons)
-- a command that cannot be fully read: one with a variable, a wildcard, a `$(...)`, or text run by another program such as `bash -c`
+- a command that cannot be fully read: one with a variable, a wildcard, or text run by another program such as `bash -c`
+- a call that runs a substitution (`$(...)`) or sets a variable (`A=1 npm publish`, `export A=1`) anywhere
+- a call that writes to a computed path, or outside the project and the temp folders, unless an `edit` rule allows that file
+- the read of a [sensitive file](#sensitive-files), unless a `read` rule allows it. A `bash` rule is not enough
 - a shell command that changes a home config file, Pi's project settings or `.git`. Use an `edit` rule for those files
-- a change to a `pi-guards.json` that holds rules
+- a change to a `pi-guards.json` that holds rules, also through a link or in the file it links to
 - a call to an MCP server that a project defines or replaces
 
 **A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. An `allow` there has no effect, and you are told. Workers follow the rules of the project your session is open in, whatever folder they work in. A relative path then counts in both folders.
 
-**A mistake never loosens the guards.** You are told about every rule or file that cannot be read. If it might have denied something, every call asks until you fix it. A broken `allow` rule allows nothing.
+**A mistake never loosens the guards.** You are told about every rule or file that cannot be read, a rule over 500 characters included. If it might have denied something, every call asks until you fix it. A broken `allow` rule allows nothing.
 
 Rules are read when a session starts. `/guards off` turns them off too.
 

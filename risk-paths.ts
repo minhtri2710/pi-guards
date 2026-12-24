@@ -98,6 +98,11 @@ export const writesOutside = (written: string, cwd: Cwd) => {
     return !file.startsWith("/dev/") && existsSync(file) && !within(check.workspace, file) && !temp.some((root) => root !== sep && within(root, file)) && !inRepo(file);
   });
 };
+/** Whether a write to `written` surely stays in the workspace or a temp directory, a new file included; false when any of it is computed or unknown. */
+export const writesInside = (written: string, cwd: Cwd) => {
+  const { leads } = places(written, cwd), roots = [check.workspace, ...realRoots("/tmp", process.env.TMPDIR)].filter((root) => root && root !== sep);
+  return leads.length > 0 && leads.every((path) => roots.some((root) => withinFolded(root, path)));
+};
 /** True when `written` is an existing file or directory in any directory the command may run in; an unknown one holds none. */
 export const present = (written: string, cwd: Cwd) => cwd.some((dir) => { const path = opened(dir, written); return path !== "" && existsSync(path); });
 /** True when `written` is an existing directory in every directory the command may run in. */
@@ -141,8 +146,8 @@ const DEVICE = /^\/dev\/(?!null$|zero$|u?random$|std(?:in|out|err)$|tty\w*$|fd\/
 export const BUDGET = 2_000;
 /** One command the walk reached, behind wrappers and in nested scripts too, where it may run and why it was flagged. */
 export type Run = { words: readonly string[]; cwd: Cwd; reasons: readonly string[] };
-/** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, and `budget` the simple commands left to check. A /reload loads this file again, so a gate kept across it must see the same cell. */
-export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[], runs: [] as Run[] }));
+/** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, `budget` the simple commands left to check, `closed` whether every script in it has a clear end and `substituted` whether any runs a substitution. A /reload loads this file again, so a gate kept across it must see the same cell. */
+export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[], runs: [] as Run[], closed: true, substituted: false }));
 
 /**
  * One path a deletion command (rm, find -delete, rsync --delete) removes, as the guard itself resolves it, for the models that judge the command.
@@ -255,9 +260,13 @@ const WORKTREE = new RegExp(String.raw`(^|/)${CONFIG_DIR_NAME.replace(/\./g, "\\
 const namesMetadata = (path: string) => path.replace(WORKTREE, "$1").split("/").some(isMetadata);
 /** The settings file of pi-guards, in Pi's agent directory and in a project's `.pi`. */
 export const CONFIG_FILE = "pi-guards.json";
-/** Whether `path` is a file the guards read their rules from, wherever the workspace is. */
-export const isRulesFile = (path: string) => sameFile(basename(path), CONFIG_FILE)
-  && (sameFile(basename(dirname(path)), CONFIG_DIR_NAME) || [getAgentDir(), ...realRoots(getAgentDir())].some((dir) => sameFile(dirname(path), dir)));
+/** The rules files in use, as loadRules names them: any may be a link to a file of another name. */
+export const rulesFiles = processState("pi-guards.rules-files", () => ({ paths: [join(getAgentDir(), CONFIG_FILE)] }));
+const sameInode = (a: string, b: string) => { try { const one = statSync(a), other = statSync(b); return one.dev === other.dev && one.ino === other.ino; } catch { return false; } };
+/** Whether `path` is a file the guards read their rules from, wherever the workspace is: by its name, or as the file one in use leads to. */
+export const isRulesFile = (path: string) => (sameFile(basename(path), CONFIG_FILE)
+  && (sameFile(basename(dirname(path)), CONFIG_DIR_NAME) || [getAgentDir(), ...realRoots(getAgentDir())].some((dir) => sameFile(dirname(path), dir))))
+  || rulesFiles.paths.some((file) => [file, ...realRoots(file)].some((other) => sameFile(other, path)) || sameInode(file, path));
 const STARTUP_ITEM = new RegExp("^(?:LaunchAgents|LaunchDaemons|StartupItems)$", FOLDS ? "i" : "");
 const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.toLowerCase(), child.toLowerCase()) : within(parent, child);
 // /var/folders holds each user's temp and cache directories, not system files.
@@ -301,7 +310,10 @@ const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname
 export function fileRisk(tool: string, path: string, directory?: string): string | undefined {
   if (tool === "read" || tool === "grep") {
     const base = resolve(directory ?? process.cwd());
-    try { return readPaths(path, base).some((path) => sensitive(path, [base])) ? SENSITIVE_READ : undefined; } catch { return TOO_COMPLEX; }
+    let paths = [path];
+    // A malformed file URL opens nothing, or is taken as a plain path.
+    try { paths = readPaths(path, base); } catch { /* judged as spelled */ }
+    return paths.some((path) => sensitive(path, [base])) ? SENSITIVE_READ : undefined;
   }
   if (!FILE_TOOLS.has(tool) && tool !== "generate_image") return undefined;
   // Pi places a relative path in the directory as given, before any symlink in it is followed.

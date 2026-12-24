@@ -440,7 +440,9 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
   const command = text.replaceAll(LITERAL, "");
   const { commands, closed, complex } = lex(command, 0);
   const reasons: string[] = complex ? [TOO_COMPLEX] : [];
+  if (commands.some((item) => item.substituted)) check.substituted = true;
   if (!closed) {
+    check.closed = false;
     const words = command.split(/[\s;&|()`'"]+/).filter(Boolean);
     for (let index = 0; index < words.length; index++) reasons.push(...commandRisks(words.slice(index), [], false, cwd));
   }
@@ -517,6 +519,8 @@ function walk(command: string, directory?: string): { reasons: string[]; targets
   check.budget = BUDGET;
   check.targets = [];
   check.runs = [];
+  check.closed = true;
+  check.substituted = false;
   try {
     check.workspace = real(cwd[0]);
   } catch {
@@ -552,12 +556,10 @@ export function reasonsOf(command: string, directory?: string): string[] {
   try { return walk(command, directory).reasons; } catch (error) { if (error instanceof RangeError) return [TOO_COMPLEX]; throw error; }
 }
 
-/** Every command the walk reaches in `command`, for the permission rules; `closed` is false when the text has no clear end. */
-export function runsOf(command: string, directory?: string): { runs: readonly Run[]; reasons: readonly string[]; closed: boolean } {
-  try {
-    const { reasons } = walk(command, directory);
-    return { runs: check.runs, reasons, closed: lex(command, 0).closed };
-  } catch (error) { if (error instanceof RangeError) return { runs: check.runs, reasons: [TOO_COMPLEX], closed: false }; throw error; }
+/** Every command the walk reaches in `command`, for the permission rules; `closed` is false when any text it runs has no clear end, `substituted` true when any runs a substitution. */
+export function runsOf(command: string, directory?: string): { runs: readonly Run[]; reasons: readonly string[]; closed: boolean; substituted: boolean } {
+  const reasons = reasonsOf(command, directory);
+  return { runs: check.runs, reasons, closed: check.closed, substituted: check.substituted };
 }
 
 /** Programs whose first word after the name picks what they do (`git push`, `npm publish`): that word belongs to the key. */

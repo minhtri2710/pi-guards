@@ -4,11 +4,10 @@ import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { callOf, mcpServerOf } from "./calls.ts";
-import { codeRunner, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
-import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Run, isRulesFile, places, real, sensitive, writeRisks } from "./risk-paths.ts";
+import { GIT_VALUED, codeRunner, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
+import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Run, isRulesFile, normalized, places, real, rulesFiles, sensitive, writeRisks, writesInside } from "./risk-paths.ts";
 import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
-import { ASSIGNMENT, LITERAL, OUTPUT, baseName, computed, peel, start, stdinFrom, unredirected } from "./risk-shell.ts";
-import { GIT_VALUED } from "./risk-programs.ts";
+import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { runsOf } from "./risk.ts";
 
 type Kind = "bash" | "edit" | "read" | "mcp";
@@ -18,12 +17,15 @@ export type PermissionRules = { project: string; deny: readonly Rule[]; ask: rea
 export type Ruling = { kind: "deny" | "ask"; why: string } | { kind: "allow" };
 
 const LISTS = ["deny", "ask", "allow"] as const;
+/** Longest pattern read, so that none can stall Pi. */
+const MAX_PATTERN = 500;
 
 /** One rule, or why it cannot be read. */
 function parse(value: unknown, file: string): Rule | string {
   if (typeof value !== "string") return "it is not text";
   const text = value.trim();
-  if (/^mcp__[^\s()]+$/.test(text)) return { kind: "mcp", pattern: text, text, file };
+  if (text.length > MAX_PATTERN) return `it is longer than ${MAX_PATTERN} characters`;
+  if (/^mcp__[^\s()]+?__[^\s()]+$/.test(text)) return { kind: "mcp", pattern: text, text, file };
   const match = /^(bash|edit|read)\(([\s\S]*)\)$/.exec(text), pattern = match?.[2].trim().replace(/\s+/g, " ");
   if (!match || !pattern) return "a rule is bash(git push *), edit(~/notes/**), read(~/.ssh/**), mcp__server__tool or mcp__server__*";
   const kind = match[1] as Kind;
@@ -62,34 +64,49 @@ export function loadRules(project: string, agentDir = getAgentDir()): Permission
   // Pi run in the home directory may name one file twice; the user's own reading of it stands.
   const file = join(project, CONFIG_DIR_NAME, CONFIG_FILE);
   if (resolve(file) !== resolve(agentDir, CONFIG_FILE)) load(file, false);
+  rulesFiles.paths = [join(agentDir, CONFIG_FILE), file];
   return { project, ...lists, problems, doubts };
 }
 
-/** Whether `text` is `pattern`, where `*` stands for any text. Linear in both, so no pattern of a project can stall Pi. */
-export function wild(pattern: string, text: string): boolean {
-  let p = 0, t = 0, star = -1, mark = 0;
-  while (t < text.length) {
-    if (pattern[p] === "*") { star = p++; mark = t; }
-    else if (p < pattern.length && pattern[p] === text[t]) { p++; t++; }
-    else if (star >= 0) { p = star + 1; t = ++mark; }
-    else return false;
-  }
-  while (pattern[p] === "*") p++;
-  return p === pattern.length;
+/** Tells whether a text is `pattern`, where `*` stands for any text: each literal part is found once, left to right. */
+function matcher(pattern: string): (text: string) => boolean {
+  const parts = pattern.split("*"), first = parts.shift()!, last = parts.pop();
+  if (last === undefined) return (text) => text === pattern;
+  return (text) => {
+    const end = text.length - last.length;
+    if (end < first.length || !text.startsWith(first) || !text.endsWith(last)) return false;
+    let at = first.length;
+    for (const part of parts) {
+      const found = text.indexOf(part, at);
+      if (found < 0) return false;
+      at = found + part.length;
+    }
+    return at <= end;
+  };
 }
+export const wild = (pattern: string, text: string) => matcher(pattern)(text);
 /** As `wild`, by path parts: `*` stays within a part, `**` is any number of parts, none included. */
-function wildPath(pattern: string, path: string): boolean {
+export function wildPath(pattern: string, path: string): boolean {
+  // No system opens a longer path.
+  if (path.length > 4_096) return false;
   const fold = (value: string) => (FOLDS ? value.toLowerCase() : value).split("/").filter(Boolean);
-  const parts = fold(pattern), names = fold(path);
-  let reached = new Set([0]);
-  const skip = (from: Set<number>) => { for (const at of from) if (parts[at] === "**") from.add(at + 1); return from; };
-  reached = skip(reached);
-  for (const name of names) {
-    const next = new Set<number>();
-    for (const at of reached) { if (parts[at] === "**") next.add(at); else if (at < parts.length && wild(parts[at], name)) next.add(at + 1); }
-    reached = skip(next);
+  const names = fold(path), runs: ((name: string) => boolean)[][] = [[]];
+  for (const part of fold(pattern)) {
+    if (part === "**") runs.push([]);
+    else runs.at(-1)!.push(matcher(part));
   }
-  return reached.has(parts.length);
+  const fits = (run: typeof runs[number], at: number) => run.every((matches, index) => matches(names[at + index]));
+  const first = runs.shift()!, last = runs.pop();
+  if (last === undefined) return names.length === first.length && fits(first, 0);
+  const end = names.length - last.length;
+  if (end < first.length || !fits(first, 0) || !fits(last, end)) return false;
+  let at = first.length;
+  for (const run of runs) {
+    while (at + run.length <= end && !fits(run, at)) at++;
+    at += run.length;
+    if (at > end) return false;
+  }
+  return true;
 }
 /** The absolute patterns a path rule stands for: a relative one in the session's project and in the call's directory, each as spelled and with the links of its literal part followed. */
 function absolute(pattern: string, bases: readonly string[]): string[] {
@@ -106,18 +123,26 @@ function absolute(pattern: string, bases: readonly string[]): string[] {
 const plainWords = (words: readonly string[]) => unredirected(words.slice(start(words))).map((word) => word.replaceAll(LITERAL, ""));
 /** A pattern that ends in ` *` covers the command without arguments too. */
 const matchesText = (pattern: string, text: string) => wild(pattern, text) || (pattern.endsWith(" *") && wild(pattern.slice(0, -2), text));
-/** Every way to read `words` as a program and its arguments: under its plain name, and without the options before its subcommand. */
-function readings(words: readonly string[]): string[] {
-  const [program, ...args] = plainWords(words);
+/** Most options read past to find a command's subcommand. */
+const MAX_OPTIONS = 50;
+/** Every way to read `words` as a program and its arguments: under its plain name, without the options before its subcommand, and without the operands the walk adds for xargs. Undefined when there are too many. */
+function readings(words: readonly string[]): string[] | undefined {
+  const [program, ...given] = plainWords(words);
   if (program === undefined) return [];
-  const name = baseName(program), found = [[program, ...args], [name, ...args]];
-  if (name === "git") {
-    let at = 0;
-    while (args[at]?.startsWith("-")) at += GIT_VALUED.has(args[at]) ? 2 : 1;
-    found.push([name, ...args.slice(at)]);
-  } else {
-    // Which options take a value is not known here, so the word after one is read both ways.
-    for (let at = 1; at < args.length && (args[at - 1].startsWith("-") || args[at - 2]?.startsWith("-")); at++) found.push([name, ...args.slice(at)]);
+  const name = baseName(program), found: string[][] = [];
+  for (const args of given.at(-1) === XARGS_INPUT && given.at(-2) === XARGS_INPUT ? [given, given.slice(0, -2)] : [given]) {
+    found.push([program, ...args], [name, ...args]);
+    if (name === "git") {
+      let at = 0;
+      while (args[at]?.startsWith("-")) at += GIT_VALUED.has(args[at]) ? 2 : 1;
+      found.push([name, ...args.slice(at)]);
+    } else {
+      // Which options take a value is not known here, so the word after one is read both ways.
+      for (let at = 1; at < args.length && (args[at - 1].startsWith("-") || args[at - 2]?.startsWith("-")); at++) {
+        if (at > MAX_OPTIONS) return undefined;
+        found.push([name, ...args.slice(at)]);
+      }
+    }
   }
   return found.map((item) => item.join(" "));
 }
@@ -125,23 +150,32 @@ function readings(words: readonly string[]): string[] {
 /** Reasons no bash rule clears: a person's alone, text that cannot be fully read, and changes to config that steers later runs, the rules files among them. */
 const NEVER: ReadonlySet<string> = new Set([...ALWAYS_ASK, TOO_COMPLEX, HIDDEN_IN_EXPANSION, VARIABLE_RUNS_CODE, TEXT_INTO_SHELL, HOME_CONFIG, METADATA_REASON]);
 
-/** Whether an allow rule covers `run`, a flagged command: read whole, as written, and writing nowhere else. */
-function covered(run: Run, rules: readonly Rule[], readable: (path: string, run: Run) => boolean): boolean {
+/** What an allow may let through of a call's files: a sensitive one read, and one written. */
+type Reach = { reads(path: string, run: Run): boolean; writes(path: string, run: Run): boolean };
+/** A redirect to an open stream, which names no file. */
+const DUPLICATE = /^\d*>&(?:\d+-?|-)$/;
+/** Whether a command beside or under an allowed one does nothing the rule does not show: it writes only where `reach` lets it and sets no variable another may read. */
+function plain(run: Run, reach: Reach): boolean {
+  if (run.words.slice(0, start(run.words)).some((word) => ASSIGNMENT.test(word)) || /^(?:export|declare|typeset)$/.test(programOf(run.words))) return false;
+  const { files, dirs } = writtenBy(run.words.filter((word) => !DUPLICATE.test(word)));
+  return [...files, ...dirs, ...(peel(run.words)?.writes ?? []).map(({ target }) => target)].every((path) => reach.writes(path, run));
+}
+/** Whether an allow rule covers `run`, a flagged command read whole, as written. A sensitive file it reads needs a read rule of its own. */
+function covered(run: Run, rules: readonly Rule[], reach: Reach): boolean {
   const peeled = peel(run.words);
   if (!peeled || peeled.hidden || peeled.xargs || peeled.scripts.length || peeled.writes.length || peeled.chdir.length) return false;
   if (codeRunner(run.words)) return false;
+  if (run.reasons.includes(SENSITIVE_READ)) {
+    // Peeling drops the wrapper's input redirect.
+    const input = stdinFrom(run.words), secrets = readFiles([...peeled.words, ...(input === undefined ? [] : [`<${input}`])]).filter((path) => sensitive(path, run.cwd));
+    if (!secrets.length || !secrets.every((path) => reach.reads(path, run))) return false;
+    if (run.reasons.every((reason) => reason === SENSITIVE_READ)) return true;
+  }
   const words = plainWords(peeled.words);
-  // A read rule for each sensitive file covers a command that is flagged for nothing else.
-  if (run.reasons.every((reason) => reason === SENSITIVE_READ) && readFiles([...peeled.words, ...redirected(run.words)]).filter((path) => sensitive(path, run.cwd)).every((path) => readable(path, run))) return true;
-  if (!words.length || words.some(computed) || runnerTails(baseName(words[0]), words.slice(1)).length) return false;
-  const redirects = run.words.flatMap((word, index) => { const output = OUTPUT.exec(word); return output ? [output[1] || (run.words[index + 1] ?? "")] : []; });
-  if (redirects.some((target) => writeRisks(target, run.cwd).length > 0)) return false;
+  if (!words.length || run.words.some(computed) || runnerTails(baseName(words[0]), words.slice(1)).length) return false;
   const text = words.join(" ");
   return rules.some((rule) => rule.kind === "bash" && matchesText(rule.pattern, text));
 }
-
-/** The input redirects of `words`, which peeling its wrappers drops. */
-const redirected = (words: readonly string[]) => { const input = stdinFrom(words); return input === undefined ? [] : [`<${input}`]; };
 
 /** The files `words` visibly changes. */
 const changed = (words: readonly string[]) => {
@@ -161,7 +195,7 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const here = resolve(cwd ?? process.cwd()), bases = [...new Set([rules.project, here])];
   const walks = call.shell ? call.shell.texts.flatMap((text) => call.shell!.dirs.map((dir) => runsOf(text, dir))) : [];
   const runs = walks.flatMap((walk) => walk.runs);
-  let unread = walks.some((walk) => walk.reasons.some((item) => item === TOO_COMPLEX || item === HIDDEN_IN_EXPANSION));
+  let unread = walks.some((walk) => !walk.closed || walk.reasons.some((item) => item === TOO_COMPLEX || item === HIDDEN_IN_EXPANSION));
   /** Each file as spelled, and where it leads: both count against a call, only the second for it. */
   type File = { spelled: readonly string[]; leads: readonly string[] };
   const opened = (list: () => readonly string[]): File[] => {
@@ -170,7 +204,7 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const shellFiles = (named: (words: readonly string[]) => readonly string[]) => runs.flatMap((run) => named(run.words).map((path): File => places(path, run.cwd)));
   const edits = call.edit === undefined ? shellFiles(changed) : opened(() => tool === "write" ? [writtenPath(call.edit!, here)] : readPaths(call.edit!, here));
   const reads = call.reads ? opened(() => call.reads!.flatMap((path) => readPaths(path, here))) : shellFiles(readFiles);
-  const said = call.shell ? runs.flatMap((run) => readings(run.words)) : [];
+  const said = runs.flatMap((run) => { const texts = readings(run.words); unread ||= !texts; return texts ?? []; });
   const names = (rule: Rule, path: string) => absolute(rule.pattern, bases).some((pattern) => wildPath(pattern, path));
   const hits = (rule: Rule) => rule.kind === "mcp" ? call.mcp === true && wild(rule.pattern, tool)
     : rule.kind === "bash" ? said.some((text) => matchesText(rule.pattern, text))
@@ -186,10 +220,14 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
 
   if (reason !== undefined && ALWAYS_ASK.has(reason)) return undefined;
   const allows = (kind: Kind, { leads }: File) => leads.length > 0 && leads.every((path) => allow.some((rule) => rule.kind === kind && names(rule, path)));
+  const reach: Reach = {
+    reads: (path, run) => allows("read", places(path, run.cwd)),
+    writes: (path, run) => /^\/dev\/(?:null|stdout|stderr|tty)$/.test(normalized(path)) || (writesInside(path, run.cwd) && !writeRisks(path, run.cwd).length) || allows("edit", places(path, run.cwd)),
+  };
   const server = call.mcp && mcpServerOf(tool);
   const allowed = call.mcp ? !!server && server.server.project === undefined && allow.some(hits)
-    : call.edit !== undefined ? !unread && edits.every((file) => allows("edit", file) && !file.leads.some(isRulesFile))
+    : call.edit !== undefined ? !unread && edits.every((file) => allows("edit", file) && ![...file.spelled, ...file.leads].some(isRulesFile))
     : call.reads ? !unread && reads.length > 0 && reads.every((file) => allows("read", file))
-    : reason !== undefined && walks.every((walk) => walk.closed && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => !run.reasons.length || covered(run, allow, (path) => allows("read", places(path, run.cwd)))));
+    : reason !== undefined && walks.every((walk) => walk.closed && !walk.substituted && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => plain(run, reach) && (!run.reasons.length || covered(run, allow, reach))));
   return allowed ? { kind: "allow" } : undefined;
 }
