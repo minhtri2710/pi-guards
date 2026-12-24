@@ -76,7 +76,6 @@ const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", 
 // `+=` appends, and is an assignment prefix as `=` is.
 export const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 export const REDIRECT = /^(?:\d*|&)[<>]/;
-const EMPTY_PARENS = /\(\s*\)/y;
 /** Marks a word holding a substitution's output, which nobody can read before it runs. */
 export const SUBSTITUTED = "$()";
 /** Marks a word that only looks like a redirect because of quoting (`'>~/.bashrc'`), so it stays data. */
@@ -88,7 +87,7 @@ export const OUTPUT = /^(?:\d*|&)(?:>>?(?:&[|!]?|[|!])?|<>)(.*)$/;
  * Splits shell text into simple commands, at `; & | ( )`, newlines, `$(...)`, `<(...)` and backticks. Quotes and heredoc
  * bodies become words or bodies of their command, never commands; substitutions inside double quotes and unquoted
  * heredocs still run, so they are commands of their own, and the word holding one reads `$()`. `closed` is false when
- * a quote, substitution or heredoc never ends, `defines` true when it defines a function (`name() ...`).
+ * a quote, substitution or heredoc never ends, `defines` true when it may define a function: a `(` follows a word.
  */
 export function lex(s: string, from: number, until?: ")", spans?: [number, number][]): { commands: Command[]; end: number; closed: boolean; complex: boolean; defines: boolean } {
   const commands: Command[] = [], nested: Command[] = [];
@@ -338,7 +337,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     // zsh's `>!` and `>&!` write over a file as `>|` does; `!` ends no word, so only the redirect word is checked here.
     else if (c === "!" && word !== undefined && !literal && /^(?:\d*|&)>>?&?$/.test(word)) word += c;
     else if (c === "|") { const pipe = s[i + 1] !== "|"; if (s[i + 1] === "|" || s[i + 1] === "&") i++; endCommand(pipe); }
-    else if (c === "(") { if (word !== undefined || words.length) { EMPTY_PARENS.lastIndex = i; defines ||= EMPTY_PARENS.test(s); } depth++; const reads: boolean = piped && !words.length && word === undefined; endCommand(); groups.push(reads); piped = piped || reads || grouped(); }
+    else if (c === "(") { defines ||= word !== undefined || !atStart(); depth++; const reads: boolean = piped && !words.length && word === undefined; endCommand(); groups.push(reads); piped = piped || reads || grouped(); }
     else if (c === ")") { depth = Math.max(0, depth - 1); endCommand(); groups.pop(); piped = grouped(); }
     else if (c === ";" || c === "&") {
       const open = cases.at(-1), next = c === ";" && /[;&]/.test(s[i + 1] ?? "") && open?.depth === depth && open.head < 0;

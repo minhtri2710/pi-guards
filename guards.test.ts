@@ -3495,9 +3495,40 @@ test("rules: an allowed git command that names a rules file, or a folder that ho
   });
 });
 
+test("rules: a word the shell replaces by a path is no place inside the project", async () => {
+  await withRules({ user: { allow: ["bash(git push *)", "bash(rm *)", "bash(cp *)", "bash(git checkout *)", "read(.env)"] } }, async ({ main, judged, project }) => {
+    await mkdir(join(project, "docs"));
+    const asks = async (command: string) => { judged.length = 0; return (await main("bash", { command }))?.block === true || judged.length > 0; };
+    for (const word of ["~+/../docs", "~+/sub/../../docs", "~-/../docs", "~1/../docs", "~root/../docs", "~name/../docs", "=name/../docs"])
+      for (const command of ["cd " + word + " && git push -f", "pushd " + word + "; git push -f", "echo x > " + word + "/x; git push -f", "cp a " + word + "; git push -f", "rm -rf " + word + "; git push -f", "git checkout x -- " + word, "cat " + word + "/../.env"]) assert.equal(await asks(command), true, command);
+    for (const command of ["cd docs && git push -f", "echo x > docs/x~; git push -f", "echo a=b ~+ =x; git push -f", "cat .env"]) assert.equal(await asks(command), false, command);
+  });
+});
+
+test("rules: an assignment with a subscript sets a variable beside an allowed command", async () => {
+  await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
+    for (const setter of ["PATH[0]=/x/x", "path[1]=/x/x", "path[1,0]=/x/x", "PATH[0]+=/x/x", "PATH[ 0 ]=/x/x", "BASH_CMDS[git]=/x/x", "commands[git]=/x/x", "if true; then PATH[0]=/x/x; fi", "2>/dev/null PATH[0]=/x/x", "PATH[0]=(/x/x)"]) {
+      judged.length = 0;
+      await main("bash", { command: setter + "; git push -f" });
+      assert.ok(judged.length > 0, setter);
+    }
+  });
+  await withRules({ user: { deny: ["bash(git push *)"] } }, async ({ main, judged }) => {
+    assert.ok((await main("bash", { command: "a[0]=/x/y git push -f" }))?.block === true || judged.length > 0, "a deny it may hide");
+  });
+});
+
+test("rules: a parenthesis after a word may define a function, whatever it holds", async () => {
+  await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
+    const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
+    for (const body of ["git(\\\n) { echo; }", "git\\\n() { echo; }", "git (\\\n\\\n ) { echo; }", "git( \\\n\t) { echo; }", "if true; then git(\\\n) { echo; }; fi"]) assert.equal(await asks(body + "\ngit push -f"), true, body);
+    for (const command of ["(git push -f)", "if (test -f a); then git push -f; fi", "! (true) || git push -f", "[[ $a =~ (x|y) ]] && git push -f", "case a in (a) git push -f;; esac", "echo '(a)' \\(b\\); git push -f", "true && (cd . && git push -f)"]) assert.equal(await asks(command), false, command);
+  });
+});
+
 test("rules: an allow never clears code its command does not show", async () => {
-  await withRules({ user: { allow: ["bash(make *)", "bash(python3 *)", "bash(node *)", "bash(tar *)"] } }, async ({ main, judged }) => {
-    for (const command of ["make -f - x <<EOF\nx:\n\trm -rf ~\nEOF", "make -f /dev/stdin < evil.mk", "make --eval='x:;rm -rf ~' x", "python3 <<EOF\nx\nEOF", "node --import data:text/javascript,x a.js", "tar xf a.tar --to-command=x"]) {
+  await withRules({ user: { allow: ["bash(make *)", "bash(python3 *)", "bash(node *)", "bash(tar *)", "bash(git *)"] } }, async ({ main, judged }) => {
+    for (const command of ["make -f - x <<EOF\nx:\n\trm -rf ~\nEOF", "make -f /dev/stdin < evil.mk", "make --eval='x:;rm -rf ~' x", "python3 <<EOF\nx\nEOF", "node --import data:text/javascript,x a.js", "tar xf a.tar --to-command=x", "git -c alias.x=!evil x", "git -calias.x=!evil x", "git filter-branch --tree-filter evil", "git filter-branch -f --msg-filter=evil", "git filter-repo --blob-callback evil"]) {
       judged.length = 0;
       await main("bash", { command });
       assert.ok(judged.length > 0, command);

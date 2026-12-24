@@ -188,11 +188,13 @@ function inert(name: string, args: readonly string[], run: Run, reach: Reach): b
 /** The parameter expansions that only read. Any other (`${x:=1}`, `${a[i=1]}`, `${x@P}`) and arithmetic may set a variable or run its value. */
 const READING = /\$\{#?\w+(?::?[-+?][^=[\]@$`{}]*|:\d+(?::\d+)?|(?:##?|%%?|\/\/?)[^=[\]@$`{}]*)?\}/g;
 const onlyReads = (text: string) => !/\$(?:\{|\(\(|\[)/.test(text.replaceAll("\\\n", "").replace(READING, ""));
+/** Whether `name[0]=x` stands where the program would: ASSIGNMENT leaves it out, so what follows it is not read as the command it is. */
+const subscripted = (words: readonly string[]) => /^[A-Za-z_]\w*\[/.test(words[start(words)] ?? "");
 /** Whether a command beside or under an allowed one does nothing the rule does not show: it writes only where `reach` lets it and leaves the shell as it is. */
 function plain(run: Run, reach: Reach): boolean {
   const { words } = run;
   // `{name}>file` sets `name`, wherever it stands.
-  if (words.slice(0, start(words)).some((word) => ASSIGNMENT.test(word) || word === "function" || word === "coproc") || words.some((word) => /^\{\w+\}$/.test(word))) return false;
+  if (subscripted(words) || words.slice(0, start(words)).some((word) => ASSIGNMENT.test(word) || word === "function" || word === "coproc") || words.some((word) => /^\{\w+\}$/.test(word))) return false;
   const [program = "", ...args] = plainWords(words);
   return inert(baseName(program), args, run, reach)
     && [...changed(words.filter((word) => !DUPLICATE.test(word))), ...(peel(words)?.writes ?? []).map(({ target }) => target)].every((path) => reach.writes(path, run))
@@ -245,7 +247,7 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const shellFiles = (named: (words: readonly string[]) => readonly string[]) => runs.flatMap((run) => named(run.words).map((path): File => places(path, run.cwd)));
   const edits = call.edit === undefined ? shellFiles(changed) : opened(() => tool === "write" ? [writtenPath(call.edit!, here)] : readPaths(call.edit!, here));
   const reads = call.reads ? opened(() => call.reads!.flatMap((path) => readPaths(path, here))) : shellFiles(readFiles);
-  const said = runs.flatMap((run) => { const texts = readings(run.words); unread ||= !texts; return texts ?? []; });
+  const said = runs.flatMap((run) => { const texts = readings(run.words); unread ||= !texts || subscripted(run.words); return texts ?? []; });
   // Each pattern is followed and each path split once, however many of the other there are.
   const patterns = new Map<Rule, ReturnType<typeof pathMatcher>[]>(), split = new Map<string, readonly string[] | undefined>();
   const names = (rule: Rule, path: string) => {

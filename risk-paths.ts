@@ -12,8 +12,10 @@ import { XARGS_INPUT, computed } from "./risk-shell.ts";
  * show, and "" for one computed from an expansion.
  */
 export type Cwd = readonly string[];
+/** A word the shell replaces by a path the text does not show: `~+`, `~-`, `~1`, `~user`, zsh's `~name` and `=program`. Quoted, it is a name like any other. */
+const elsewhere = (word: string) => /^(?:~[^/]|=.)/.test(word);
 /** `cwd` moved to `target`, as `cd` and `env -C` do. */
-export const moved = (cwd: Cwd, target: string): Cwd => computed(target) ? [""] : cwd.map((dir) => dir && resolve(dir, target.replace(/^~(?=\/|$)/, process.env.HOME ?? "~")));
+export const moved = (cwd: Cwd, target: string): Cwd => computed(target) ? [""] : [...(elsewhere(target) ? [""] : []), ...cwd.map((dir) => dir && resolve(dir, target.replace(/^~(?=\/|$)/, process.env.HOME ?? "~")))];
 /**
  * A write to a disk device, with a relative target resolved where the command runs. In an unknown directory a relative
  * target counts when it is named like a disk.
@@ -210,7 +212,7 @@ export function places(written: string, cwd: Cwd): { spelled: string[]; leads: s
   const target = normalized(written), whole = target.startsWith("/");
   const spelled = whole ? [target] : cwd.flatMap((dir) => dir && target ? [resolve(dir, target)] : []);
   const leads = linked(written, cwd);
-  return { spelled, leads: !computed(target) && leads.length === cwd.length ? leads : [] };
+  return { spelled, leads: !computed(target) && !elsewhere(written) && leads.length === cwd.length ? leads : [] };
 }
 const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:(?:mcp-)?auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
 const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;

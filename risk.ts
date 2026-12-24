@@ -75,11 +75,13 @@ function configRisk(args: readonly string[], cwd: Cwd): string[] {
 }
 
 function gitRisk(args: readonly string[], cwd: Cwd): string[] {
-  let index = 0, config = false, repo = cwd;
+  let index = 0, config = false, code = false, repo = cwd;
   while (index < args.length && args[index].startsWith("-")) {
     const arg = args[index];
     // `-c key=value`, `-ckey=value`, `--config-env` and `--exec-path=dir` set what git runs.
     config ||= /^-c/.test(arg) || /^--config-env(?:=|$)/.test(arg) || /^--exec-path=/.test(arg);
+    // An alias that starts with `!` is a shell command.
+    code ||= /^-c\s*alias\.[^=]*=\s*!/i.test(arg === "-c" ? arg + (args[index + 1] ?? "") : arg);
     // Each `-C` moves git, a relative one from the last.
     if (arg === "-C") repo = moved(repo, args[index + 1] ?? "");
     index += GIT_VALUED.has(arg) ? 2 : 1;
@@ -88,7 +90,8 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   if (sub === undefined) return config ? ["git with inline config"] : [];
   if (computed(sub)) return [HIDDEN_IN_EXPANSION];
   // Settings such as `core.sshCommand`, `core.pager` or an alias run commands of their own.
-  const inline = config ? ["git with inline config"] : [];
+  code ||= /^filter-(?:branch|repo)$/.test(sub) && rest.some((arg) => /^--(?:setup$|(?:env|tree|index|parent|msg|commit|tag-name)-filter|[\w-]+-callback)/.test(arg));
+  const inline = [...(config ? ["git with inline config"] : []), ...(code ? [INLINE_CODE] : [])];
   // `submodule foreach` runs its text as a script in each submodule; `bisect run` runs its command.
   const foreach = sub === "submodule" ? rest.indexOf("foreach") : -1;
   if (foreach >= 0) { const script = rest.slice(foreach + 1); while (script[0]?.startsWith("-")) script.shift(); return [...inline, ...risks(script.join(" "), cwd)]; }
@@ -123,7 +126,7 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   if (sub === "push" && (forced || flags.includes("d") || named("--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune") || rest.some((arg) => /^[+:]/.test(arg)))) return [PUSH];
   if (sub === "config") return configRisk(rest, cwd);
   if (/^(?:filter-branch|filter-repo|prune|prune-packed|fast-import|unpack-objects|update-ref)$/.test(sub)
-    || (sub === "symbolic-ref" && (flags.includes("d") || named("--delete")))) return ["history-changing git command"];
+    || (sub === "symbolic-ref" && (flags.includes("d") || named("--delete")))) return ["history-changing git command", ...inline];
   if (/^(?:send-pack|http-push|send-email)$/.test(sub)) return [PUBLISH];
   const separator = rest.indexOf("--");
   const checkoutArgs = separator < 0 ? rest : rest.slice(0, separator);
@@ -562,7 +565,7 @@ export function reasonsOf(command: string, directory?: string): string[] {
   try { return walk(command, directory).reasons; } catch (error) { if (error instanceof RangeError) return [TOO_COMPLEX]; throw error; }
 }
 
-/** Every command the walk reaches in `command`, for the permission rules; `closed` is false when any text it runs has no clear end, `substituted` and `defines` true when any runs a substitution or defines a function. */
+/** Every command the walk reaches in `command`, for the permission rules; `closed` is false when any text it runs has no clear end, `substituted` and `defines` true when any runs a substitution or may define a function. */
 export function runsOf(command: string, directory?: string): { runs: readonly Run[]; reasons: readonly string[]; closed: boolean; substituted: boolean; defines: boolean } {
   const reasons = reasonsOf(command, directory);
   return { runs: check.runs, reasons, closed: check.closed, substituted: check.substituted, defines: check.defines };
