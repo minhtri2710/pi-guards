@@ -66,6 +66,8 @@ export const ApprovalDecision: SignalToken<Decision> = defineSignal(APPROVAL_SIG
 const REQUEST_MEMO = "guards.approval.request.";
 const VERDICT_MEMO = "guards.approval.verdict.";
 const AGENT_MEMO = "guards.approval.agent.";
+/** The key an MCP call first asked with. */
+const MCP_KEY_MEMO = "guards.approval.mcp-key";
 /** How many of a worker's latest entries are read for what it was asked to do. */
 const INTENT_ENTRIES = 200;
 
@@ -104,6 +106,9 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           const reason = ruling?.why ?? found!.reason;
           // An answer about an MCP call holds for the server as it was defined then, not for another under its name.
           const key = createHash("sha256").update(server ? `${server.server.fingerprint}\n${command}` : command).digest("hex").slice(0, 32);
+          // A host answers by task, so a task that asked again could get an answer meant for its first question: it ends instead, and a repeated call is a new task.
+          if (server && await api.memo<string>(MCP_KEY_MEMO, key, context) !== key)
+            return current.off?.() ? undefined : { block: `The definition of the MCP server of ${call.name} changed while this call waited for a person, so the call did not run. Call it again to ask about the server as it is now.` };
           const once = `${api.conversationId}:${key}`;
           // What judged the call before a person did, read back from its memos once the person has answered.
           const logOutcome = async (outcome: CalibrationInput["outcome"]) => {

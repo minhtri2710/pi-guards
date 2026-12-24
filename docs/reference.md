@@ -187,7 +187,7 @@ Only you answer a worker's MCP call. No model sees or clears it, also with `/gua
 
 A tool its server marks as read-only runs without asking, but only when the server is defined in `mcp.json` in your Pi agent folder (`~/.pi/agent`). A server that a project's `.pi/mcp.json` defines, or replaces under the same name, is always asked about. A project entry that only changes `enabled`, `exposure` or `toolExposure` of your server does not replace it.
 
-Your answer holds for the server as it is defined when you give it. If its definition in `mcp.json` changes while a call waits, the old answer does not count. The waiting call usually ends while the new server connects, and you are asked again when the worker repeats it. A call to a server that is not connected does not run and asks nothing.
+Your answer holds for the server as it is defined when you give it. If its definition in `mcp.json` changes while a call waits, the old answer does not count. The waiting call ends without running, and you are asked again when the worker repeats it. A call to a server that is not connected does not run and asks nothing.
 
 ## Your own rules
 

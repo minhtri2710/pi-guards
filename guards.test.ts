@@ -847,25 +847,29 @@ test("approving one MCP call does not approve another whose arguments differ onl
   await harness.close(C);
 });
 
-test("an answer to an MCP call holds only for the server as defined when it was asked, and none runs without one", async () => {
-  const park = async () => {
-    const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [call("mcp__docs__lookup", { query: "q" }), fauxAssistantMessage("done")]);
-    const conversation = await worker(), submission = await conversation.submit({ type: "input", content: "go" }, C);
-    return { harness, id: conversation.id, submission, asked: await nextAsked(harness) };
-  };
+test("an MCP call asks about one server definition only: once it changes the call ends, and none runs without a server", async () => {
   const nextAsked = async (harness: Harness, not?: string) => {
     let parked;
     while (!(parked = (await parkedIn(harness)).find((item) => item.key !== not))) await new Promise((resolve) => setTimeout(resolve, 5));
     return parked;
   };
+  const park = async (repeats = 1) => {
+    const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk })), [...Array.from({ length: repeats }, () => call("mcp__docs__lookup", { query: "q" })), fauxAssistantMessage("done")]);
+    const conversation = await worker(), submission = await conversation.submit({ type: "input", content: "go" }, C);
+    return { harness, id: conversation.id, submission, asked: await nextAsked(harness) };
+  };
   mcpRan.length = 0;
   serveDocs({ fingerprint: "first" });
-  const { harness, asked, submission } = await park();
+  const { harness, id, asked, submission } = await park(2);
   try {
     serveDocs({ fingerprint: "second" });
     assert.equal(await decide(harness, ApprovalDecision, asked, true), "delivered");
     const again = await nextAsked(harness, asked.key);
-    assert.deepEqual([again.taskId, again.command, mcpRan], [asked.taskId, asked.command, []], "the same call asks again and shows no fingerprint");
+    assert.notEqual(again.taskId, asked.taskId, "only the repeated call, a new task, asks again");
+    assert.equal(again.command, asked.command, "no fingerprint is shown");
+    assert.match(await answerOf(harness, id), /changed while this call waited/);
+    assert.notEqual(await decide(harness, ApprovalDecision, asked, true), "delivered", "the old question takes no more answers");
+    assert.deepEqual([mcpRan, (await parkedIn(harness)).map((item) => item.taskId)], [[], [again.taskId]]);
     assert.equal(await decide(harness, ApprovalDecision, again, true), "delivered");
     await submission.wait(C);
     assert.deepEqual(mcpRan.splice(0), ["q"]);
