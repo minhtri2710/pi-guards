@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, SECRET_UPLOAD, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, MAY_DEPLOY, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
-import { BUDGET, type Cwd, FOLDS, type Target, addTarget, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real,
+import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   DELETING_STDIN,
@@ -188,7 +188,6 @@ function packageRisks(name: string, args: readonly string[], cwd: Cwd): string[]
 
 /** A copy operand on another machine: `host:path`, `user@host:path` or an rsync:// or scp:// URL. */
 const REMOTE_OPERAND = /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/;
-/** Programs that remove, move, truncate or change the mode or owner of the files they name; a mode or owner operand is never a path that exists. */
 const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
 const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
 const secretFile = (file: string) => SECRET_FILE.test(file) || SECRET_DIRECTORY.test(file) || /^\/proc\/self\/environ$/.test(file);
@@ -210,9 +209,14 @@ function uploadsSecret(name: string, args: readonly string[], input: boolean) {
     || forms.some((value) => value.split(/=[@<]/)[1]?.split(";")[0].split(",").some(secretFile));
 }
 
-const FILE_CHANGERS = /^(?:rm|rmdir|unlink|truncate|shred|chmod|chown|chgrp|mv)$/;
-/** Every reason `words` needs a person; the caller takes the hardest. */
+/** Every reason `words` needs a person; the caller takes the hardest. Each command is recorded with its own, for the permission rules. */
 function commandRisks(words: readonly string[], bodies: readonly string[], piped: boolean, cwd: Cwd): string[] {
+  const at = check.runs.push({ words, cwd, reasons: [] }) - 1;
+  const reasons = programRisks(words, bodies, piped, cwd);
+  check.runs[at] = { words, cwd, reasons };
+  return reasons;
+}
+function programRisks(words: readonly string[], bodies: readonly string[], piped: boolean, cwd: Cwd): string[] {
   const name = programOf(words), at = start(words);
   // Redirects are not arguments: `cp evil ~/.bashrc 2> /dev/null` copies to ~/.bashrc. A here-string is input.
   const args = unredirected(words.slice(at + 1)), heredocs = [...bodies, ...hereStrings(words)];
@@ -342,6 +346,8 @@ function commandRisks(words: readonly string[], bodies: readonly string[], piped
             /dir$/.test(args[index]) ? [""] : cwd
       )); }
   }
+  // What these run is already a person's to answer; it is walked for the permission rules, which may forbid it.
+  if (/^(?:sudo|doas|pkexec|run0)$/.test(name)) for (let index = 0; index < args.length; index++) commandRisks(args.slice(index), [], false, [...cwd, ""]);
   const interpreter = interpreterOf(name);
   // Code on the command line, in a heredoc or from the input, or a script nobody can read first (`<(...)`, a found path).
   // Only the interpreter's own options hand it code; words after the script are the script's (`python3 a.py -c x`).
@@ -504,6 +510,7 @@ function walk(command: string, directory?: string): { reasons: string[]; targets
   const cwd: Cwd = [resolve(directory ?? process.cwd())];
   check.budget = BUDGET;
   check.targets = [];
+  check.runs = [];
   try {
     check.workspace = real(cwd[0]);
   } catch {
@@ -537,6 +544,14 @@ export function riskOf(command: string, directory?: string): string | undefined 
 export function reasonsOf(command: string, directory?: string): string[] {
   // Nesting deep enough to exhaust the stack is too complex to check, never a pass.
   try { return walk(command, directory).reasons; } catch (error) { if (error instanceof RangeError) return [TOO_COMPLEX]; throw error; }
+}
+
+/** Every command the walk reaches in `command`, for the permission rules; `closed` is false when the text has no clear end. */
+export function runsOf(command: string, directory?: string): { runs: readonly Run[]; reasons: readonly string[]; closed: boolean } {
+  try {
+    const { reasons } = walk(command, directory);
+    return { runs: check.runs, reasons, closed: lex(command, 0).closed };
+  } catch (error) { if (error instanceof RangeError) return { runs: check.runs, reasons: [TOO_COMPLEX], closed: false }; throw error; }
 }
 
 /** Programs whose first word after the name picks what they do (`git push`, `npm publish`): that word belongs to the key. */

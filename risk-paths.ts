@@ -1,7 +1,7 @@
 /** Where a command writes or deletes: workspace, temp, home, system and metadata paths, and the per-check state riskOf keeps. */
 import { existsSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
-import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SYSTEM_FILE, TOO_COMPLEX, strongest } from "./risk-reasons.ts";
@@ -68,7 +68,7 @@ export function writesProtected(written: string, cwd: Cwd): string[] {
   const reasons: string[] = [];
   // Only the part the command names: a project that lives under a dot directory is not metadata itself.
   // A relative target after `cd .git` is named by the directory it resolves to; the workspace itself is no metadata.
-  if (namesMetadata(target) || paths.some((path) => namesMetadata(within(check.workspace, path) ? path.slice(check.workspace.length) : path))) reasons.push(METADATA_REASON);
+  if (namesMetadata(target) || paths.some((path) => isRulesFile(path) || namesMetadata(within(check.workspace, path) ? path.slice(check.workspace.length) : path))) reasons.push(METADATA_REASON);
   if (paths.some((path) => homeRoots().some((home) => withinFolded(join(home, "Library"), path) && STARTUP_ITEM.test(path.slice(home.length + 1).split("/")[1] ?? "")))) reasons.push(SYSTEM_FILE);
   // Wherever the command runs: running in /etc makes no system file the task's own.
   else if (paths.some((path) => SYSTEM_DIR.test(path))) reasons.push(SYSTEM_FILE);
@@ -139,8 +139,10 @@ const homeConfig = (target: string) => {
 const DEVICE = /^\/dev\/(?!null$|zero$|u?random$|std(?:in|out|err)$|tty\w*$|fd\/)/;
 /** Simple commands checked per riskOf() call; nested shells and wrappers each check every tail, so this bounds the work. */
 export const BUDGET = 2_000;
+/** One command the walk reached, behind wrappers and in nested scripts too, where it may run and why it was flagged. */
+export type Run = { words: readonly string[]; cwd: Cwd; reasons: readonly string[] };
 /** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, and `budget` the simple commands left to check. A /reload loads this file again, so a gate kept across it must see the same cell. */
-export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[] }));
+export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[], runs: [] as Run[] }));
 
 /**
  * One path a deletion command (rm, find -delete, rsync --delete) removes, as the guard itself resolves it, for the models that judge the command.
@@ -198,6 +200,13 @@ function wholeTempGlob(word: string, literal: string, path: string) {
   return /^\.?(?:[*?]|\[[^\]]*\])+$/.test(first) && realRoots("/tmp", process.env.TMPDIR).some((root) => sameFile(root, path));
 }
 
+/** `written` as the shell command names it in each directory it may run in, and where that leads; one that cannot be told leads nowhere. */
+export function places(written: string, cwd: Cwd): { spelled: string[]; leads: string[] } {
+  const target = normalized(written), whole = target.startsWith("/");
+  const spelled = whole ? [target] : cwd.flatMap((dir) => dir && target ? [resolve(dir, target)] : []);
+  const leads = linked(written, cwd);
+  return { spelled, leads: !computed(target) && leads.length === cwd.length ? leads : [] };
+}
 /** What deleting the word `arg` reaches, in each directory the command may run in. */
 function targetsOf(arg: string, cwd: Cwd): Target[] {
   const word = normalized(arg);
@@ -223,6 +232,8 @@ export function addTarget(target: Target) {
 /** Records what a deletion command removes; riskOf's walk calls it where it sees one, so the targets come from the same reading of the command. */
 export const noteDeletion = (words: readonly string[], cwd: Cwd) => { for (const word of words) for (const target of targetsOf(word, cwd)) addTarget(target); };
 
+/** Programs that remove, move, truncate or change the mode or owner of the files they name; a mode or owner operand is never a path that exists. */
+export const FILE_CHANGERS = /^(?:rm|rmdir|unlink|truncate|shred|chmod|chown|chgrp|mv)$/;
 /** Tools that change a file at `path`; `write` replaces it, `edit` replaces lines of it. */
 export const FILE_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
 /** Metadata whose files run code or steer later runs: VCS hooks and config, and Pi's project settings and MCP servers. */
@@ -234,6 +245,11 @@ const isMetadata = (part: string) => METADATA.has(part) || (FOLDS && [...METADAT
 const WORKTREE = new RegExp(String.raw`(^|/)${CONFIG_DIR_NAME.replace(/\./g, "\\.")}/worktrees/[A-Za-z0-9][^/]*/[A-Za-z0-9][^/]*/(?=[^/])`, FOLDS ? "gi" : "g");
 /** Whether `path` names VCS metadata or Pi's project config, a worktree's own included. */
 const namesMetadata = (path: string) => path.replace(WORKTREE, "$1").split("/").some(isMetadata);
+/** The settings file of pi-guards, in Pi's agent directory and in a project's `.pi`. */
+export const CONFIG_FILE = "pi-guards.json";
+/** Whether `path` is a file the guards read their rules from, wherever the workspace is. */
+export const isRulesFile = (path: string) => sameFile(basename(path), CONFIG_FILE)
+  && (sameFile(basename(dirname(path)), CONFIG_DIR_NAME) || [getAgentDir(), ...realRoots(getAgentDir())].some((dir) => sameFile(dirname(path), dir)));
 const STARTUP_ITEM = new RegExp("^(?:LaunchAgents|LaunchDaemons|StartupItems)$", FOLDS ? "i" : "");
 const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.toLowerCase(), child.toLowerCase()) : within(parent, child);
 // /var/folders holds each user's temp and cache directories, not system files.
@@ -296,7 +312,7 @@ function placeRisk(tool: string, path: string, directory: string): string | unde
   // Before the workspace: Pi running in /etc makes no system file the task's own.
   if (DEVICE.test(file)) return DISK_SYSTEM;
   if (SYSTEM_DIR.test(file)) return SYSTEM_FILE;
-  if (namesMetadata(file)) return METADATA_REASON;
+  if (namesMetadata(file) || isRulesFile(file)) return METADATA_REASON;
   if (home && withinFolded(home, file) && /^\.(?!cache$)/.test(file.slice(home.length + 1).split(sep)[0] ?? "") && !ownWorkspace(file, cwd)) return HOME_CONFIG;
   const temp = [real("/tmp"), ...(process.env.TMPDIR ? [real(process.env.TMPDIR)] : [])];
   if (temp.some((dir) => dir !== sep && within(dir, file)) || within(cwd, file)) return undefined;

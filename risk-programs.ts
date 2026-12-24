@@ -1,7 +1,7 @@
 /** Program rules: the risky patterns, the code runners, fetchers and writers, and the per-program option tables. */
 import { posix } from "node:path";
 import { DISK_SYSTEM, MAY_DEPLOY, PRIVILEGE, PUBLISH } from "./risk-reasons.ts";
-import { ASSIGNMENT, BARE_REDIRECT, type Command, OUTPUT, REDIRECT, baseName, computed, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
+import { ASSIGNMENT, BARE_REDIRECT, type Command, OUTPUT, REDIRECT, SUBSTITUTED, XARGS_INPUT, baseName, computed, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { type Cwd, inWorkspace, insideTemp, normalized, noteDeletion } from "./risk-paths.ts";
 
 /**
@@ -647,6 +647,30 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
       ...optionValues(/^[a-zA-Z]+$/.test(args[0] ?? "") ? ["-" + args[0], ...args.slice(1)] : args, "f", ["--file"]).filter((
         target) => target !== "-"));
   return { files, dirs, ...(into === undefined ? {} : { into }) };
+}
+/** Programs that print what is in the files they are given. */
+const READERS = /^(?:cat|tac|nl|head|tail|less|more|bat|batcat|strings|base64|xxd|od|hexdump|cut|sort|uniq|paste|fold|rev|column|diff|[gmn]?awk|g?sed|jq|yq|[efz]?grep|rg|ag)$/;
+/** Readers whose first operand is a pattern or program, unless an option gave it. */
+const PATTERN_FIRST = /^(?:[gmn]?awk|g?sed|jq|yq|[efz]?grep|rg|ag)$/;
+/** The files `words` visibly reads out: a reader's operands, redirected input, a copy's sources and `git show rev:path`. */
+export function readFiles(words: readonly string[]): string[] {
+  const name = programOf(words), args = unredirected(words.slice(start(words) + 1)), input = stdinFrom(words);
+  const files = input === undefined || input === SUBSTITUTED ? [] : [input];
+  const dash = args.indexOf("--");
+  const operands = args.filter((arg, index) => index > dash && dash >= 0 || (!arg.startsWith("-") && !/^--exclude(?:-dir)?$/.test(args[index - 1] ?? "")));
+  if (READERS.test(name)) {
+    // `sed -i` changes its files and prints nothing.
+    if (/^g?sed$/.test(name) && args.some((arg) => /^-[a-zA-Z]*i/.test(arg) || names(arg, "--in-place"))) return files;
+    const given = args.some((arg) => /^-[a-zA-Z]*[ef]/.test(arg) || /^--(?:regexp|file|expression|from-file|files)(?:=|$)/.test(arg));
+    files.push(...(PATTERN_FIRST.test(name) && !given ? operands.slice(1) : operands));
+  } else if (name === "cp") {
+    const { dirs } = writtenBy(words), copied = copyOperands(name, args);
+    files.push(...(dirs.length ? copied : copied.slice(0, -1)));
+  } else if (name === "git") {
+    const at = args.findIndex((arg) => /^(?:show|cat-file|blame|diff)$/.test(arg));
+    if (at >= 0) files.push(...args.slice(at + 1).filter((arg) => !arg.startsWith("-")).map((arg) => arg.slice(arg.indexOf(":") + 1)));
+  }
+  return files.filter((file) => file && !file.includes(XARGS_INPUT));
 }
 /** tar's mode letters: the old-style first word (`cf`) and every cluster of short flags (`-v -cf`), but no archive name or value. */
 const tarModes = (args: readonly string[]) => args.filter((arg, index) => (index === 0 ? /^-?[a-zA-Z]+$/ : /^-[a-zA-Z]+$/).test(arg)).join("");

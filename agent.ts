@@ -5,7 +5,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_THRESHOLD } from "./judge.ts";
 import { ALWAYS_ASK } from "./risk-reasons.ts";
 import { commentSpans } from "./risk-shell.ts";
-import type { Target } from "./risk-paths.ts";
+import { CONFIG_FILE, type Target } from "./risk-paths.ts";
 
 /** A guard or review model's answer, kept as a memo for a worker's call. Neither can deny: what they do not allow goes to a person. */
 export type AgentVerdict = { verdict: "allow" | "ask"; why: string; failed?: true; /** The `provider/id` that answered, for the calibration log. */ model?: string };
@@ -18,7 +18,6 @@ type Registry = {
   complete(model: Model<Api>, context: Context, options?: { signal?: AbortSignal; maxTokens?: number }): Promise<AssistantMessage>;
 };
 
-export const CONFIG_FILE = "pi-guards.json";
 /** The two models of pi-guards.json: `agentModel` judges when Jev gave no verdict, `reviewModel` when Jev said ask. */
 export type ModelKey = "agentModel" | "reviewModel";
 /** Keys holding a provider/id: the two chat models, and the classifier that judges first. */

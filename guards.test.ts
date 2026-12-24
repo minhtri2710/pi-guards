@@ -3152,3 +3152,181 @@ test("git checkout of a lone existing file or directory asks, resolved where git
     await rm(root, { recursive: true, force: true });
   }
 });
+
+/**
+ * The published extension with these rules files, as one session has it: `main` is the main agent's tool_call gate and
+ * `worker` runs one call through a worker's gate in `cwd`. Every model would allow, and `judged` lists the ones asked.
+ */
+async function withRules(files: { user?: unknown; project?: unknown }, use: (gates: {
+  project: string; elsewhere: string; judged: string[]; notices: string[]; prompts: string[][]; answers: string[]; command: (args: string) => Promise<void>;
+  main: (tool: string, input: JsonObject, hasUI?: boolean) => Promise<{ block?: boolean; reason?: string } | undefined>;
+  worker: (tool: string, input: JsonObject, cwd?: string) => Promise<{ ran: boolean; parked?: ApprovalRequest; answer: string }>;
+}) => Promise<void>) {
+  const root = await mkdtemp(join(OUTSIDE, "guards-rules-")), project = join(root, "project"), elsewhere = join(root, "elsewhere"), config = join(AGENT_DIR, "pi-guards.json"), before = await readFile(config, "utf8");
+  const write = (file: string, content: unknown) => writeFile(file, typeof content === "string" ? content : JSON.stringify(content));
+  await mkdir(join(project, ".pi"), { recursive: true });
+  await mkdir(elsewhere);
+  await write(config, typeof files.user === "string" ? files.user : { agentModel: "p/m", judgeAlwaysAsk: true, permissions: files.user });
+  if (files.project !== undefined) await write(join(project, ".pi", "pi-guards.json"), typeof files.project === "string" ? files.project : { permissions: files.project });
+  const { default: guards } = await import("./index.ts");
+  const handlers: Record<string, Function> = {}, commands: Record<string, any> = {}, judged: string[] = [], notices: string[] = [], prompts: string[][] = [], answers: string[] = [];
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {}, sendMessage: () => {} } as any);
+  const modelRegistry = {
+    findOfType: () => ({}), find: () => ({}), hasConfiguredAuth: () => true,
+    classify: async () => { judged.push("jev"); return { stopReason: "stop", answers: { verdict: { type: "choice", choice: "allow", probabilities: { allow: 0.99 } } } }; },
+    complete: async () => { judged.push("model"); return { role: "assistant", content: [{ type: "text", text: "ALLOW: fine" }], stopReason: "stop" }; },
+  };
+  const ui = { select: async (title: string, options: string[]) => { prompts.push([title, ...options]); return answers.shift(); }, notify: (text: string) => { notices.push(text); }, setWidget: () => {}, setStatus: () => {} };
+  const ctx = (hasUI: boolean) => ({ hasUI, ui, cwd: project, modelRegistry, sessionManager: { getEntries: () => [], getBranch: () => [] } });
+  handlers.session_start({}, ctx(false));
+  const gate = (globalThis as any)[Symbol.for("pi-guards.host")].extensions("rules")[0];
+  const worker = async (tool: string, input: JsonObject, cwd = project) => {
+    let ranTool = false;
+    const extra = defineExtension({ name: "rules-tools", tools: ["bash", "read", "grep", "edit", "mcp__docs__lookup"].map((name) => defineTool({ name, description: name, parameters: Type.Object({}, { additionalProperties: true }), execute: async () => { ranTool = true; return { output: [{ type: "text", text: "ok" }] }; } })) });
+    const faux = fauxProvider(), models = createModels(), registry = createRegistry();
+    models.setProvider(faux.provider);
+    faux.setResponses([call(tool, input), fauxAssistantMessage("done")]);
+    registry.install(extra);
+    registry.install(gate);
+    const harness = await Harness.open(new MemoryStorage(), { models: () => models, registry, env: () => new NodeExecutionEnv({ cwd }) }, C);
+    harness.resume();
+    const model = faux.getModel();
+    const conversation = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: model.provider, modelId: model.id }, extensions: [extra, gate], cwd } }, C);
+    const submission = await conversation.submit({ type: "input", content: "go" }, C);
+    let done = false, parked: ApprovalRequest | undefined;
+    void submission.wait(C).then(() => { done = true; }, () => {});
+    while (!done && !(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 5));
+    const answer = done ? await answerOf(harness, conversation.id) : "";
+    await harness.close(C);
+    return { ran: ranTool, ...(parked ? { parked } : {}), answer };
+  };
+  try {
+    await use({ project, elsewhere, judged, notices, prompts, answers, worker, command: (args) => commands.guards.handler(args, ctx(true)), main: (tool, input, hasUI = false) => handlers.tool_call({ toolName: tool, input }, ctx(hasUI)) });
+  } finally {
+    handlers.session_shutdown({});
+    await writeFile(config, before);
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test("rules: deny blocks a matching command in both gates, flagged or not, behind options, wrappers and lists, and names the rule", async () => {
+  await withRules({ user: { deny: ["bash(git push *)", "bash(npm test)"], allow: ["bash(git push *)"] } }, async ({ main, worker, judged, answers, prompts }) => {
+    answers.push("Allow");
+    for (const command of ["git push", "git push --force origin x", "git -C repo --no-pager push", "ls && timeout 5 git push", "env A=1 /usr/bin/git push origin", "bash -c 'git push'", "echo $(git push)", "find . -exec git push \\;", "sudo git push", "sudo -u me git push", "npm test", "xargs git push < refs"]) {
+      const blocked = await main("bash", { command }, true);
+      assert.equal(blocked?.block, true, command);
+      assert.match(blocked?.reason ?? "", /rule bash\((?:git push \*|npm test)\) in .*pi-guards\.json/, command);
+    }
+    for (const command of ["echo git push", "git log --grep push", "git --no-pager log push", "git commit -m 'git push'", "npm test -- x"]) assert.equal(await main("bash", { command }), undefined, command);
+    assert.deepEqual([prompts, judged], [[], []], "no prompt or model could clear it");
+    const { ran, parked, answer } = await worker("bash", { command: "cd x; git push" });
+    assert.deepEqual([ran, parked], [false, undefined]);
+    assert.match(answer, /rule bash\(git push \*\)/);
+    assert.equal((await worker("bash", { command: "git status" })).ran, true);
+  });
+});
+
+test("rules: ask goes to a person, no model and no session allowance; without a UI the main call is blocked and a worker's waits", async () => {
+  await withRules({ user: { ask: ["bash(ls *)", "bash(git push *)", "mcp__docs__*"], allow: ["bash(ls *)"] } }, async ({ main, worker, judged, answers, prompts }) => {
+    assert.match((await main("bash", { command: "ls" }))?.reason ?? "", /bash\(ls \*\)/);
+    answers.push("Allow", "Allow", "Allow");
+    for (const command of ["ls src", "ls src", "git push --force"]) assert.equal(await main("bash", { command }, true), undefined);
+    assert.equal(prompts.length, 3, "an allowed call is asked about again");
+    for (const [, ...options] of prompts) assert.deepEqual(options, ["Deny this time", "Allow", "Deny for this session"]);
+    assert.equal((await main("mcp__docs__lookup", { query: "q" }))?.block, true);
+    assert.equal(await main("mcp__other__lookup", { query: "q" }), undefined, "an MCP call no rule names stays unguarded");
+    for (const [tool, input] of [["bash", { command: "ls" }], ["mcp__docs__lookup", { query: "q" }]] as const) {
+      const { ran, parked } = await worker(tool, input);
+      assert.equal(ran, false);
+      assert.match(parked?.reason ?? "", /your rule/);
+    }
+    assert.deepEqual(judged, []);
+  });
+});
+
+test("rules: allow runs what would be flagged before any model, only when every flagged command is covered and read whole", async () => {
+  await withRules({ user: { allow: ["bash(git push *)", "bash(sudo *)", "bash(cp *)"] } }, async ({ main, worker, judged, project }) => {
+    const command = "git push --force origin x";
+    assert.equal(await main("bash", { command }), undefined);
+    assert.equal((await worker("bash", { command })).ran, true);
+    assert.equal(await main("bash", { command: `${command} 2>&1 | tail -5 && timeout 9 git push -f` }), undefined);
+    assert.deepEqual(judged, [], "no model was asked");
+    const asks = async (text: string) => { judged.length = 0; await main("bash", { command: text }); return judged.length > 0; };
+    for (const text of [`${command}; git reset --hard`, "git push --force origin $(git reset --hard)", "git push -f origin $BRANCH", "bash -c 'git push -f'", "./git push -f; git push -f; /tmp/git push -f", "GIT_SSH_COMMAND=x git push -f", "git push -f > ~/.zshrc", "sudo ls", `cp x ${join(AGENT_DIR, "pi-guards.json")}`, `cp x ${project}/.pi/pi-guards.json`]) assert.equal(await asks(text), true, text);
+  });
+});
+
+test("rules: paths match where they lead, for file tools and for files a command visibly reads or changes", async () => {
+  await withRules({ user: { deny: ["edit(~/guards-denied/**)", "read(secret/**)"], allow: ["edit(/**)"] } }, async ({ main, worker, project, elsewhere, judged }) => {
+    await mkdir(join(project, "secret"));
+    await writeFile(join(project, "secret", "a"), "x");
+    await symlink(join(project, "secret"), join(project, "link"));
+    for (const [tool, input] of [["read", { path: "secret/a" }], ["read", { path: "src/../link/a" }], ["grep", { pattern: "x", path: "secret" }], ["bash", { command: "cat link/a" }], ["bash", { command: "cd secret && head a" }], ["bash", { command: "wc < secret/a" }],
+      ["edit", { path: "~/guards-denied/x" }], ["write", { path: "~/guards-denied/x" }], ["bash", { command: "echo x > ~/guards-denied/x" }], ["bash", { command: "rm -rf ~/guards-denied" }]] as const) assert.match((await main(tool, input))?.reason ?? "", /The user's rule/, JSON.stringify(input));
+    for (const [tool, input] of [["read", { path: "src/a" }], ["grep", { pattern: "secret/a" }], ["bash", { command: "grep secret/a src" }], ["bash", { command: "ls secret" }]] as const) assert.equal(await main(tool, input), undefined, JSON.stringify(input));
+    assert.match((await worker("read", { path: "link/a" })).answer, /rule read\(secret/);
+    // The allow covers a file outside, never the rules files or what only a person answers.
+    await writeFile(join(elsewhere, "b"), "x");
+    assert.equal(await main("edit", { path: join(elsewhere, "b") }), undefined);
+    assert.deepEqual(judged, []);
+    for (const path of [join(AGENT_DIR, "pi-guards.json"), ".pi/pi-guards.json", "/etc/hosts"]) { judged.length = 0; await main("edit", { path }); assert.equal(judged.length, 1, path); }
+  });
+});
+
+test("rules: a project may deny and ask but not allow, and its rules hold for a worker in another directory", async () => {
+  await withRules({ project: { deny: ["bash(make deploy)", "edit(src/**)"], ask: ["bash(make *)"], allow: ["bash(git push *)"] } }, async ({ main, worker, notices, elsewhere, judged, command }) => {
+    await command("on");
+    assert.equal((await main("bash", { command: "make deploy" }))?.block, true);
+    assert.match((await worker("bash", { command: "make deploy" }, elsewhere)).answer, /rule bash\(make deploy\)/);
+    assert.match((await worker("edit", { path: "src/a.ts" }, elsewhere)).answer, /rule edit\(src/, "a relative path rule holds in the worker's own checkout");
+    assert.match((await worker("bash", { command: "make all" }, elsewhere)).parked?.reason ?? "", /bash\(make \*\)/);
+    await main("bash", { command: "git push --force" });
+    assert.equal(judged.length, 1, "the project's allow cleared nothing");
+    assert.ok(notices.some((notice) => /allow in .*\.pi\/pi-guards\.json has no effect/.test(notice)), notices.join("\n"));
+    await command("off");
+    assert.equal(await main("bash", { command: "make deploy" }), undefined);
+    assert.equal((await worker("bash", { command: "make deploy" }, elsewhere)).ran, true);
+  });
+});
+
+test("rules: an entry or file that cannot be read is named, and every call asks when it might have denied", async () => {
+  for (const files of [{ user: { deny: ["bash(git push"] } }, { user: { denny: ["bash(ls)"] } }, { user: { ask: ["bash(git push:*)"] } }, { user: { deny: "bash(ls)" } }, { project: { deny: ["write(src/**)"] } }, { project: "{" }, { user: "{" }]) {
+    await withRules(files, async ({ main, worker, judged, notices }) => {
+      const label = JSON.stringify(files);
+      assert.ok(notices.some((notice) => /pi-guards\.json/.test(notice) && /every call asks/.test(notice)), label);
+      assert.match((await main("bash", { command: "ls" }))?.reason ?? "", /pi-guards\.json/, label);
+      assert.match((await worker("read", { path: "a" })).parked?.reason ?? "", /your rules may forbid/, label);
+      assert.deepEqual(judged, [], label);
+    });
+  }
+  await withRules({ user: { allow: ["bash(git push", "bash(ls)"] } }, async ({ main, judged, notices }) => {
+    assert.equal(await main("bash", { command: "ls" }), undefined);
+    await main("bash", { command: "git push --force" });
+    assert.equal(judged.length, 1, "it allows nothing");
+    assert.ok(notices.some((notice) => /allow rule "bash\(git push".*allows nothing/.test(notice)));
+  });
+  await withRules({ user: { deny: ["bash(git push *)"] } }, async ({ main, judged }) => {
+    assert.match((await main("bash", { command: "G=git; $G push" }))?.reason ?? "", /cannot be checked/);
+    assert.deepEqual(judged, []);
+  });
+});
+
+test("rules: an MCP allow holds only for a server of the user's own mcp.json, and a deny holds for a read-only tool", async () => {
+  const host = globalThis as Record<symbol, unknown>, key = Symbol.for("pi-worker-mcp"), saved = host[key];
+  const serve = (project?: string) => { host[key] = { entries: new Map([["docs", { server: { project }, readOnly: [], extension: { tools: [{ name: "mcp__docs__lookup" }] } }]]) }; };
+  try {
+    await withRules({ user: { allow: ["mcp__docs__*"] } }, async ({ worker }) => {
+      serve();
+      assert.equal((await worker("mcp__docs__lookup", {})).ran, true);
+      serve("/repo");
+      assert.equal((await worker("mcp__docs__lookup", {})).parked?.reason, "calling an MCP server tool");
+      delete host[key];
+      assert.equal((await worker("mcp__docs__lookup", {})).parked?.reason, "calling an MCP server tool");
+    });
+    await withRules({ user: { deny: ["mcp__docs__lookup"] } }, async ({ worker, main }) => {
+      host[key] = { entries: new Map([["docs", { server: {}, readOnly: ["mcp__docs__lookup"] }]]) };
+      assert.match((await worker("mcp__docs__lookup", {})).answer, /rule mcp__docs__lookup/);
+      assert.equal((await main("mcp__docs__lookup", {}))?.block, true);
+    });
+  } finally { if (saved === undefined) delete host[key]; else host[key] = saved; }
+});

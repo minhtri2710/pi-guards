@@ -109,6 +109,7 @@ The path is read as Pi reads it. `~` and `file://` are expanded, and a leading `
 | `teamwork_workflow` | Its test command |
 | `swarm`, action `verify` | Every check it would run |
 | `generate_image` | Input images outside the workspace, even in another repository |
+| `read`, `grep` | Only against [your own rules](#your-own-rules) |
 | Tools of an MCP server (an outside program that gives Pi more tools) | Workers only: every call, answered by you, unless a server from your own `mcp.json` marks the tool as read-only |
 
 ## Your answers
@@ -172,6 +173,53 @@ All other reasons may be cleared by a model, including pushes, publishing, your 
 Only you answer a worker's MCP call. No model sees or clears it, also with `/guards always-ask models`.
 
 A tool its server marks as read-only runs without asking, but only when the server is defined in `mcp.json` in your Pi agent folder (`~/.pi/agent`). A server that a project's `.pi/mcp.json` defines, or replaces under the same name, is always asked about. A project entry that only changes `enabled`, `exposure` or `toolExposure` of your server does not replace it.
+
+## Your own rules
+
+Rules settle a call for good, before any model and before the checks above. Put them in `~/.pi/agent/pi-guards.json`:
+
+```json
+{
+  "permissions": {
+    "deny": ["bash(git push --force *)", "read(~/.ssh/**)"],
+    "ask": ["bash(npm publish *)", "mcp__github__*"],
+    "allow": ["bash(git push *)", "edit(~/notes/**)"]
+  }
+}
+```
+
+Deny wins over ask, and ask over allow. The order in the file does not matter.
+
+| List | What happens |
+| --- | --- |
+| `deny` | The call is blocked and the agent is told which rule did it. No model, question or session choice clears it |
+| `ask` | You are asked every time. No model sees the call. Without the interactive screen your main session's call is blocked and a worker's waits |
+| `allow` | The call runs without a question and without a model |
+
+| Rule | Matches |
+| --- | --- |
+| `bash(git push *)` | A shell command. `*` is any text, and a final ` *` also covers the command without arguments. Without `*` the whole command must be equal |
+| `edit(~/notes/**)` | Changing a file, with `edit` or `write` |
+| `read(~/.ssh/**)` | Reading a file, with `read`, `grep` or as an image |
+| `mcp__server__tool`, `mcp__server__*` | A tool of an MCP server. This is the only way a rule reaches your main session's MCP calls |
+
+In a path, `*` stays within one folder and `**` crosses folders. A path starts with `/` or `~/`, or is relative to the project. Links are followed.
+
+**Deny and ask are wide.** A `bash` rule holds when any command in the call matches, also behind `git -C`, `timeout`, `sudo`, `bash -c` or `&&`. `edit` and `read` rules also hold for files a shell command visibly changes or reads. A command too hidden to check, such as `$G push`, asks you when you have such rules.
+
+**Allow is narrow.** Every flagged command in the call must match, as written. An allow never clears:
+
+- an [always-ask reason](#always-ask-reasons)
+- a command that cannot be fully read: one with a variable, a wildcard, a `$(...)`, or text run by another program such as `bash -c`
+- a shell command that changes a home config file, Pi's project settings or `.git`. Use an `edit` rule for those files
+- a change to a `pi-guards.json` that holds rules
+- a call to an MCP server that a project defines or replaces
+
+**A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. An `allow` there has no effect, and you are told. Workers follow the rules of the project your session is open in, whatever folder they work in. A relative path then counts in both folders.
+
+**A mistake never loosens the guards.** You are told about every rule or file that cannot be read. If it might have denied something, every call asks until you fix it. A broken `allow` rule allows nothing.
+
+Rules are read when a session starts. `/guards off` turns them off too.
 
 ## Settings
 

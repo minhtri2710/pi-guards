@@ -47,6 +47,8 @@ The quickest way is TypeSafe's Jev, a small model made for yes-or-no decisions. 
 
 `sudo`, disk and system commands, changes to system files, downloads piped into a shell, and uploads of credentials or an environment dump still come to you, unless you change that setting.
 
+To settle a call for good, write a rule in `~/.pi/agent/pi-guards.json`: `deny`, `ask` or `allow` for commands, files and MCP tools, such as `bash(git push *)`. See [Your own rules](docs/reference.md#your-own-rules).
+
 ## Commands
 
 | Type | What it does |

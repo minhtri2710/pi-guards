@@ -4,14 +4,16 @@ import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-wo
 import { Box, replaceControlCharacters, Text } from "@earendil-works/pi-tui";
 import { GUARDS_KEY, type GuardsHost, type ParkedCall } from "@minhtri2710/pi-durable-shared/guards-host";
 import { plain as shown } from "@minhtri2710/pi-durable-shared/status";
-import { cascade } from "./cascade.ts";
-import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, sessionKind, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
-import { type AgentVerdict, CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
+import { cascade, type Cascaded } from "./cascade.ts";
+import { APPROVAL_SIGNAL, createApprovalExtension, decide, deniedBy, flagged, sessionKind, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
+import { type AgentVerdict, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
 import { classifierLabel, createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
 import { askPerson } from "./prompt.ts";
-import { fileRisk } from "./risk-paths.ts";
+import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
 import { commandKeys, riskOf } from "./risk.ts";
+import { callOf } from "./calls.ts";
+import { type PermissionRules, loadRules, rulingOn } from "./rules.ts";
 
 const MESSAGE_TYPE = "guards-pending";
 const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
@@ -72,6 +74,9 @@ export default function (pi: ExtensionAPI) {
   let guardTold = false, reviewTold = false;
   // The session switch (/guards off, --guards-off): kept in the session, so a resume keeps it.
   let off = false;
+  // The permission rules of the session's project, for its workers too, wherever they run. Kept past a shutdown: a worker running until the next session starts keeps them.
+  let permissions: PermissionRules | undefined;
+  const ruling: Rules["ruling"] = (tool, args, cwd, reason) => rulingOn(permissions ??= loadRules(process.cwd()), tool, args, cwd, reason);
   const STATE = "pi-guards-state";
   const show = (ctx: ExtensionContext) => { if (ctx.hasUI) ctx.ui.setStatus("pi-guards", off ? "guards off" : undefined); };
   pi.registerFlag("guards-off", { description: "Start this session with the guards off", type: "boolean", default: false });
@@ -226,7 +231,7 @@ export default function (pi: ExtensionAPI) {
     version: 1,
     extensions: (host, options) => {
       const prefixes = options?.untrustedPrefixes ?? [], key = JSON.stringify([host, prefixes]);
-      return byHost.get(key) ?? byHost.set(key, [createApprovalExtension(() => slot[RULES] ?? { riskOf, fileRisk }, prefixes)]).get(key)!;
+      return byHost.get(key) ?? byHost.set(key, [createApprovalExtension(() => slot[RULES] ?? { riskOf, fileRisk, ruling }, prefixes)]).get(key)!;
     },
     opened: (host, harness, signals) => {
       void follow(host, harness, signals)
@@ -316,6 +321,8 @@ export default function (pi: ExtensionAPI) {
     life.abort();
     life = new AbortController();
     slot[REGISTRY] = ctx.modelRegistry;
+    permissions = loadRules(ctx.cwd ?? process.cwd());
+    for (const problem of permissions.problems) ctx.ui?.notify?.(`pi-guards: ${plain(problem)}.`, "warning");
     guardTold = reviewTold = false;
     try { agentModel = readAgentModel(); } catch (error) { agentModel = undefined; ctx.ui?.notify?.(`pi-guards: ${(error as Error).message}; the guard model is off.`, "warning"); }
     if (agentModel && !hasChatModel(ctx.modelRegistry, agentModel)) { guardTold = true; ctx.ui?.notify?.(`pi-guards: guard model ${agentModel} is not available; fix agentModel in pi-guards.json.`, "error"); }
@@ -336,7 +343,7 @@ export default function (pi: ExtensionAPI) {
         `pi-guards: decision model ${decisionModel} is not an available classifier; no classifier judges, so flagged commands go to the models or a person. Fix decisionModel in pi-guards.json.`,
         "warning"
     ); }
-    slot[RULES] = { riskOf, fileRisk, judge, agent, reviewer, off: () => off, log };
+    slot[RULES] = { riskOf, fileRisk, judge, agent, reviewer, off: () => off, ruling, log };
     // A session switch (/new, /resume, /fork) runs on this instance: its task ids and answers are another session's.
     deniedForSession.clear();
     allowedForSession.clear();
@@ -376,17 +383,22 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     const found = flagged({ riskOf, fileRisk }, event.toolName, event.input, ctx.cwd);
-    if (!found) return undefined;
-    const { command, judged: text, reason, targets, exact } = found;
+    const rule = off ? undefined : ruling!(event.toolName, event.input, ctx.cwd, found?.reason);
+    if (rule?.kind === "deny") return { block: true, reason: deniedBy(plain(rule.why)) };
+    const asking = rule?.kind === "ask" ? rule : undefined;
+    if (!found && !asking) return undefined;
+    const { command, judged: text, targets, exact } = found ?? { command: callOf(event.toolName, event.input, ctx.cwd)!.command, judged: "" };
+    const reason = asking ? plain(asking.why) : found!.reason;
     if (deniedForSession.has(command)) return { block: true, reason: `The user denied this exact command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
-    const kind = sessionKind(event.toolName);
+    if (rule?.kind === "allow") return undefined;
+    const kind = asking ? undefined : sessionKind(event.toolName);
     const keys = kind && !exact ? commandKeys(text) : undefined;
     const keySet = keys?.map((key) => `${kind}\0${reason}\0${key}`);
-    if (allowedForSession.has(command) || (keySet && keySet.every((key) => allowedKeys.has(key))) || off) return undefined;
+    if (!asking && (allowedForSession.has(command) || (keySet && keySet.every((key) => allowedKeys.has(key))) || off)) return undefined;
     const allowSession = keys ? `Allow ${keys.join(", ")} for this session, whatever the arguments` : EXACT_SESSION;
     // A judge that throws leaves the command to the prompt below, never lets it run.
     const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
-    const { verdict, second } = await cascade({ judge, agent, reviewer }, { command: text, reason, cwd: ctx.cwd, intent, ...(targets ? { targets } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    const { verdict, second }: Cascaded = asking ? {} : await cascade({ judge, agent, reviewer }, { command: text, reason, cwd: ctx.cwd, intent, ...(targets ? { targets } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
     const brief = cut(command);
     const record = (outcome: CalibrationInput["outcome"], by: CalibrationInput["by"], second?: AgentVerdict) =>
       log({
