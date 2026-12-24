@@ -8,7 +8,7 @@ import { cascade } from "./cascade.ts";
 import { APPROVAL_SIGNAL, createApprovalExtension, decide, flagged, sessionKind, watchPending, type ApprovalRequest, type Decision, type Rules } from "./approval.ts";
 import { type AgentVerdict, CONFIG_FILE, createAgentJudge, type RecordUsage, readAgentModel, readCalibrationLog, readDecisionModel, readDecisionThreshold, readJudgeAlwaysAsk, readReviewModel, textOf, writeSetting } from "./agent.ts";
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
-import { createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
+import { classifierLabel, createJevJudge, DEFAULT_THRESHOLD } from "./judge.ts";
 import { askPerson } from "./prompt.ts";
 import { fileRisk } from "./risk-paths.ts";
 import { commandKeys, riskOf } from "./risk.ts";
@@ -388,7 +388,6 @@ export default function (pi: ExtensionAPI) {
     const intent = () => ctx.sessionManager.getBranch().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [textOf(entry.message as never)] : []).filter(Boolean);
     const { verdict, second } = await cascade({ judge, agent, reviewer }, { command: text, reason, cwd: ctx.cwd, intent, ...(targets ? { targets } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
     const brief = cut(command);
-    const classifierLabel = decisionModel || "Jev";
     const record = (outcome: CalibrationInput["outcome"], by: CalibrationInput["by"], second?: AgentVerdict) =>
       log({
         source: "main",
@@ -401,12 +400,12 @@ export default function (pi: ExtensionAPI) {
         outcome,
         by
       });
-    if (verdict?.allow) { record("allow", "jev"); if (ctx.hasUI) ctx.ui.notify(`${classifierLabel} allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
+    if (verdict?.allow) { record("allow", "jev"); if (ctx.hasUI) ctx.ui.notify(`${classifierLabel(verdict.model)} allowed ${reason} (${verdict.probability.toFixed(2)}): ${brief}`, "info"); return undefined; }
     const speaker = verdict ? "Review model" : "Guard model";
     if (second?.failed && ctx.hasUI && !(verdict ? reviewTold : guardTold)) { if (verdict) reviewTold = true; else guardTold = true; ctx.ui.notify(`pi-guards: ${plain(second.why)}.`, "error"); }
     if (second?.verdict === "allow") { record("allow", verdict ? "review model" : "guard model", second); if (ctx.hasUI) ctx.ui.notify(`${speaker} allowed ${reason}: ${plain(second.why)}: ${brief}`, "info"); return undefined; }
     if (!ctx.hasUI) { record("deny", "no ui", second); return { block: true, reason: `Blocked without a UI to confirm (${reason}).` }; }
-    const advice = [...(verdict ? [`${classifierLabel} says ask (allow ${verdict.probability.toFixed(2)})`] : []), ...(second ? [`${speaker}: ${plain(second.why)}`] : [])];
+    const advice = [...(verdict ? [`${classifierLabel(verdict.model)} says ask (allow ${verdict.probability.toFixed(2)})`] : []), ...(second ? [`${speaker}: ${plain(second.why)}`] : [])];
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
     const turn = queue(async (signal) => {
       if (ctx.signal?.aborted) return undefined;

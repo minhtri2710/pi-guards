@@ -50,6 +50,9 @@ const QUESTION = {
 /** The classifier used when pi-guards.json names none. */
 export const DEFAULT_DECISION = "typesafe/jev-latest";
 
+/** What a person is told judged: Jev, or the decisionModel that did. */
+export const classifierLabel = (model: string) => model === DEFAULT_DECISION ? "Jev" : model;
+
 /** Asks a classifier (TypeSafe's Jev unless decisionModel names another) whether a flagged command is routine. Advisory: any failure leaves the decision to a person. */
 export function createJevJudge(
   registry: () => Registry | undefined,

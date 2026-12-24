@@ -8,7 +8,7 @@ import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent
 import { WORKER_MCP_KEY, type WorkerMcpState } from "@minhtri2710/pi-durable-shared/guards-host";
 import { cascade, speakerOf, type Cascaded, type Memory } from "./cascade.ts";
 import type { CalibrationInput } from "./calibration.ts";
-import type { Judge, Verdict } from "./judge.ts";
+import { classifierLabel, type Judge, type Verdict } from "./judge.ts";
 import { MCP_REASON, needsExactText, strongest } from "./risk-reasons.ts";
 import { fileRisk, FILE_TOOLS, type Target } from "./risk-paths.ts";
 import { deletionTargets, reasonsOf, riskOf } from "./risk.ts";
@@ -192,7 +192,7 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
               `${once}:allow`
             ); return undefined;
           }
-          const advice = [verdict ? `Jev says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${speakerOf(verdict)}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
+          const advice = [verdict ? `${classifierLabel(verdict.model)} says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${speakerOf(verdict)}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
           if (!asked) await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(advice ? { advice } : {}) }, context);
           return { sleep: { signals: [ApprovalDecision.key(key)] } };
         },

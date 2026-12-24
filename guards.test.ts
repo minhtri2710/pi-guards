@@ -311,7 +311,7 @@ test("deletionTargets gives the guard's own resolution of each path a command de
   }
 });
 
-const fakeJev = (allow: number, fail = false) => {
+const fakeJev = (allow: number, fail = false, decision?: string) => {
   const asked: string[] = [];
   const states: any[] = [];
   const registry = { findOfType: () => ({ id: "jev-latest" }) as any, classify: async (_model: unknown, context: any) => {
@@ -320,7 +320,7 @@ const fakeJev = (allow: number, fail = false) => {
     if (fail) return { stopReason: "error", answers: {} } as any;
     return { stopReason: "stop", answers: { verdict: { type: "choice", choice: allow >= 0.5 ? "allow" : "ask", probabilities: { allow, ask: 1 - allow }, confidence: 1 } } } as any;
   } };
-  return { judge: createJevJudge(() => registry), asked, states };
+  return { judge: createJevJudge(() => registry, undefined, undefined, () => decision), asked, states };
 };
 
 test("Jev clears a flagged command above the floor, hard reasons included; always-ask reasons, low scores and failures leave it to a person", async () => {
@@ -680,6 +680,16 @@ test("a worker's command Jev answers ask parks without the guard model being con
   assert.deepEqual(sent, []);
   assert.match(parked.advice ?? "", /Jev says ask/);
   assert.deepEqual(ran, []);
+  await harness.close(C);
+});
+
+test("a worker's parked call names the decision model that judged it", async () => {
+  const { judge } = fakeJev(0.1, false, "acme/gate");
+  const { harness, worker } = await setup(createApprovalExtension(() => ({ riskOf, fileRisk, judge })), [call("bash", { command: "rm -rf ../dist" }), fauxAssistantMessage("done")]);
+  void (await worker()).submit({ type: "input", content: "clean" }, C);
+  let parked;
+  while (!(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.match(parked.advice ?? "", /^acme\/gate says ask/);
   await harness.close(C);
 });
 
