@@ -6,7 +6,7 @@ import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { callOf, mcpServerOf } from "./calls.ts";
 import { GIT_VALUED, codeRunner, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
-import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, holdsRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
+import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, changesRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
 import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
 import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { runsOf } from "./risk.ts";
@@ -192,13 +192,15 @@ const onlyReads = (text: string) => !/\$(?:\{|\(\(|\[)/.test(text.replaceAll("\\
 const subscripted = (words: readonly string[]) => /^[A-Za-z_]\w*\[/.test(words[start(words)] ?? "");
 /** Whether a command beside or under an allowed one does nothing the rule does not show: it writes only where `reach` lets it and leaves the shell as it is. */
 function plain(run: Run, reach: Reach): boolean {
-  const { words } = run;
+  const { words } = run, peeled = peel(words);
+  // A prefix such as `time` runs what follows in this shell, an assignment too: peeling puts those in front. One not read whole may hide any.
+  const bare = peeled?.words ?? words, assigns = peeled ? bare.slice(0, start(bare)) : words;
   // `{name}>file` sets `name`, wherever it stands.
-  if (subscripted(words) || words.slice(0, start(words)).some((word) => ASSIGNMENT.test(word) || word === "function" || word === "coproc") || words.some((word) => /^\{\w+\}$/.test(word))) return false;
+  if (subscripted(words) || subscripted(bare) || assigns.some((word) => ASSIGNMENT.test(word)) || words.slice(0, start(words)).some((word) => ASSIGNMENT.test(word) || word === "function" || word === "coproc") || words.some((word) => /^\{\w+\}$/.test(word))) return false;
   const [program = "", ...args] = plainWords(words);
   return inert(baseName(program), args, run, reach)
-    && [...changed(words.filter((word) => !DUPLICATE.test(word))), ...(peel(words)?.writes ?? []).map(({ target }) => target)].every((path) => reach.writes(path, run))
-    && !whole(words).some((path) => places(path, run.cwd).leads.some(holdsRules));
+    && [...changed(words.filter((word) => !DUPLICATE.test(word))), ...(peeled?.writes ?? []).map(({ target }) => target)].every((path) => reach.writes(path, run))
+    && !whole(words).some((path) => changesRules(path, run.cwd));
 }
 /** Whether an allow rule covers `run`, a flagged command read whole, as written. A sensitive file it reads needs a read rule of its own. */
 function covered(run: Run, rules: readonly Rule[], reach: Reach): boolean {
@@ -259,7 +261,7 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   };
   const hits = (rule: Rule) => rule.kind === "mcp" ? call.mcp === true && wild(rule.pattern, tool)
     : rule.kind === "bash" ? said.some((text) => matchesText(rule.pattern, text))
-    : (rule.kind === "edit" ? edits : reads).some(({ spelled, leads }) => [...spelled, ...leads].some((path) => names(rule, path)));
+    : (rule.kind === "edit" ? edits : reads).some(({ spelled, leads }) => [...new Set([...spelled, ...leads])].some((path) => names(rule, path)));
   const named = (rule: Rule) => `${rule.text} in ${rule.file}`;
 
   const denied = deny.find(hits);

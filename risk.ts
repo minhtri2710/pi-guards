@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
-import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, check, holdsRules, homeRoots, inWorkspace, isDirectory, isRulesFile, moved, normalized, noteDeletion, places, present, real, secretFile, sensitive,
+import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, changesRules, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   DELETING_STDIN,
@@ -273,7 +273,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   if (name === "rm") { const risk = rmRisk(args, cwd); if (risk) reasons.push(risk); }
   else if (name === "git") {
     reasons.push(...gitRisk(args, cwd));
-    if (gitWrites(args).some((path) => places(path, cwd).leads.some((lead) => isRulesFile(lead) || holdsRules(lead)))) reasons.push(METADATA_REASON);
+    if (gitWrites(args).some((path) => changesRules(path, cwd))) reasons.push(METADATA_REASON);
   }
   if (/^(?:psql|mysql|mariadb|sqlite3|redis-cli)$/.test(name) && heredocs.some((body) => DELETING_STDIN.test(body))) reasons.push("deleting data");
   if (/^mongo(?:sh)?$/.test(name) && [...args, ...heredocs].some((body) => /\.\s*(?:dropDatabase|drop|deleteMany)\s*\(/.test(body))) reasons.push("deleting data");

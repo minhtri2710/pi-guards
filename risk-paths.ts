@@ -207,11 +207,16 @@ function wholeTempGlob(word: string, literal: string, path: string) {
   return /^\.?(?:[*?]|\[[^\]]*\])+$/.test(first) && realRoots("/tmp", process.env.TMPDIR).some((root) => sameFile(root, path));
 }
 
-/** `written` as the shell command names it in each directory it may run in, and where that leads; one that cannot be told leads nowhere. */
+/**
+ * Where `written` may be, in each directory the command may run in: `spelled` holds every place known to be possible, its
+ * links followed too, and counts against a call; `leads` is where it surely is, all an allow may go by, and empty when that cannot be told.
+ */
 export function places(written: string, cwd: Cwd): { spelled: string[]; leads: string[] } {
   const target = normalized(written), whole = target.startsWith("/");
-  const spelled = whole ? [target] : cwd.flatMap((dir) => dir && target ? [resolve(dir, target)] : []);
-  const leads = linked(written, cwd);
+  const leads = linked(written, cwd), named = (path: string) => cwd.flatMap((dir) => dir && path ? [resolve(dir, path)] : []);
+  // `~+` is the directory itself, and `~-` or `~1` may be.
+  const inside = /^~[^/]/.test(written) ? written.replace(/^[^/]*\/*/, "./") : "";
+  const spelled = [...new Set([...(whole ? [target] : named(target)), ...leads, ...named(inside), ...(inside ? linked(inside, cwd) : [])])];
   return { spelled, leads: !computed(target) && !elsewhere(written) && leads.length === cwd.length ? leads : [] };
 }
 const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:(?:mcp-)?auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
@@ -220,7 +225,7 @@ const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.confi
 export const secretFile = (file: string) => SECRET_FILE.test(file) || SECRET_DIRECTORY.test(file) || /^\/proc\/self\/environ$/.test(file);
 const PUBLIC_KEY = /\.pub$|(?:^|[/._-])pub(?:lic)?(?:[._-][^/]*)?\.(?:pem|key)$/i;
 /** Whether reading `written` may return secrets: by its name, by where it leads, and for a pattern by the name before its `*`. Public keys and example files do not. */
-export const sensitive = (written: string, cwd: Cwd) => [normalized(written), ...places(written, cwd).spelled, ...linked(written, cwd)]
+export const sensitive = (written: string, cwd: Cwd) => [normalized(written), ...places(written, cwd).spelled]
   .some((path) => [path, path.replace(/[.*?]+$/, "")].some((name) => secretFile(name) && !PUBLIC_KEY.test(name)));
 /** What deleting the word `arg` reaches, in each directory the command may run in. */
 function targetsOf(arg: string, cwd: Cwd): Target[] {
@@ -270,7 +275,9 @@ export const isRulesFile = (path: string) => (sameFile(basename(path), CONFIG_FI
   && (sameFile(basename(dirname(path)), CONFIG_DIR_NAME) || [getAgentDir(), ...realRoots(getAgentDir())].some((dir) => sameFile(dirname(path), dir))))
   || rulesFiles.paths.some((file) => [file, ...realRoots(file)].some((other) => sameFile(other, path)) || sameInode(file, path));
 /** Whether the folder `path` holds a rules file in use, which a change to all of it replaces. */
-export const holdsRules = (path: string) => rulesFiles.paths.some((file) => existsSync(file) && [file, ...realRoots(file)].some((other) => withinFolded(path, other)));
+const holdsRules = (path: string) => rulesFiles.paths.some((file) => existsSync(file) && [file, ...realRoots(file)].some((other) => withinFolded(path, other)));
+/** Whether a change to all of `written` may change a rules file; in an unknown directory a relative one counts by its name. */
+export const changesRules = (written: string, cwd: Cwd) => places(written, cwd).spelled.some((path) => isRulesFile(path) || holdsRules(path)) || (cwd.includes("") && isRulesFile(normalized(written)));
 const STARTUP_ITEM = new RegExp("^(?:LaunchAgents|LaunchDaemons|StartupItems)$", FOLDS ? "i" : "");
 export const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.toLowerCase(), child.toLowerCase()) : within(parent, child);
 // /var/folders holds each user's temp and cache directories, not system files.

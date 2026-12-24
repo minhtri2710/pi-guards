@@ -3518,6 +3518,31 @@ test("rules: an assignment with a subscript sets a variable beside an allowed co
   });
 });
 
+test("rules: no prefix hides an assignment from an allow", async () => {
+  await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
+    const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
+    for (const prefix of ["time", "time -p", "time --", "time -p --", "\\time", "time time", "! time", "time !", "time {", "{ time", "time -p { !", "if time", "nocorrect", "noglob", "time noglob", "coproc", "time 2>/dev/null", "2>/dev/null time", "time -Z", "time B=1"])
+      for (const assignment of ["PATH=/x", "PATH+=/x", "PATH[0]=/x/x", "PATH=(/x)"]) {
+        const end = (prefix.includes("{") ? "; }" : "") + (prefix.startsWith("if") ? "; then :; fi" : "");
+        assert.equal(await asks(prefix + " " + assignment + end + "; git push -f"), true, prefix + " " + assignment);
+      }
+    for (const command of ["time git push -f", "time -p git push -f", "time make A=1; git push -f", "! time npm test; git push -f", "time { npm test; }; git push -f"]) assert.equal(await asks(command), false, command);
+  });
+});
+
+test("rules: a path the shell fills in still counts against a call", async () => {
+  await withRules({ project: { deny: ["read(secret/**)", "edit(kept/**)"] } }, async ({ main, judged, project }) => {
+    await mkdir(join(project, "src"));
+    await mkdir(join(project, "secret"));
+    await symlink(join(project, "secret"), join(project, "way"));
+    const stopped = async (command: string) => { judged.length = 0; return (await main("bash", { command }))?.block === true || judged.length > 0; };
+    for (const home of ["~+", "~-", "~1", "~+/src/.."])
+      for (const command of ["git mv -f evil HOME/.pi/pi-guards.json", "git mv HOME/.pi/pi-guards.json x", "git mv evil/pi-guards.json HOME/.pi", "git stash push -- HOME/.pi/pi-guards.json", "git stash push -- HOME/.pi", "git checkout x -- HOME/.pi", "cat HOME/.env", "cat HOME/secret/a", "cat HOME/way/a", "cp a HOME/kept/b", "echo x > HOME/.pi/pi-guards.json"]) assert.equal(await stopped(command.replace("HOME", home)), true, command.replace("HOME", home));
+    for (const command of ["cd $X; git mv -f evil .pi/pi-guards.json", "cd ~+; git mv -f evil .pi/pi-guards.json", "cd $X || cd sub; cat way/a"]) assert.equal(await stopped(command), true, command);
+    for (const command of ["git mv a ~+/src/b", "cat ~+/src/a", "git stash push -- ~+/src"]) assert.equal(await stopped(command), false, command);
+  });
+});
+
 test("rules: a parenthesis after a word may define a function, whatever it holds", async () => {
   await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
     const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
