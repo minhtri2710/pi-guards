@@ -109,7 +109,8 @@ export default function (pi: ExtensionAPI) {
   let permissions: PermissionRules | undefined;
   const ruling: Rules["ruling"] = (tool, args, cwd, reason) => rulingOn(permissions ??= loadRules(process.cwd()), tool, args, cwd, reason);
   type Rule = PermissionRules["allow"][number];
-  const alwaysText = (rule: Rule) => `Always allow in this project: ${rule.text}`;
+  /** The question shows the command in full already: a long one is not repeated, which would take the rows it is read in. */
+  const alwaysText = (rule: Rule) => `Always allow in this project: ${rule.text.length > 100 ? "exactly the command above" : rule.text}`;
   /** Saves `rule` for `project` and lets it hold at once, for workers too; the call it was chosen for runs either way. */
   const always = async (project: string, rule: Rule, notify: (text: string, level: "info" | "error") => void) => {
     try { await saveAllow(project, rule); } catch (error) { notify(`pi-guards: not saved, so this call alone is allowed: ${plain((error as Error).message)}`, "error"); return; }
@@ -544,7 +545,8 @@ Saved to ${file}. Set with /guards judge provider/id|default|off, /guards decisi
             title: `${count(offered)}: ${state}. Calls they cover run without a question and without a model, for as long as the list stays exactly this:`,
             command: offered.map((rule) => visible(rule.text)).join("\n"),
             advice: [now.held ? `To take this back, remove the folder from acceptedAllow in ${file}.` : `From ${visible(offered[0].file)}`],
-            options: ["Close", ...(now.held || !trusted ? [] : [accept])]
+            options: ["Close", ...(now.held || !trusted ? [] : [accept])],
+            window: true
           }, life.signal);
           if (choice !== accept || now.held || !trusted) return;
           try { await acceptAllow(project, offered); } catch (error) { ctx.ui.notify(`pi-guards: not saved: ${plain((error as Error).message)}`, "error"); return; }

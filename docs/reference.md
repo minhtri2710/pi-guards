@@ -131,6 +131,8 @@ Your main Pi session offers these choices:
 
 "Always allow" appears only when one rule can say just that command and would clear it. So it is missing for a command with quotes, `*`, a pipe or a second command, for the gravest reasons and sensitive files, for a call that an `ask` rule asks about, and for a command that seems to hold a password or token.
 
+A question that does not fit the window is shown in pages, and says so. Page Down and Page Up turn them. Until you have seen the end, only the first answer, which allows nothing, can be picked. When a command is long, "Always allow" says "exactly the command above" instead of repeating it.
+
 File changes offer neither "for this session" nor "always". There is no time limit on a question, and only one is open at a time.
 
 Without the interactive screen (print or JSON mode), a flagged call that no model allows is blocked.
@@ -325,7 +327,7 @@ The rules are written as in [Claude Code](https://code.claude.com/docs/en/permis
 
 A rule shows the command, not what the command reads from its input, its files or its settings. An allowed `make deploy` or `npm publish` follows the `Makefile` or `.npmrc` it finds, also when an earlier call changed it, or when the same call did so in a way that is not visible: an unpacked archive, a program that writes files, or a script the package runs. The same goes for a git remote, a kubectl or docker context and a terraform workspace.
 
-**A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. Its `allow` rules wait until you accept them: open `/guards` and choose **Allow rules of this project**, which shows every rule in full. They then hold at once, as your own would, and only while Pi trusts the project. They wait again when the list changes in any way, such as after a `git pull`. You are told at the start how many wait or hold.
+**A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. Its `allow` rules wait until you accept them: open `/guards` and choose **Allow rules of this project**, which shows every rule in full, in pages when they do not fit; you can accept only after the last page. They then hold at once, as your own would, and only while Pi trusts the project. They wait again when the list changes in any way, such as after a `git pull`. You are told at the start how many wait or hold.
 
 What you accept is saved in your own `pi-guards.json` under `acceptedAllow`, for that exact folder. Remove the folder there to take it back; that counts from the next session. A script the agent runs that writes this file in a hidden way is not seen, as for any file.
 
