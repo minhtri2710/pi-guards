@@ -42,15 +42,16 @@ const LOCK_WAIT_MS = 2_000, LOCK_STALE_MS = 10_000;
  * was, when the file or `change` does, or when another writer keeps it too long.
  */
 export async function updateConfig(file: string, change: (raw: Record<string, unknown>) => void): Promise<void> {
-  const lock = `${file}.lock`, until = Date.now() + LOCK_WAIT_MS;
+  const lock = `${file}.lock`, clearing = `${lock}.clearing`, until = Date.now() + LOCK_WAIT_MS;
   mkdirSync(dirname(file), { recursive: true });
-  for (;;) {
-    try { writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 }); break; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-    // The link itself is looked at: one that leads nowhere is a lock too. Gone by now, it is free on the next try.
-    let age = 0;
-    try { age = Math.abs(Date.now() - lstatSync(lock).mtimeMs); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    if (age > LOCK_STALE_MS) rmSync(lock, { force: true });
-    else if (Date.now() > until) throw new Error(`another session is writing ${file}`);
+  /** Whether this session made `path`, which was not there. */
+  const takes = (path: string) => { try { writeFileSync(path, String(process.pid), { flag: "wx", mode: 0o600 }); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; return false; } };
+  // The link itself is looked at: one that leads nowhere is a lock too. Gone by now, it is free on the next try.
+  const stale = () => { try { return Math.abs(Date.now() - lstatSync(lock).mtimeMs) > LOCK_STALE_MS; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; return false; } };
+  while (!takes(lock)) {
+    // One session at a time removes an old lock, and looks again first: else it could remove the new lock of a session that was quicker.
+    if (stale() && takes(clearing)) { try { if (stale()) rmSync(lock, { force: true }); } finally { rmSync(clearing, { force: true }); } }
+    else if (Date.now() > until) throw new Error(`another session is writing ${file}, or one that ended left ${lock} behind`);
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   try { updateJsonObject(file, change); } finally { rmSync(lock, { force: true }); }

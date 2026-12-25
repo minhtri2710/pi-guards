@@ -2995,6 +2995,14 @@ test("two sessions that save at once lose no key; a lock left behind is taken ov
     await writeSetting("calibrationLog", true, file);
     assert.equal(readSetting("calibrationLog", file), true);
     const saved = await readFile(file, "utf8");
+    // While another session clears an old lock, this one leaves it alone.
+    await writeFile(lock, "");
+    await utimes(lock, new Date(0), new Date(0));
+    await writeFile(lock + ".clearing", "");
+    await assert.rejects(writeSetting("calibrationLog", false, file), /another session is writing/);
+    assert.deepEqual([(await readdir(dir)).length, await readFile(file, "utf8")], [3, saved]);
+    await rm(lock);
+    await rm(lock + ".clearing");
     await symlink(join(dir, "nowhere"), lock);
     let turns = 0;
     const timer = setInterval(() => turns++, 50);
