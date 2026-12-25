@@ -3392,6 +3392,27 @@ test("a command after a loop or condition with no separator is read as behind on
   for (const command of ["echo for i do x", "for i do echo \"$i\"; done", "for f in *.ts; do wc -l \"$f\"; done", "for ((i=0; i<3; i++)) do echo $i; done", "for ((i=0; i<3; i++)) { echo $i; }", "if [[ -f x ]] then echo y; fi", "while ((n < 3)) do ((n++)); done", "if (true) then ls; fi", "for i in 1; do if true; then ls; fi done", "echo fi then done", "time ls", "case $x in do) ls;; esac"]) assert.equal(riskOf(command), undefined, command);
 });
 
+test("a program named like a built-in object property is read as any unknown program, in both gates", async () => {
+  const names = Object.getOwnPropertyNames(Object.prototype);
+  for (const name of names) for (const text of ["@", "@ x", "@ > out.txt", "x @", "git @ x", "npm run @", "npx @", "uv run @ x", "sudo @", "timeout 5 @ x", "env @=1 ls", "tar @ x", "curl @", "bash -c '@ x'", "echo x | @"]) {
+    const read = (program: string) => { const command = text.replace("@", program); return [reasonsOf(command, "/w"), commandKeys(command)?.map((key) => key.replace(program, "@"))]; };
+    assert.deepEqual(read(name), read("frobnicate"), text + ": " + name);
+  }
+  await withRules({}, async ({ main, worker, judged }) => {
+    for (const name of names) {
+      assert.equal(riskOf(name + "; git push -f"), "pushing to a remote", name);
+      for (const gate of [main, worker]) {
+        await gate("bash", { command: name + " x" });
+        assert.deepEqual(judged, [], name);
+        await gate("bash", { command: name + "; git push -f" });
+        assert.deepEqual(judged.splice(0), ["model"], name);
+      }
+      const { ran } = await worker("bash", { command: name + " x" });
+      assert.equal(ran, true, name);
+    }
+  });
+});
+
 test("brackets in everyday commands are no unread array index", () => {
   const unread = ["[ -f x ]", "[ -f x ] && [ a = b ] || true", "[[ a =~ b[0-9] ]]", "[[ a =~ (b|c)[0-9] ]] && ls", "[[ a == x[1-9]* || b ]]", "ls a[12].txt", "ls a[12].txt | wc -l", "rm-x a[ | ls", "echo 'a[1|0]=x sudo ls'", 'echo "a[1|0]=x sudo ls"', "cat <<'EOF'\na[1|0]=x ls\nEOF", "ls # a[1|0]=x ls", "awk '{ a[$1|0]=1 }' f", "sed 's/a[1|0]=x/b/' f", "jq '.a[0]|.b' f", "case $x in a[1|2]) ls;; b[(]) ls;; esac", "(( a[1|0] = 2 ))", "echo $(( a[1|0] ))", "echo ${a[1|0]}",
     "arr[i]=x", "arr[$i]=x", "arr[i+1]=x", 'map["a b"]=x', "map['a b']=x", 'map["$key"]=x', 'map["$(basename $f)"]=x', "arr[${#arr[@]}]=x", "arr[$((i+1))]=x", "arr[$(date +%s)]=x", "arr[idx[i]]=x", "arr[16#ff]=x", "for i in 1 2; do arr[i]=x; arr[$i]=y; done", "a=([0]=x [k]=y)", "a=([[:digit:]]*.txt [ab]*)", "a[0]=x ls"];

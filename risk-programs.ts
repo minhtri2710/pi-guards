@@ -242,7 +242,7 @@ const takesData = ([program = "", ...args]: readonly string[]) => program === "p
   || (/^(?:python[\d.]*|node)$/.test(program) && ((args[0] === "-m" && args[1] === "pytest") || inputIsData(args, program)));
 /** The tails of a runner's words that may be the command it runs (`uv run git push` gives `git push`, `push`). */
 export function runnerTails(name: string, args: readonly string[]): (readonly string[])[] {
-  const runner = RUNNERS[name];
+  const runner = Object.hasOwn(RUNNERS, name) ? RUNNERS[name] : undefined;
   if (!runner) return [];
   const sub = runner.includes("") ? 0 : args.findIndex((arg) => runner.includes(arg)) + 1;
   if (sub === 0 && !runner.includes("")) return [];
@@ -623,7 +623,7 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
   const copied = /^(?:cp|mv|ln|install|rsync)$/.test(name) ? copyOperands(name, args) : operands;
   // `tar -C`, `unzip -d`, `cp -t`, etc.
   const tarReads = /^(?:bsd|g)?tar$/.test(name) && (/[ct]/.test(tarModes(args)) || args.some((arg) => names(arg, "--create", "--list"))) && !tarExtracts(args);
-  const file = WRITER_FILES[name], dir = tarReads ? undefined : WRITER_DIRS[name];
+  const file = Object.hasOwn(WRITER_FILES, name) ? WRITER_FILES[name] : undefined, dir = !tarReads && Object.hasOwn(WRITER_DIRS, name) ? WRITER_DIRS[name] : undefined;
   const dirs = dir ? optionValues(args, ...dir) : [];
   let into: string | undefined;
   if (/^(?:cp|mv|ln|install|rsync)$/.test(name)) {
