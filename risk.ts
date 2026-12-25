@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, GRANTS, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
-import { type Command, FOLDS, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, naming, optionValues, peel, programName, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected } from "./risk-shell.ts";
-import { BUDGET, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
+import { type Command, FOLDS, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, naming, optionValues, peel, programName, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected, unseen } from "./risk-shell.ts";
+import { BUDGET, REST, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   DELETING_STDIN,
@@ -220,7 +220,21 @@ function readsSecret(name: string, args: readonly string[], words: readonly stri
 }
 
 /** Every reason `words` needs a person; the caller takes the hardest. Each command is recorded with its own, for the permission rules. */
-function commandRisks(words: readonly string[], bodies: readonly string[], piped: boolean, cwd: Cwd): string[] {
+function commandRisks(words: readonly string[], bodies: readonly string[], piped: boolean, from: Cwd): string[] {
+  if (check.rest < 0) return [TOO_COMPLEX];
+  const cwd = [...new Set(from)];
+  return once(["command", words, bodies, piped, cwd], () => readCommand(words, bodies, piped, cwd));
+}
+/** Once the budget is spent the call asks whatever follows, so the same text is not read again; what it was found to risk still counts everywhere it stands, until `rest` is spent too. */
+function once(key: readonly unknown[], read: () => string[]): string[] {
+  if (check.budget >= 0) return read();
+  const text = JSON.stringify(key);
+  if ((check.rest -= text.length) < 0) return [TOO_COMPLEX];
+  let found = check.late.get(text);
+  if (!found) check.late.set(text, found = [...new Set(read())]);
+  return found;
+}
+function readCommand(words: readonly string[], bodies: readonly string[], piped: boolean, cwd: Cwd): string[] {
   const at = check.runs.push({ words, cwd, reasons: [] }) - 1;
   const reasons = programRisks(words, bodies, piped, cwd);
   // `a[0]=x command` is no everyday form, and alone it may be a program with a pattern for a name.
@@ -408,7 +422,9 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   }
   if (name === "uv" && piped && args.includes("run") && args.slice(args.indexOf("run") + 1).includes("-")) reasons.push(TEXT_INTO_SHELL);
   const unknown: Cwd = [...cwd, ""];
-  for (const tail of runnerTails(name, args)) {
+  const { rest, count } = runnerTails(name, args);
+  for (let index = 0; index < count; index++) {
+    const tail = rest.slice(index);
     reasons.push(...commandRisks(tail, [], piped, unknown));
     if (/\s/.test(tail[0])) reasons.push(...risks(tail[0], unknown, piped));
   }
@@ -448,7 +464,12 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
  * Every reason `command` needs a person. `inherited` is true when the text runs with a pipe as its input (`... | bash -c
  * 'sh'`): its commands read that pipe unless a pipe of their own feeds them.
  */
-function risks(text: string, cwd: Cwd, inherited = false): string[] {
+function risks(text: string, from: Cwd, inherited = false): string[] {
+  if (check.rest < 0) return [TOO_COMPLEX];
+  const cwd = [...new Set(from)];
+  return once(["text", text, cwd, inherited], () => readText(text, cwd, inherited));
+}
+function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
   // Text run as a script is shell again: a word marked as quoted data is read afresh, so its marker goes.
   const command = text.replaceAll(LITERAL, "");
   const { commands, closed, complex, defines, unread } = lex(command, 0);
@@ -469,12 +490,12 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
   for (const item of commands) {
     if (!item.piped) pipeline = [];
     if (!item.joined) chain = [];
-    const runner = codeRunner(item.words);
+    const runner = codeRunner(item.words, check.seen);
     if (runner) {
-      const fed = pipeline.some((other) => fetches(other.words));
+      const fed = pipeline.some((other) => fetches(other.words, 0, check.seen));
       const file = scriptFile(item.words), sourcing = runner.program === "source" || runner.program === ".";
       const elsewhere = commands.some((other) => {
-        if (other === item || chain.includes(other) || !fetches(other.words) || discarded(other)) return false;
+        if (other === item || chain.includes(other) || !fetches(other.words, 0, check.seen) || discarded(other)) return false;
         if (!sourcing) return true;
         return file !== undefined && ((file.includes(SUBSTITUTED) && other.substituted)
           || downloadFiles(other.words).some((target) => baseName(normalized(target)) === baseName(normalized(file))));
@@ -487,7 +508,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
           return [...writtenBy(other.words).files, ...(peeled ? writtenBy(peeled.words).files : [])].some((
             target) => baseName(normalized(target)) === baseName(normalized(file)));
         });
-      if ((fed && (readsCode(item.words) || saved)) || elsewhere) reasons.push(DOWNLOAD_INTO_SHELL);
+      if ((fed && (readsCode(item.words, 0, check.seen) || saved)) || elsewhere) reasons.push(DOWNLOAD_INTO_SHELL);
     }
     pipeline.push(item);
     chain.push(item);
@@ -512,7 +533,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
       const bodies = [...item.heredocs, ...hereStrings(item.words), ...feeds];
       if (name === "echo" || name === "printf") bodies.push(options.slice(/^-[neE]+$/.test(options[0] ?? "") ? 1 : 0).join(" "));
       for (const body of bodies) reasons.push(...risks(body.replace(/^%s(?:\\n)?\s+/, "").replaceAll("\\n", "\n"), here));
-      if (fetches(item.words) || pipeline.slice(0, -1).some((other) => fetches(other.words))) reasons.push(DOWNLOAD_INTO_SHELL);
+      if (fetches(item.words, 0, check.seen) || pipeline.slice(0, -1).some((other) => fetches(other.words, 0, check.seen))) reasons.push(DOWNLOAD_INTO_SHELL);
     }
     const target = (dash < 0 ? options.filter((arg) => !/^-[LPe@]+$/.test(arg)) : options.slice(dash + 1))[0];
     // A cd in eval's text moves this shell too (a `sh -c` one does not), and one CDPATH may send elsewhere: either
@@ -534,11 +555,14 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
 function walk(command: string, directory?: string): { reasons: string[]; targets: Target[] } {
   const cwd: Cwd = [resolve(directory ?? process.cwd())];
   check.budget = BUDGET;
+  check.rest = REST;
   check.targets = [];
   check.runs = [];
   check.closed = true;
   check.substituted = false;
   check.defines = false;
+  check.late = new Map();
+  check.seen = unseen();
   try {
     check.workspace = real(cwd[0]);
   } catch {
@@ -550,6 +574,10 @@ function walk(command: string, directory?: string): { reasons: string[]; targets
   try { reasons = risks(command, cwd); } finally { naming.asWritten = false; }
   if (naming.cased) {
     check.budget = BUDGET;
+    check.rest = REST;
+    check.late = new Map();
+    // The names read differently now.
+    check.seen = unseen();
     const written = new Set(reasons);
     reasons = [...reasons, ...risks(command, cwd).filter((reason) => !written.has(reason))];
   }

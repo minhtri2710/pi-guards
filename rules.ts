@@ -315,7 +315,7 @@ function covered(run: Run, rules: readonly Rule[], reach: Reach): boolean {
     if (run.reasons.every((reason) => reason === SENSITIVE_READ)) return true;
   }
   const words = plainWords(peeled.words);
-  if (!words.length || run.words.some(computed) || runnerTails(programName(words[0]), words.slice(1)).length) return false;
+  if (!words.length || run.words.some(computed) || runnerTails(programName(words[0]), words.slice(1)).count) return false;
   const text = words.join(" ");
   return rules.some((rule) => rule.kind === "bash" && matchesText(rule.pattern, text));
 }

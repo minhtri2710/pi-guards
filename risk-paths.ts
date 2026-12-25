@@ -5,7 +5,7 @@ import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, GRANTS, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SENSITIVE_READ, SYSTEM_FILE, TOO_COMPLEX, strongest } from "./risk-reasons.ts";
-import { FOLDS, XARGS_INPUT, computed } from "./risk-shell.ts";
+import { FOLDS, XARGS_INPUT, computed, unseen } from "./risk-shell.ts";
 
 /**
  * The directories a command may run in: one normally, more after a `cd` whose scope (a subshell) the text does not
@@ -146,10 +146,12 @@ const homeConfig = (target: string) => {
 const DEVICE = /^\/dev\/(?!null$|zero$|u?random$|std(?:in|out|err)$|tty\w*$|fd\/)/;
 /** Simple commands checked per riskOf() call; nested shells and wrappers each check every tail, so this bounds the work. */
 export const BUDGET = 2_000;
+/** Characters of commands and scripts read once BUDGET is spent, before the rest is left unread. The call asks by then; reading on finds what a deny rule forbids. */
+export const REST = 300_000_000;
 /** One command the walk reached, behind wrappers and in nested scripts too, where it may run and why it was flagged. */
 export type Run = { words: readonly string[]; cwd: Cwd; reasons: readonly string[] };
-/** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, `budget` the simple commands left to check, `closed` whether every script in it has a clear end and `substituted` and `defines` whether any runs a substitution or defines a function. A /reload loads this file again, so a gate kept across it must see the same cell. */
-export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[], runs: [] as Run[], closed: true, substituted: false, defines: false }));
+/** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, `budget` the simple commands left to check, `closed` whether every script in it has a clear end, `substituted` and `defines` whether any runs a substitution or defines a function, `late` what was found once the budget was spent, `rest` how much text may still be read then, and `seen` the runners and fetches in it, whose tails repeat over its nested texts. A /reload loads this file again, so a gate kept across it must see the same cell. */
+export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[], runs: [] as Run[], closed: true, substituted: false, defines: false, late: new Map<string, string[]>(), rest: 0, seen: unseen() }));
 
 /**
  * One path a deletion command (rm, find -delete, rsync --delete) removes, as the guard itself resolves it, for the models that judge the command.

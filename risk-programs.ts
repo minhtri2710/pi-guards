@@ -1,7 +1,7 @@
 /** Program rules: the risky patterns, the code runners, fetchers and writers, and the per-program option tables. */
 import { posix } from "node:path";
 import { DISK_SYSTEM, MAY_DEPLOY, PRIVILEGE, PUBLISH } from "./risk-reasons.ts";
-import { ASSIGNMENT, BARE_REDIRECT, type Command, FOLDS, OUTPUT, REDIRECT, SUBSTITUTED, XARGS_INPUT, baseName, computed, foldCase, lex, names, optionValues, peel, programName, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
+import { ASSIGNMENT, BARE_REDIRECT, type Command, FOLDS, OUTPUT, REDIRECT, type Runner, SUBSTITUTED, type Seen, XARGS_INPUT, baseName, computed, foldCase, lex, names, optionValues, peel, programName, programOf, start, stdinFrom, unredirected, unseen } from "./risk-shell.ts";
 import { type Cwd, inWorkspace, insideTemp, normalized, noteDeletion } from "./risk-paths.ts";
 
 /**
@@ -240,16 +240,16 @@ const denoArgs = (args: readonly string[]) => { const at = args.findIndex((arg) 
 /** True when the words after the program are surely its data, no command or task: pytest's, and those of a script file or of code on the command line. */
 const takesData = ([program = "", ...args]: readonly string[]) => program === "pytest" || shellScript(program, args) !== undefined
   || (/^(?:python[\d.]*|node)$/.test(program) && ((args[0] === "-m" && args[1] === "pytest") || inputIsData(args, program)));
-/** The tails of a runner's words that may be the command it runs (`uv run git push` gives `git push`, `push`). */
-export function runnerTails(name: string, args: readonly string[]): (readonly string[])[] {
+/** The words of a runner that hold the command it runs: each of the first `count` may start it (`uv run git push` gives `git push`, two). The callers cut the tails, as copies of all of them at every level of a nesting fill the memory. */
+export function runnerTails(name: string, args: readonly string[]): { rest: readonly string[]; count: number } {
   const runner = Object.hasOwn(RUNNERS, name) ? RUNNERS[name] : undefined;
-  if (!runner) return [];
+  if (!runner) return { rest: [], count: 0 };
   const sub = runner.includes("") ? 0 : args.findIndex((arg) => runner.includes(arg)) + 1;
-  if (sub === 0 && !runner.includes("")) return [];
+  if (sub === 0 && !runner.includes("")) return { rest: [], count: 0 };
   const rest = unredirected(args.slice(sub));
   // These run the word right after the subcommand; an option or an expansion there leaves the command's place unknown.
-  if (/^(?:uv|poetry|pipenv|pdm|pnpm)$/.test(name) && sub === 1 && /^(?:run|exec)$/.test(args[0]) && takesData(rest)) return [rest];
-  return rest.map((_, index) => rest.slice(index));
+  if (/^(?:uv|poetry|pipenv|pdm|pnpm)$/.test(name) && sub === 1 && /^(?:run|exec)$/.test(args[0]) && takesData(rest)) return { rest, count: 1 };
+  return { rest, count: rest.length };
 }
 /** Options of shells and interpreters that take the next word as their value (`-o pipefail`, `-W ignore`), so it is no script. */
 export const valuedOption = (program: string, word: string) => SHELLS.has(program) ? /^(?:[-+][a-zA-Z]*[oO]|--rcfile|--init-file|--emulate)$/.test(word)
@@ -337,11 +337,27 @@ export function inputIsData(words: readonly string[], program: string) {
   return code || !computed(script) && /[./]/.test(script);
 }
 
+/** The number of `words` and of each of its tails, by where the tail starts. */
+function numbered(words: readonly string[], { ids }: Seen): number[] {
+  const found = new Array<number>(words.length + 1).fill(0);
+  for (let index = words.length - 1; index >= 0; index--) {
+    const key = `${found[index + 1]} ${words[index]}`;
+    let id = ids.get(key);
+    if (id === undefined) ids.set(key, id = ids.size + 1);
+    found[index] = id;
+  }
+  return found;
+}
+
 /**
  * What runs code in `words`, past any wrappers: a shell, an interpreter or a file run by its path, with the words after
  * it, so `timeout 30 bash -s` gives bash and `-s`.
  */
-export function codeRunner(command: readonly string[]): { reads: boolean; program: string; args: readonly string[]; scripts: readonly string[] } | undefined {
+export function codeRunner(command: readonly string[], seen = unseen(), id = numbered(command, seen)[0]): Runner | undefined {
+  if (!seen.runners.has(id)) seen.runners.set(id, findRunner(command, seen));
+  return seen.runners.get(id);
+}
+function findRunner(command: readonly string[], seen: Seen): Runner | undefined {
   const peeled = peel(command);
   if (peeled) {
     const at = start(peeled.words), word = peeled.words[at], { scripts } = peeled;
@@ -351,7 +367,12 @@ export function codeRunner(command: readonly string[]): { reads: boolean; progra
     if (SHELLS.has(name) || interpreterOf(name)) return { reads: true, program: name, args: peeled.words.slice(at + 1), scripts };
     // A runner (`docker exec -i box python3`) runs a later tail: the first that runs code is the runner's program.
     // A runner's option value may look like a path (`docker exec -w /app box python3`).
-    const inners = runnerTails(name, peeled.words.slice(at + 1)).map(codeRunner).filter((inner) => inner !== undefined);
+    // Every tail is a tail of the first; the shortest goes first, so that a longer one finds its own tails answered.
+    const { rest, count } = runnerTails(name, peeled.words.slice(at + 1)), ids = numbered(rest, seen), inners: Runner[] = [];
+    for (let index = count - 1; index >= 0; index--) {
+      const inner = seen.runners.has(ids[index]) ? seen.runners.get(ids[index]) : codeRunner(rest.slice(index), seen, ids[index]);
+      if (inner) inners.unshift(inner);
+    }
     // An image or container named like an interpreter (`docker run node python3`) is no reader: one that reads its input wins.
     const inner = inners.find((item) => item.reads && readsInput(item.args, item.program)) ?? inners.find((item) => item.reads) ?? inners[0];
     if (inner) return inner;
@@ -369,14 +390,14 @@ export function codeRunner(command: readonly string[]): { reads: boolean; progra
  * True when `words` runs code read from its input: a shell or interpreter reading it, or a script that does, given as a
  * shell's `-c` text or a wrapper's (`bash -c sh`, `flock f -c 'python3'`), whose commands share that input.
  */
-export function readsCode(words: readonly string[], depth = 0): boolean {
-  const runner = codeRunner(words);
+export function readsCode(words: readonly string[], depth = 0, seen = unseen()): boolean {
+  const runner = codeRunner(words, seen);
   if (!runner) return false;
   if (depth > 8 || (runner.reads && readsInput(runner.args, runner.program))) return true;
-  return scriptsOf(runner).some((text) => lex(text, 0).commands.some((item) => readsCode(item.words, depth + 1)));
+  return scriptsOf(runner).some((text) => lex(text, 0).commands.some((item) => readsCode(item.words, depth + 1, seen)));
 }
 /** The shell scripts a code runner runs: a wrapper's (`flock f -c '...'`) and a shell's `-c` text. */
-function scriptsOf(runner: NonNullable<ReturnType<typeof codeRunner>>) {
+function scriptsOf(runner: Runner) {
   const args = unredirected(runner.args);
   // eval, watch, parallel and trap run their words as one script; ssh runs the words after its host.
   if (/^(?:eval|watch|parallel|trap)$/.test(runner.program)) return [...runner.scripts, args.filter((arg) => !arg.startsWith("-")).join(" ")];
@@ -388,15 +409,25 @@ function scriptsOf(runner: NonNullable<ReturnType<typeof codeRunner>>) {
   return [...runner.scripts, ...(own?.script !== undefined && own.options.some((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) ? [own.script] : [])];
 }
 /** True when `words` fetches from beyond this machine, itself or in a script it runs (`bash -c 'curl x'`). */
-export function fetches(words: readonly string[], depth = 0): boolean {
+export function fetches(words: readonly string[], depth = 0, seen = unseen(), id = numbered(words, seen)[0]): boolean {
+  const key = `${depth} ${id}`;
+  let found = seen.fetched.get(key);
+  if (found === undefined) seen.fetched.set(key, found = findFetch(words, depth, seen, id));
+  return found;
+}
+function findFetch(words: readonly string[], depth: number, seen: Seen, id: number): boolean {
   if (fetchesRemote(words)) return true;
   // A runner's program (`uv run curl x`, `docker exec box curl x`) fetches the same as on its own.
   const peeled = peel(words)?.words ?? words, at = start(peeled);
   // A tail that is one word with spaces is a script (`nix-shell --run 'curl x'`).
-  const tailFetches = (tail: readonly string[]) => fetches(tail, depth + 1) || (/\s/.test(tail[0]) && lex(tail[0], 0).commands.some((item) => fetches(item.words, depth + 1)));
-  if (depth <= 8 && runnerTails(programName(peeled[at] ?? ""), peeled.slice(at + 1)).some(tailFetches)) return true;
-  const runner = codeRunner(words);
-  return !!runner && (depth > 8 || scriptsOf(runner).some((text) => lex(text, 0).commands.some((item) => fetches(item.words, depth + 1))));
+  const inText = (text: string) => lex(text, 0).commands.some((item) => fetches(item.words, depth + 1, seen));
+  const { rest, count } = depth <= 8 ? runnerTails(programName(peeled[at] ?? ""), peeled.slice(at + 1)) : { rest: [], count: 0 }, ids = numbered(rest, seen);
+  for (let index = 0; index < count; index++) {
+    if (seen.fetched.get(`${depth + 1} ${ids[index]}`) ?? fetches(rest.slice(index), depth + 1, seen, ids[index])) return true;
+    if (/\s/.test(rest[index]) && inText(rest[index])) return true;
+  }
+  const runner = codeRunner(words, seen, id);
+  return !!runner && (depth > 8 || scriptsOf(runner).some(inText));
 }
 
 // The host must end at a port, a path or the end: `localhost:80@evil.com` names evil.com.

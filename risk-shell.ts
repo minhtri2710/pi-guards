@@ -109,9 +109,10 @@ function assignable(words: readonly string[]): boolean {
  * bodies become words or bodies of their command, never commands; substitutions inside double quotes and unquoted
  * heredocs still run, so they are commands of their own, and the word holding one reads `$()`. `closed` is false when
  * a quote, substitution or heredoc never ends, `defines` true when it may define a function: a `(` follows a word.
+ * `failed` holds where in `s` no arithmetic starts, so that nested tries are made once and not twice a level.
  * `unread` is true when an array index before a program, or in `name=(...)`, has no certain end: what runs is then not known.
  */
-export function lex(s: string, from: number, until?: ")", spans?: [number, number][]): { commands: Command[]; end: number; closed: boolean; complex: boolean; defines: boolean; unread: boolean } {
+export function lex(s: string, from: number, until?: ")", spans?: [number, number][], failed = new Set<number>()): { commands: Command[]; end: number; closed: boolean; complex: boolean; defines: boolean; unread: boolean } {
   const commands: Command[] = [], nested: Command[] = [];
   const pending: { delimiter: string; strip: boolean; expand: boolean; into: string[] }[] = [];
   let words: string[] = [], heredocs: string[] = [], word: string | undefined, piped = false, pipeBefore = false, closed = true, depth = 0, complex = false, defines = false, unread = false;
@@ -194,7 +195,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   };
   const take = (inner: { commands: Command[]; closed: boolean; complex: boolean; defines: boolean; unread: boolean }) => { for (const item of inner.commands) item.substituted = true; nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; defines ||= inner.defines; unread ||= inner.unread; };
   // `$(...)` in `text` from `start`, the index after `$(`: returns the index of its `)`.
-  const paren = (text: string, start: number) => { const inner = lex(text, start, ")", text === s ? spans : undefined); take(inner); return inner.end; };
+  const paren = (text: string, start: number) => { const inner = text === s ? lex(text, start, ")", spans, failed) : lex(text, start, ")"); take(inner); return inner.end; };
   // A backtick substitution, as the shell reads it: `\\`, `` \` `` and `\$` (and `\"` inside double quotes) unescaped.
   const tick = (text: string, start: number, quoted: boolean) => {
     let end = start, raw = "";
@@ -251,6 +252,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   // starts no heredoc, and only its substitutions run, so they alone become commands. The index of its last character; -1,
   // with nothing taken, when it is none (`((a); b)` is two subshells).
   const arithmetic = (from: number, kind: "(" | "["): number => {
+    if (failed.has(from)) return -1;
     const mark = nested.length, wasClosed = closed, wasComplex = complex, wasUnread = unread, saved = word;
     const close = kind === "(" ? ")" : "]";
     let level = 0;
@@ -270,6 +272,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       }
     }
     nested.length = mark; closed = wasClosed; complex = wasComplex; unread = wasUnread; word = saved;
+    failed.add(from);
     return -1;
   };
   // A `$((`, `$[` or `${` at `j`, into `word`: the index of its last character, or -1 when none starts there.
@@ -450,6 +453,15 @@ function heredocDelimiter(s: string, at: number): { delimiter: string; strip: bo
   if (j === begin) return undefined;
   return { delimiter, strip, quoted, simple: simple && /^[\w.@%+:,\/=!-]+$/.test(delimiter), end: j };
 }
+
+/** What runs code in a command: a shell, an interpreter or a file run by its path, with the words after it and the scripts its wrappers run. */
+export type Runner = { reads: boolean; program: string; args: readonly string[]; scripts: readonly string[] };
+/**
+ * What `codeRunner` and `fetches` have found so far, in one walk or for one question. The tails of nested runners are the same words over and over
+ * (`uv run uv run ls`), so each distinct list is answered once: `ids` numbers the lists, from a word and the number of what follows it.
+ */
+export type Seen = { ids: Map<string, number>; runners: Map<number, Runner | undefined>; fetched: Map<string, boolean> };
+export const unseen = (): Seen => ({ ids: new Map(), runners: new Map(), fetched: new Map() });
 
 /** A redirect operator whose target is the next word, as `>` in `> out.txt`. */
 export const BARE_REDIRECT = /^(?:\d*|&)[<>]+(?:&[|!]?|[|!])?$/;
