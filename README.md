@@ -49,7 +49,7 @@ Tell it in plain words what is forbidden, what needs you, what is fine and what 
 
 To save time on routine calls, `/guards decision on` puts TypeSafe's Jev, a small and fast model, in front of the judge. It needs `TYPESAFE_API_KEY` and can only let calls through, never block.
 
-To settle a call for good, write a rule in the same file: `deny`, `ask` or `allow` for commands, files and MCP tools, such as `Bash(git push *)`. See [Your own rules](docs/reference.md#your-own-rules).
+To settle a call for good, write a rule in the same file: `deny`, `ask` or `allow` for commands, files and MCP tools, such as `Bash(git push *)`. **Always allow in this project**, in the question itself, saves such a rule for exactly that command. A project's own `allow` rules hold only after you accept them in `/guards`. See [Your own rules](docs/reference.md#your-own-rules).
 
 A worker's call to an MCP server tool always comes to you, unless a server from your own `mcp.json` marks the tool as read-only or your own rules allow it.
 
