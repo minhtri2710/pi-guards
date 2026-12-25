@@ -106,7 +106,7 @@ export function agentSection(policy: Policy, rules: PermissionRules, trusted: bo
   const own = join(agentDir, CONFIG_FILE), shown = rules.deny.filter((rule) => trusted || rule.file === own), hidden = rules.deny.length - shown.length;
   const groups: [string, readonly string[]][] = [
     ["Never do these. They are blocked, also when the user asks for them:", policy.hard_deny],
-    ["Rules of the user or the project that block a call. `bash(...)` is a command, `edit(...)` and `read(...)` are files, and `*` is any text:", shown.map((rule) => line(rule.text))],
+    ["Rules of the user or the project that block a call. `Bash(...)` is a command, `Edit(...)` and `Read(...)` are files, and `*` is any text. In a path, `//` is the root of the disk and `/` the project:", shown.map((rule) => line(rule.text))],
     ["These need the user. Do them only when the user's own message names this action and its target; otherwise ask first:", policy.soft_deny],
   ];
   const close = "When a task needs one of these, say what you want to do and why, and let the user decide. Do not reach the same result another way: not with a script, another tool or another agent.";

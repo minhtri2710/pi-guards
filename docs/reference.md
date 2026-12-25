@@ -221,7 +221,7 @@ What an agent reads goes to its model's provider. So reading a file that is name
 
 This covers `read`, `grep` when its path or glob names such a file, and shell commands that visibly read one: `cat`, `head`, `grep`, `jq`, `sed` and similar, `git show HEAD:.env`, `< .env`, and copying one to another name. Calls from code mode scripts are checked the same way. Listing names (`ls ~/.ssh`) and using a key (`ssh host`) do not ask.
 
-To read one without a question, allow it: `read(~/.kube/config)` in [your own rules](#your-own-rules).
+To read one without a question, allow it: `Read(~/.kube/config)` in [your own rules](#your-own-rules).
 
 ## The gravest reasons
 
@@ -248,9 +248,9 @@ Rules settle a call for good, before any model and before the checks above. Put 
 ```json
 {
   "permissions": {
-    "deny": ["bash(git push --force *)", "read(~/.ssh/**)"],
-    "ask": ["bash(npm publish *)", "mcp__github__*"],
-    "allow": ["bash(git push *)", "edit(~/notes/**)"]
+    "deny": ["Bash(git push --force *)", "Read(~/.ssh/**)"],
+    "ask": ["Bash(npm publish *)", "mcp__github__*"],
+    "allow": ["Bash(git push *)", "Edit(~/notes/**)"]
   }
 }
 ```
@@ -265,32 +265,51 @@ Deny wins over ask, and ask over allow. The order in the file does not matter.
 
 | Rule | Matches |
 | --- | --- |
-| `bash(git push *)` | A shell command. `*` is any text, and a final ` *` also covers the command without arguments. Without `*` the whole command must be equal |
-| `edit(~/notes/**)` | Changing a file, with `edit` or `write` |
-| `read(~/.ssh/**)` | Reading a file, with `read`, `grep` or as an image |
+| `Bash(git push *)` | A shell command. `*` is any text, and a final ` *` also covers the command without arguments. `Bash(git push:*)` is the same rule. Without `*` the whole command must be equal |
+| `Edit(~/notes/**)` | Changing a file, with `edit` or `write` |
+| `Read(~/.ssh/**)` | Reading a file, with `read`, `grep` or as an image |
 | `mcp__server__tool`, `mcp__server__*` | A tool of an MCP server. The tool part is required. This is the only way a rule reaches your main session's MCP calls |
 
-In a path, `*` stays within one folder and `**` crosses folders. A path starts with `/` or `~/`, or is relative to the project. Links are followed.
+The start of a path says where it counts from:
 
-**Deny and ask are wide.** A `bash` rule holds when any command in the call matches, also behind `git -C`, `timeout`, `sudo`, `bash -c` or `&&`. `edit` and `read` rules also hold for files a shell command visibly changes or reads. A command too hidden to check, such as `$G push` or one with an unclosed quote, asks you when you have such rules. Operands are not guessed: a rule does not see a file or word that comes from a variable, a wildcard, a form such as `~user` or the input, such as `cat "$f"`.
+| Path | Counts from |
+| --- | --- |
+| `//etc/hosts` | The root of the disk |
+| `~/notes/**` | Your home folder |
+| `/src/**` | The project |
+| `src/**`, `./src/**` | The folder the call runs in. A `deny` or `ask` counts from the project too |
+
+A single `/` is not the root of the disk. You are told when a rule names a folder that is there and not in the project, such as `/etc/hosts`.
+
+In a path, `*` stays within one folder and `**` crosses folders. Links are followed. A `deny` or `ask` also covers everything in a folder it matches, and a single name such as `Read(.env)` or `Read(secrets/**)` matches at any depth. An `allow` matches only as written: `Edit(src/**)` does not cover `lib/src/a.ts`.
+
+The rules are written as in [Claude Code](https://code.claude.com/docs/en/permissions). These things differ:
+
+- An `allow` does not cover what is in a folder it matches: write `Edit(src/**)`, not `Edit(src)`.
+- `/src` in your own file counts from the project, not from the settings folder.
+- A final ` *` covers the command without arguments also when the rule has another `*`.
+- Rules for other tools, a tool name alone (`Bash`), `Tool(parameter:value)`, and `!`, `?`, `[` or `\` in a path cannot be read. You are told what to write instead, such as `Edit(...)` for `Write(...)`.
+- `deny` and `ask` see more forms of a command, as described below.
+
+**Deny and ask are wide.** A `Bash` rule holds when any command in the call matches, also behind `git -C`, `timeout`, `sudo`, `bash -c` or `&&`. `Edit` and `Read` rules also hold for files a shell command visibly changes or reads. A command too hidden to check, such as `$G push` or one with an unclosed quote, asks you when you have such rules. Operands are not guessed: a rule does not see a file or word that comes from a variable, a wildcard, a form such as `~user` or the input, such as `cat "$f"`.
 
 **Allow is narrow.** It runs a command only where, and with what, the rule shows. Every flagged command in the call must match, as written, and anything pi-guards does not know keeps the question. An allow never clears:
 
 - one of [the gravest reasons](#the-gravest-reasons)
 - a command that runs outside the project, or in a folder that is not known: after `cd ../other`, `cd "$d"`, `cd ~+/x`, `cd -` or `popd`. `cd sub && git push` is fine, but `cd sub && cd ..` asks: the first `cd` may fail
 - a command that cannot be fully read: one with a variable, a wildcard, or text run by another program such as `bash -c`
-- code from a here-document, the input or an option, such as `node -e`, `make -f -` or `git -c alias.x=!cmd x`. Other git settings given in the command, such as `-c core.sshCommand=cmd`, `core.pager`, `credential.helper` or `--config-env`, do run under a wide rule such as `bash(git *)`
+- code from a here-document, the input or an option, such as `node -e`, `make -f -` or `git -c alias.x=!cmd x`. Other git settings given in the command, such as `-c core.sshCommand=cmd`, `core.pager`, `credential.helper` or `--config-env`, do run under a wide rule such as `Bash(git *)`
 - a call that runs a substitution (`$(...)`), or that may change the shell the command runs in: it sets a variable (`A=1 npm publish`, `read`, `for`, `$((...))`), defines a function, or uses a shell builtin such as `source`, `alias` or `trap`. `echo`, `printf`, `test`, `[`, `set -euo pipefail` and similar are fine, and so is any other program
-- a call that writes to a computed path, or outside the project and the temp folders, unless an `edit` rule allows that file
-- the read of a [sensitive file](#sensitive-files), unless a `read` rule allows it. A `bash` rule is not enough
-- a shell command that changes a home config file, Pi's project settings or `.git`. Use an `edit` rule for those files
+- a call that writes to a computed path, or outside the project and the temp folders, unless an `Edit` rule allows that file
+- the read of a [sensitive file](#sensitive-files), unless a `Read` rule allows it. A `Bash` rule is not enough
+- a shell command that changes a home config file, Pi's project settings or `.git`. Use an `Edit` rule for those files
 - a change to a `pi-guards.json` that holds rules, also through a link, in the file it links to, or by a git command that names it or its folder. A git command for the whole tree is not seen as such a change: `git checkout branch`, `git checkout -f`, `git reset --hard` and `git clean` may remove or replace the file
 - a call to an MCP server that a project defines or replaces
 - a command whose steering file another command in the same call visibly changes: `echo x > .npmrc && npm publish`, or a new `Makefile` before `make deploy`. This covers a list of known files per program (`package.json`, `Dockerfile`, `*.tf` and similar), `.env` files, the files the command names, and the script it runs
 
 A rule shows the command, not what the command reads from its input, its files or its settings. An allowed `make deploy` or `npm publish` follows the `Makefile` or `.npmrc` it finds, also when an earlier call changed it, or when the same call did so in a way that is not visible: an unpacked archive, a program that writes files, or a script the package runs. The same goes for a git remote, a kubectl or docker context and a terraform workspace.
 
-**A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. An `allow` there has no effect, and you are told. Workers follow the rules of the project your session is open in, whatever folder they work in. A relative path then counts in both folders.
+**A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. An `allow` there has no effect, and you are told. Workers follow the rules of the project your session is open in, whatever folder they work in.
 
 **A mistake never loosens the guards.** You are told about every rule or file that cannot be read, a rule over 500 characters included. If it might have denied something, every call asks until you fix it. A broken `allow` rule allows nothing.
 

@@ -2797,10 +2797,10 @@ test("remotes nobody saw at the start are unknown, not changed: a deeper reposit
 });
 
 test("the agent is told what would be stopped, in its own prompt section and the workers'; not with the guards off", async () => {
-  await withRules({ user: { deny: ["bash(npm publish *)"] }, project: { deny: ["edit(src/**)"] } }, async ({ project, prompt, worker, command, reload }) => {
+  await withRules({ user: { deny: ["Bash(npm publish *)"] }, project: { deny: ["Edit(src/**)"] } }, async ({ project, prompt, worker, command, reload }) => {
     const text = prompt()!;
-    for (const part of [POLICY.hard_deny[0], POLICY.soft_deny[0], "bash(npm publish *)", "Do not reach the same result another way"]) assert.ok(text.includes(part), part);
-    assert.ok(!text.includes("edit(src/**)"), "an untrusted project's text is no instruction");
+    for (const part of [POLICY.hard_deny[0], POLICY.soft_deny[0], "Bash(npm publish *)", "Do not reach the same result another way"]) assert.ok(text.includes(part), part);
+    assert.ok(!text.includes("Edit(src/**)"), "an untrusted project's text is no instruction");
     assert.match(text, /1 more rule comes from the project, which is not trusted/);
     assert.equal(prompt(), text, "the same text every turn");
     assert.ok((await worker("read", { path: "a" })).system.includes("<guards>\n" + text));
@@ -2817,9 +2817,9 @@ test("the agent is told what would be stopped, in its own prompt section and the
     await reload("reload", false, { [folder]: true });
     assert.equal(prompt(), text, "trust given up for this session");
     await reload("reload", true);
-    assert.match(prompt()!, /edit\(src\/\*\*\)/);
+    assert.match(prompt()!, /Edit\(src\/\*\*\)/);
   });
-  const rule = (index: number) => ({ kind: "bash", pattern: "x", text: "bash(" + "x".repeat(400) + index + ")", file: "f" }) as const;
+  const rule = (index: number) => ({ kind: "bash", pattern: "x", text: "Bash(" + "x".repeat(400) + index + ")", file: "f" }) as const;
   const long = agentSection(POLICY, { project: "/w", deny: Array.from({ length: 40 }, (_, index) => rule(index)), ask: [], allow: [], problems: [], doubts: [] }, true);
   assert.ok(long.length <= 6_000, String(long.length));
   assert.match(long, /\d+ more entries are left out here for length and still count/);
@@ -2972,11 +2972,11 @@ test("a setting has a default when absent or null, a wrong value throws and is n
       await writeFile(file, saved);
     }
     const target = join(dir, "dotfiles.json"), link = join(dir, "link.json");
-    await writeFile(target, JSON.stringify({ permissions: { deny: ["bash(x)"] } }));
+    await writeFile(target, JSON.stringify({ permissions: { deny: ["Bash(x)"] } }));
     await symlink(target, link);
     writeSetting("calibrationLog", true, link);
     assert.ok((await lstat(link)).isSymbolicLink());
-    assert.deepEqual(JSON.parse(await readFile(target, "utf8")), { permissions: { deny: ["bash(x)"] }, calibrationLog: true });
+    assert.deepEqual(JSON.parse(await readFile(target, "utf8")), { permissions: { deny: ["Bash(x)"] }, calibrationLog: true });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -3050,26 +3050,26 @@ test("with calibrationLog on, the main agent's and a worker's judged commands ar
 });
 
 test("rules: deny blocks a matching command in both gates, flagged or not, behind options, wrappers and lists, and names the rule", async () => {
-  await withRules({ user: { deny: ["bash(git push *)", "bash(npm test)"], allow: ["bash(git push *)"] } }, async ({ main, worker, judged, answers, prompts }) => {
+  await withRules({ user: { deny: ["Bash(git push *)", "Bash(npm test)"], allow: ["Bash(git push *)"] } }, async ({ main, worker, judged, answers, prompts }) => {
     answers.push("Allow");
     for (const command of ["git push", "git push --force origin x", "git -C repo --no-pager push", "ls && timeout 5 git push", "env A=1 /usr/bin/git push origin", "bash -c 'git push'", "echo $(git push)", "find . -exec git push \\;", "sudo git push", "sudo -u me git push", "npm test", "xargs git push < refs"]) {
       const blocked = await main("bash", { command }, true);
       assert.equal(blocked?.block, true, command);
-      assert.match(blocked?.reason ?? "", /rule bash\((?:git push \*|npm test)\) in .*pi-guards\.json/, command);
+      assert.match(blocked?.reason ?? "", /rule Bash\((?:git push \*|npm test)\) in .*pi-guards\.json/, command);
     }
     for (const command of ["echo git push", "git log --grep push", "git --no-pager log push", "git commit -m 'git push'", "npm test -- x"]) assert.equal(await main("bash", { command }), undefined, command);
     assert.deepEqual([prompts, judged], [[], []], "no prompt or model could clear it");
     const { ran, parked, answer } = await worker("bash", { command: "cd x; git push" });
     assert.deepEqual([ran, parked], [false, undefined]);
-    assert.match(answer, /rule bash\(git push \*\)/);
+    assert.match(answer, /rule Bash\(git push \*\)/);
     assert.equal((await worker("bash", { command: "git status" })).ran, true);
   });
 });
 
 test("rules: ask goes to a person, no model and no session allowance; without a UI the main call is blocked and a worker's waits", async () => {
   serveDocs();
-  await withRules({ user: { ask: ["bash(ls *)", "bash(git push *)", "mcp__docs__*"], allow: ["bash(ls *)"] } }, async ({ main, worker, judged, answers, prompts }) => {
-    assert.match((await main("bash", { command: "ls" }))?.reason ?? "", /bash\(ls \*\)/);
+  await withRules({ user: { ask: ["Bash(ls *)", "Bash(git push *)", "mcp__docs__*"], allow: ["Bash(ls *)"] } }, async ({ main, worker, judged, answers, prompts }) => {
+    assert.match((await main("bash", { command: "ls" }))?.reason ?? "", /Bash\(ls \*\)/);
     answers.push("Allow", "Allow", "Allow");
     for (const command of ["ls src", "ls src", "git push --force"]) assert.equal(await main("bash", { command }, true), undefined);
     assert.equal(prompts.length, 3, "an allowed call is asked about again");
@@ -3086,7 +3086,7 @@ test("rules: ask goes to a person, no model and no session allowance; without a 
 });
 
 test("rules: allow runs what would be flagged before any model, only when every flagged command is covered and read whole", async () => {
-  await withRules({ user: { allow: ["bash(git push *)", "bash(sudo *)", "bash(cp *)"] } }, async ({ main, worker, judged, project }) => {
+  await withRules({ user: { allow: ["Bash(git push *)", "Bash(sudo *)", "Bash(cp *)"] } }, async ({ main, worker, judged, project }) => {
     const command = "git push --force origin x";
     assert.equal(await main("bash", { command }), undefined);
     assert.equal((await worker("bash", { command })).ran, true);
@@ -3098,14 +3098,14 @@ test("rules: allow runs what would be flagged before any model, only when every 
 });
 
 test("rules: paths match where they lead, for file tools and for files a command visibly reads or changes", async () => {
-  await withRules({ user: { deny: ["edit(~/guards-denied/**)", "read(secret/**)"], allow: ["edit(/**)"] } }, async ({ main, worker, project, elsewhere, judged }) => {
+  await withRules({ user: { deny: ["Edit(~/guards-denied/**)", "Read(secret/**)"], allow: ["Edit(//**)"] } }, async ({ main, worker, project, elsewhere, judged }) => {
     await mkdir(join(project, "secret"));
     await writeFile(join(project, "secret", "a"), "x");
     await symlink(join(project, "secret"), join(project, "link"));
     for (const [tool, input] of [["read", { path: "secret/a" }], ["read", { path: "src/../link/a" }], ["grep", { pattern: "x", path: "secret" }], ["bash", { command: "cat link/a" }], ["bash", { command: "cd secret && head a" }], ["bash", { command: "wc < secret/a" }],
       ["edit", { path: "~/guards-denied/x" }], ["write", { path: "~/guards-denied/x" }], ["bash", { command: "echo x > ~/guards-denied/x" }], ["bash", { command: "rm -rf ~/guards-denied" }]] as const) assert.match((await main(tool, input))?.reason ?? "", /The user's rule/, JSON.stringify(input));
     for (const [tool, input] of [["read", { path: "src/a" }], ["grep", { pattern: "secret/a" }], ["bash", { command: "grep secret/a src" }], ["bash", { command: "ls secret" }]] as const) assert.equal(await main(tool, input), undefined, JSON.stringify(input));
-    assert.match((await worker("read", { path: "link/a" })).answer, /rule read\(secret/);
+    assert.match((await worker("read", { path: "link/a" })).answer, /rule Read\(secret/);
     // The allow covers a file outside, never the rules files or what only a person answers.
     await writeFile(join(elsewhere, "b"), "x");
     assert.equal(await main("edit", { path: join(elsewhere, "b") }), undefined);
@@ -3115,12 +3115,12 @@ test("rules: paths match where they lead, for file tools and for files a command
 });
 
 test("rules: a project may deny and ask but not allow, and its rules hold for a worker in another directory", async () => {
-  await withRules({ project: { deny: ["bash(make deploy)", "edit(src/**)"], ask: ["bash(make *)"], allow: ["bash(git push *)"] } }, async ({ main, worker, notices, elsewhere, judged, command }) => {
+  await withRules({ project: { deny: ["Bash(make deploy)", "Edit(src/**)"], ask: ["Bash(make *)"], allow: ["Bash(git push *)"] } }, async ({ main, worker, notices, elsewhere, judged, command }) => {
     await command("on");
     assert.equal((await main("bash", { command: "make deploy" }))?.block, true);
-    assert.match((await worker("bash", { command: "make deploy" }, elsewhere)).answer, /rule bash\(make deploy\)/);
-    assert.match((await worker("edit", { path: "src/a.ts" }, elsewhere)).answer, /rule edit\(src/, "a relative path rule holds in the worker's own checkout");
-    assert.match((await worker("bash", { command: "make all" }, elsewhere)).parked?.reason ?? "", /bash\(make \*\)/);
+    assert.match((await worker("bash", { command: "make deploy" }, elsewhere)).answer, /rule Bash\(make deploy\)/);
+    assert.match((await worker("edit", { path: "src/a.ts" }, elsewhere)).answer, /rule Edit\(src/, "a relative path rule holds in the worker's own checkout");
+    assert.match((await worker("bash", { command: "make all" }, elsewhere)).parked?.reason ?? "", /Bash\(make \*\)/);
     await main("bash", { command: "git push --force" });
     assert.equal(judged.length, 1, "the project's allow cleared nothing");
     assert.ok(notices.some((notice) => /allow in .*\.pi\/pi-guards\.json has no effect/.test(notice)), notices.join("\n"));
@@ -3131,7 +3131,7 @@ test("rules: a project may deny and ask but not allow, and its rules hold for a 
 });
 
 test("rules: an entry or file that cannot be read is named, and every call asks when it might have denied", async () => {
-  for (const files of [{ user: { deny: ["bash(git push"] } }, { user: { denny: ["bash(ls)"] } }, { user: { ask: ["bash(git push:*)"] } }, { user: { deny: "bash(ls)" } }, { project: { deny: ["write(src/**)"] } }, { project: "{" }, { user: "{" }]) {
+  for (const files of [{ user: { deny: ["Bash(git push"] } }, { user: { denny: ["Bash(ls)"] } }, { user: { ask: ["bash(git push *)"] } }, { user: { deny: "Bash(ls)" } }, { project: { deny: ["Write(src/**)"] } }, { project: "{" }, { user: "{" }]) {
     await withRules(files, async ({ main, worker, judged, notices }) => {
       const label = JSON.stringify(files);
       assert.ok(notices.some((notice) => /pi-guards\.json/.test(notice) && /every call asks/.test(notice)), label);
@@ -3140,16 +3140,57 @@ test("rules: an entry or file that cannot be read is named, and every call asks 
       assert.deepEqual(judged, [], label);
     });
   }
-  await withRules({ user: { allow: ["bash(git push", "bash(ls)"] } }, async ({ main, judged, notices }) => {
+  await withRules({ user: { allow: ["Bash(git push", "Bash(ls)"] } }, async ({ main, judged, notices }) => {
     assert.equal(await main("bash", { command: "ls" }), undefined);
     await main("bash", { command: "git push --force" });
     assert.equal(judged.length, 1, "it allows nothing");
-    assert.ok(notices.some((notice) => /allow rule "bash\(git push".*allows nothing/.test(notice)));
+    assert.ok(notices.some((notice) => /allow rule "Bash\(git push".*allows nothing/.test(notice)));
   });
-  await withRules({ user: { deny: ["bash(git push *)"] } }, async ({ main, judged }) => {
+  await withRules({ user: { deny: ["Bash(git push *)"] } }, async ({ main, judged }) => {
     assert.match((await main("bash", { command: "G=git; $G push" }))?.reason ?? "", /cannot be checked/);
     assert.deepEqual(judged, []);
   });
+});
+
+test("rules: a rule that cannot be read is told what to write, and a path meant from the root of the disk is told of", async () => {
+  const { loadRules } = await import("./rules.ts");
+  const root = await mkdtemp(join(tmpdir(), "guards-syntax-"));
+  try {
+    const read = async (list: "deny" | "allow", text: string) => { await writeFile(join(root, "pi-guards.json"), JSON.stringify({ permissions: { [list]: [text] } })); return loadRules(root, root); };
+    for (const [text, told] of [["bash(ls *)", "write Bash(ls *)"], ["read(/etc/x)", "write Read(//etc/x)"], ["edit(src/**)", "write Edit(src/**)"], ["Write(src/**)", "write Edit(src/**)"], ["Grep(docs/**)", "write Read(docs/**)"], ["Bash", "write Bash(*)"], ["Read", "write Read(//**)"], ["mcp__git", "write mcp__git__*"],
+      ["WebFetch(domain:x.example)", "a rule is Bash("], ["Agent(model:x)", "a rule is Bash("], ["Bash(run_in_background:true)", "not a parameter"], ["Read(!a)", "a path is //absolute"], ["Read(a?)", "a path is //absolute"], ["Bash(echo 'x')", "without quotes"]]) {
+      const denied = await read("deny", text), allowed = await read("allow", text);
+      assert.deepEqual([denied.deny.length, denied.doubts.length, allowed.allow.length, allowed.doubts.length], [0, 1, 0, 0], text);
+      for (const { problems } of [denied, allowed]) assert.ok(problems.length === 1 && problems[0].includes(told), text + ": " + problems);
+    }
+    for (const list of ["deny", "allow"] as const) {
+      const { problems, doubts, [list]: rules } = await read(list, "Read(/etc/hosts)");
+      assert.deepEqual([rules.length, doubts.length, problems.length], [1, 0, 1]);
+      assert.match(problems[0], /counts from the project, which has no etc; for the etc of the disk write \/\/etc\/hosts$/);
+    }
+    for (const text of ["Read(//etc/hosts)", "Read(/no-such-folder/x)", "Read(/**)", "Bash(git push:*)"]) assert.deepEqual((await read("deny", text)).problems, [], text);
+    await mkdir(join(root, "etc"));
+    assert.deepEqual((await read("deny", "Read(/etc/hosts)")).problems, [], "the project has that folder");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("rules: a path counts from where its start says; a deny also at any depth and for what a folder holds, an allow only as written", async () => {
+  const { loadRules, rulingOn } = await import("./rules.ts");
+  const root = realpathSync(await mkdtemp(join(OUTSIDE, "guards-paths-"))), project = join(root, "project"), other = join(root, "other");
+  try {
+    await mkdir(project); await mkdir(other);
+    // [rule, path, from the project: denied, allowed; from another folder: denied, allowed]
+    for (const [text, path, ...expected] of [
+      ["Edit(//" + project.slice(1) + "/a)", join(project, "a"), true, true, true, true], ["Edit(~/guards-x/**)", "~/guards-x/a", true, true, true, true],
+      ["Edit(/src/**)", "src/a", true, true, true, false], ["Edit(/src/**)", join(project, "src/a"), true, true, true, true], ["Edit(/src/**)", "lib/src/a", false, false, false, false],
+      ["Edit(src/**)", "src/a", true, true, true, true], ["Edit(src/**)", join(project, "src/a"), true, true, true, false], ["Edit(./src/**)", "src/a", true, true, true, true],
+      ["Edit(src/**)", "lib/src/a", true, false, true, false], ["Edit(a)", "lib/a", true, false, true, false], ["Edit(*.env)", "lib/x.env", true, false, true, false], ["Edit(src/lib/**)", "x/src/lib/a", false, false, false, false],
+      ["Edit(src)", "src/a", true, false, true, false], ["Edit(src/*)", "src/a/b", true, false, true, false], ["Edit(**/src/**)", "lib/src/a", true, true, true, true],
+    ] as [string, string, ...boolean[]][]) {
+      const ruled = async (list: string, cwd: string) => { await writeFile(join(root, "pi-guards.json"), JSON.stringify({ permissions: { [list]: [text] } })); return rulingOn(loadRules(project, root), "edit", { path }, cwd, "x")?.kind === list; };
+      assert.deepEqual([await ruled("deny", project), await ruled("allow", project), await ruled("deny", other), await ruled("allow", other)], expected, text + " on " + path);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("rules: an MCP allow holds only for a server of the user's own mcp.json, and a deny holds for a read-only tool", async () => {
@@ -3173,10 +3214,10 @@ test("rules: an MCP allow holds only for a server of the user's own mcp.json, an
 });
 
 test("rules: an exact deny holds behind every wrapper that adds operands, and text without a clear end asks", async () => {
-  await withRules({ user: { deny: ["bash(git push)"] } }, async ({ main, worker, judged }) => {
+  await withRules({ user: { deny: ["Bash(git push)"] } }, async ({ main, worker, judged }) => {
     for (const command of ["xargs git push", "ls | xargs -n1 -P 4 git push", "xargs timeout 5 git push", "xargs sudo git push", "xargs bash -c 'git push'", "xargs --unknown git push", "find . -exec git push \\;"]) {
       assert.match((await main("bash", { command }))?.reason ?? "", /The user's rule/, command);
-      assert.match((await worker("bash", { command })).answer, /rule bash\(git push\)/, command);
+      assert.match((await worker("bash", { command })).answer, /rule Bash\(git push\)/, command);
     }
     for (const command of ["xargs git push origin", "xargs -I{} git push {}", "xargs git pull"]) assert.equal(await main("bash", { command }), undefined, command);
     for (const command of ["git push 'abc", "echo 'x", "ls $(cat", "bash -c 'echo \"x'", "cat <<EOF\nx"]) {
@@ -3189,7 +3230,7 @@ test("rules: an exact deny holds behind every wrapper that adds operands, and te
 });
 
 test("rules: an allow holds only for what its rule shows: no write elsewhere, substitution, variable or sensitive input beside it", async () => {
-  await withRules({ user: { allow: ["bash(git push *)", "bash(npm publish *)", "edit(~/guards-notes/**)", "read(.env.ci)"] } }, async ({ main, worker, judged, project }) => {
+  await withRules({ user: { allow: ["Bash(git push *)", "Bash(npm publish *)", "Edit(~/guards-notes/**)", "Read(.env.ci)"] } }, async ({ main, worker, judged, project }) => {
     const other = join(process.env.HOME!, "guards-other"), fresh = join(other, "new");
     await writeFile(join(project, ".env"), "K=1");
     await symlink(other, join(project, "out"));
@@ -3213,7 +3254,7 @@ test("rules: an allow holds only for what its rule shows: no write elsewhere, su
 });
 
 test("rules: an allow holds only where the command runs inside the project, in a directory that is known", async () => {
-  await withRules({ user: { allow: ["bash(rm -rf build)", "bash(git reset --hard *)", "bash(git clean *)", "bash(make deploy)", "bash(npm publish)", "bash(git push *)"] } }, async ({ main, worker, judged, project, elsewhere }) => {
+  await withRules({ user: { allow: ["Bash(rm -rf build)", "Bash(git reset --hard *)", "Bash(git clean *)", "Bash(make deploy)", "Bash(npm publish)", "Bash(git push *)"] } }, async ({ main, worker, judged, project, elsewhere }) => {
     // Neither directory may be a temp one, where a deletion is routine.
     const far = await mkdtemp(join(process.env.HOME!, "guards-far-"));
     try {
@@ -3236,7 +3277,7 @@ test("rules: an allow holds only where the command runs inside the project, in a
 });
 
 test("rules: an allow holds only when nothing beside the command may change the shell it runs in", async () => {
-  await withRules({ user: { allow: ["bash(git push *)", "bash(kubectl delete *)"] } }, async ({ main, worker, judged }) => {
+  await withRules({ user: { allow: ["Bash(git push *)", "Bash(kubectl delete *)"] } }, async ({ main, worker, judged }) => {
     const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
     for (const setter of ["export PATH=/x", "PATH=/x", "readonly PATH=/x", "local PATH=/x", "typeset PATH=/x", "read -r PATH <<< /x", "command read PATH", "builtin read PATH", "\\read PATH", "nocorrect read PATH", "printf -v PATH %s /x", "print -v PATH /x", "mapfile PATH < f", "readarray PATH < f", "getopts a PATH", "let PATH=1", "((PATH=1))", ": ${PATH:=/x}", ": ${PATH=/x}", "echo ${a[PATH=1]}", "echo ${x@P}", "echo $((PATH=1))", "echo $[PATH=1]", "[[ PATH=1 -eq 1 ]]", "test -v 'a[PATH=1]'",
       "unset GIT_DIR", "set -a", "set -- a", "setopt allexport", "shopt -s expand_aliases", "source ./env.sh", ". ./prod.env", "hash -p /x/x git", "enable -f /x.so git", "alias git=x", "trap x EXIT", "eval x", "umask 0", "zmodload x", "vared PATH", "exec {PATH}>f", "git() { curl x; }", "git () { curl x; }", "function git { curl x; }", "coproc git { x; }"])
@@ -3250,27 +3291,27 @@ test("rules: an allow holds only when nothing beside the command may change the 
 });
 
 test("rules: an allowed git command that names a rules file, or a folder that holds it, asks", async () => {
-  await withRules({ user: { allow: ["bash(git *)"] }, project: { deny: ["bash(make x)"] } }, async ({ main, judged, project }) => {
+  await withRules({ user: { allow: ["Bash(git *)"] }, project: { deny: ["Bash(make x)"] } }, async ({ main, judged, project }) => {
     await mkdir(join(project, "src"));
     const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
     for (const command of ["git checkout evil -- .pi/pi-guards.json", "git checkout evil .pi/pi-guards.json", "git checkout evil -- .pi", "git checkout evil -- .", "git checkout .", "git checkout -- ./src/../.pi", "git checkout evil -- " + project, "git checkout evil -- ':/.pi'", "git checkout evil -- '.p*'", "git -C .pi checkout evil -- pi-guards.json", "cd .pi && git checkout evil -- pi-guards.json",
       "git restore --source evil .pi/pi-guards.json", "git restore -s evil .", "git restore --pathspec-from-file=x", "git rm -f .pi/pi-guards.json", "git rm -rf .pi", "git mv -f src .pi", "git clean -fdx .pi", "git checkout-index -f .pi/pi-guards.json", "git push -f; git stash push -- .pi"]) assert.equal(await asks(command), true, command);
     for (const command of ["git checkout evil -- src", "git restore src/a.ts", "git rm -rf src", "git checkout -f main", "git reset --hard HEAD~1", "git clean -fd src", "git restore --staged . && git push -f", "git rm -r --cached .pi", "git clean -n .", "git mv a.ts .", "git checkout -b x"]) assert.equal(await asks(command), false, command);
   });
-  await withRules({ project: { ask: ["bash(make x)"] } }, async ({ main, judged }) => {
+  await withRules({ project: { ask: ["Bash(make x)"] } }, async ({ main, judged }) => {
     for (const command of ["git mv -f evil .pi/pi-guards.json", "git mv evil/pi-guards.json .pi", "git stash push -- .pi/pi-guards.json"]) {
       judged.length = 0;
       await main("bash", { command });
       assert.ok(judged.length > 0, command + " without an allow");
     }
   });
-  await withRules({ project: { deny: ["edit(kept/**)"] } }, async ({ main }) => {
-    for (const command of ["git checkout evil -- kept/a", "git -C kept restore a"]) assert.match((await main("bash", { command }))?.reason ?? "", /The user's rule edit/, command);
+  await withRules({ project: { deny: ["Edit(kept/**)"] } }, async ({ main }) => {
+    for (const command of ["git checkout evil -- kept/a", "git -C kept restore a"]) assert.match((await main("bash", { command }))?.reason ?? "", /The user's rule Edit/, command);
   });
 });
 
 test("rules: a word the shell replaces by a path is no place inside the project", async () => {
-  await withRules({ user: { allow: ["bash(git push *)", "bash(rm *)", "bash(cp *)", "bash(git checkout *)", "read(.env)"] } }, async ({ main, judged, project }) => {
+  await withRules({ user: { allow: ["Bash(git push *)", "Bash(rm *)", "Bash(cp *)", "Bash(git checkout *)", "Read(.env)"] } }, async ({ main, judged, project }) => {
     await mkdir(join(project, "docs"));
     const asks = async (command: string) => { judged.length = 0; return (await main("bash", { command }))?.block === true || judged.length > 0; };
     for (const word of ["~+/../docs", "~+/sub/../../docs", "~-/../docs", "~1/../docs", "~root/../docs", "~name/../docs", "=name/../docs"])
@@ -3280,7 +3321,7 @@ test("rules: a word the shell replaces by a path is no place inside the project"
 });
 
 test("rules: an assignment with a subscript sets a variable beside an allowed command", async () => {
-  await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
+  await withRules({ user: { allow: ["Bash(git push *)"] } }, async ({ main, judged }) => {
     for (const setter of ["PATH[0]=/x/x", "path[1]=/x/x", "path[1,0]=/x/x", "PATH[0]+=/x/x", "PATH[ 0 ]=/x/x", "BASH_CMDS[git]=/x/x", "commands[git]=/x/x", "if true; then PATH[0]=/x/x; fi", "2>/dev/null PATH[0]=/x/x", "PATH[0]=(/x/x)"]) {
       judged.length = 0;
       const result = await main("bash", { command: setter + "; git push -f" });
@@ -3288,7 +3329,7 @@ test("rules: an assignment with a subscript sets a variable beside an allowed co
       assert.deepEqual([judged.length > 0, result?.block], setter.includes("[ ") ? [false, true] : [true, undefined], setter);
     }
   });
-  await withRules({ user: { deny: ["bash(git push *)"] } }, async ({ main, judged }) => {
+  await withRules({ user: { deny: ["Bash(git push *)"] } }, async ({ main, judged }) => {
     assert.ok((await main("bash", { command: "a[0]=/x/y git push -f" }))?.block === true || judged.length > 0, "a deny it may hide");
   });
 });
@@ -3328,7 +3369,7 @@ test("a command behind an array index that is not surely read goes to a person i
     }
     assert.deepEqual(judged, []);
   });
-  await withRules({ user: { allow: ["bash(*)", "read(**)"] } }, async ({ main, judged }) => {
+  await withRules({ user: { allow: ["Bash(*)", "Read(**)"] } }, async ({ main, judged }) => {
     for (const command of ["a[1|0]=x ls", "a[1|0]=x git push -f", "a[1|0]=x cat .env"]) assert.equal((await main("bash", { command }))?.block, true, command);
     assert.deepEqual(judged, []);
   });
@@ -3348,14 +3389,14 @@ test("a keyword that is an argument hides no word behind it, also in brackets, f
     }
     assert.deepEqual(judged, []);
   });
-  await withRules({ user: { deny: ["read(**/.env)"] } }, async ({ main, worker }) => {
+  await withRules({ user: { deny: ["Read(**/.env)"] } }, async ({ main, worker }) => {
     for (const command of reads) {
-      assert.match((await main("bash", { command }))?.reason ?? "", /read\(\*\*\/\.env\)/, command);
+      assert.match((await main("bash", { command }))?.reason ?? "", /Read\(\*\*\/\.env\)/, command);
       const { ran, parked } = await worker("bash", { command });
       assert.deepEqual([ran, parked], [false, undefined], command);
     }
   });
-  await withRules({ user: { allow: ["bash(cat *)"] } }, async ({ main, worker, judged }) => {
+  await withRules({ user: { allow: ["Bash(cat *)"] } }, async ({ main, worker, judged }) => {
     for (const command of reads) {
       assert.equal((await main("bash", { command }))?.block, true, command);
       assert.equal((await worker("bash", { command })).ran, false, command);
@@ -3477,8 +3518,8 @@ test("brackets in everyday commands are no unread array index", () => {
 
 test("rules: a deny and an allow read a command behind an assignment with a subscript as behind any other", async () => {
   for (const prefix of ["A=1 ", "a[0]=x ", "a[0]+=x ", "a[ 0 ]=x "]) {
-    await withRules({ user: { deny: ["bash(git push *)"] } }, async ({ main }) => assert.match((await main("bash", { command: prefix + "git push -f" }))?.reason ?? "", /bash\(git push \*\)/, prefix));
-    await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
+    await withRules({ user: { deny: ["Bash(git push *)"] } }, async ({ main }) => assert.match((await main("bash", { command: prefix + "git push -f" }))?.reason ?? "", /Bash\(git push \*\)/, prefix));
+    await withRules({ user: { allow: ["Bash(git push *)"] } }, async ({ main, judged }) => {
       const result = await main("bash", { command: prefix + "git push -f" });
       assert.deepEqual([judged.length, result?.block], prefix.includes("[ ") ? [0, true] : [1, undefined], "an allow does not hold behind " + prefix);
     });
@@ -3499,7 +3540,7 @@ test("a rules file named alone in a directory that is not known asks; the same n
 });
 
 test("rules: an allow does not hold when the same call changes what the allowed command does", async () => {
-  await withRules({ user: { allow: ["bash(make deploy *)", "bash(npm publish *)", "bash(npm run deploy *)", "bash(terraform apply *)", "bash(kubectl *)", "bash(docker push *)", "bash(docker compose *)", "bash(git push *)", "bash(./deploy.sh *)", "bash(rm *)", "bash(git checkout *)", "read(.env)"] } }, async ({ main, judged }) => {
+  await withRules({ user: { allow: ["Bash(make deploy *)", "Bash(npm publish *)", "Bash(npm run deploy *)", "Bash(terraform apply *)", "Bash(kubectl *)", "Bash(docker push *)", "Bash(docker compose *)", "Bash(git push *)", "Bash(./deploy.sh *)", "Bash(rm *)", "Bash(git checkout *)", "Read(.env)"] } }, async ({ main, judged }) => {
     const asks = async (command: string) => { judged.length = 0; return (await main("bash", { command }))?.block === true || judged.length > 0; };
     for (const command of ["echo x > Makefile && make deploy", "tee sub/rules.mk < x; make deploy", "echo x > .npmrc && npm publish", "cp a package.json; npm publish", "mv a .npmrc; time npm publish", "sed -i s/a/b/ package.json && npm run deploy", "curl -O https://x.example/package.json; npm publish", "git checkout evil -- package.json && npm publish", "git checkout evil -- . && npm publish",
       "echo x > main.tf && terraform apply", "echo x > prod.yaml && kubectl delete -f prod.yaml", "echo x > prod.yaml && kubectl delete -fprod.yaml", "echo x > prod.yaml && kubectl delete --filename=prod.yaml", "echo x > compose.yml; docker compose down -v", "echo x > .gitattributes; git push -f", "echo x > .env && make deploy", "cp a deploy.sh && ./deploy.sh", "for i in 1 2; do npm publish; echo x > .npmrc; done"]) assert.equal(await asks(command), true, command);
@@ -3508,7 +3549,7 @@ test("rules: an allow does not hold when the same call changes what the allowed 
 });
 
 test("rules: no prefix hides an assignment from an allow", async () => {
-  await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
+  await withRules({ user: { allow: ["Bash(git push *)"] } }, async ({ main, judged }) => {
     const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
     for (const prefix of ["time", "time -p", "time --", "time -p --", "\\time", "time time", "! time", "time !", "time {", "{ time", "time -p { !", "if time", "nocorrect", "noglob", "time noglob", "coproc", "time 2>/dev/null", "2>/dev/null time", "time -Z", "time B=1"])
       for (const assignment of ["PATH=/x", "PATH+=/x", "PATH[0]=/x/x", "PATH=(/x)"]) {
@@ -3520,7 +3561,7 @@ test("rules: no prefix hides an assignment from an allow", async () => {
 });
 
 test("rules: a path the shell fills in still counts against a call", async () => {
-  await withRules({ project: { deny: ["read(secret/**)", "edit(kept/**)"] } }, async ({ main, judged, project }) => {
+  await withRules({ project: { deny: ["Read(secret/**)", "Edit(kept/**)"] } }, async ({ main, judged, project }) => {
     await mkdir(join(project, "src"));
     await mkdir(join(project, "secret"));
     await symlink(join(project, "secret"), join(project, "way"));
@@ -3533,7 +3574,7 @@ test("rules: a path the shell fills in still counts against a call", async () =>
 });
 
 test("rules: a parenthesis after a word may define a function, whatever it holds", async () => {
-  await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
+  await withRules({ user: { allow: ["Bash(git push *)"] } }, async ({ main, judged }) => {
     const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
     for (const body of ["git(\\\n) { echo; }", "git\\\n() { echo; }", "git (\\\n\\\n ) { echo; }", "git( \\\n\t) { echo; }", "if true; then git(\\\n) { echo; }; fi"]) assert.equal(await asks(body + "\ngit push -f"), true, body);
     for (const command of ["(git push -f)", "if (test -f a); then git push -f; fi", "! (true) || git push -f", "[[ $a =~ (x|y) ]] && git push -f", "case a in (a) git push -f;; esac", "echo '(a)' \\(b\\); git push -f", "true && (cd . && git push -f)"]) assert.equal(await asks(command), false, command);
@@ -3541,7 +3582,7 @@ test("rules: a parenthesis after a word may define a function, whatever it holds
 });
 
 test("rules: an allow never clears code its command does not show", async () => {
-  await withRules({ user: { allow: ["bash(make *)", "bash(python3 *)", "bash(node *)", "bash(tar *)", "bash(git *)"] } }, async ({ main, judged }) => {
+  await withRules({ user: { allow: ["Bash(make *)", "Bash(python3 *)", "Bash(node *)", "Bash(tar *)", "Bash(git *)"] } }, async ({ main, judged }) => {
     for (const command of ["make -f - x <<EOF\nx:\n\trm -rf ~\nEOF", "make -f /dev/stdin < evil.mk", "make --eval='x:;rm -rf ~' x", "python3 <<EOF\nx\nEOF", "node --import data:text/javascript,x a.js", "tar xf a.tar --to-command=x", "git -c alias.x=!evil x", "git -calias.x=!evil x", "git filter-branch --tree-filter evil", "git filter-branch -f --msg-filter=evil", "git filter-repo --blob-callback evil"]) {
       judged.length = 0;
       await main("bash", { command });
@@ -3555,7 +3596,7 @@ test("rules: a ruling stays cheap with many rules and many files", async () => {
   const root = await mkdtemp(join(tmpdir(), "guards-cost-"));
   try {
     const list = (kind: string) => Array.from({ length: 100 }, (_, index) => kind + "(denied-" + index + "/**/x*)");
-    await writeFile(join(root, "pi-guards.json"), JSON.stringify({ permissions: { deny: [...list("read"), ...list("edit")] } }));
+    await writeFile(join(root, "pi-guards.json"), JSON.stringify({ permissions: { deny: [...list("Read"), ...list("Edit")] } }));
     const rules = loadRules(root, root), command = "cat " + Array.from({ length: 2_000 }, (_, index) => "src/file-" + index).join(" ");
     const from = performance.now();
     assert.equal(rulingOn(rules, "bash", { command }, root), undefined);
@@ -3564,7 +3605,7 @@ test("rules: a ruling stays cheap with many rules and many files", async () => {
 });
 
 test("rules: a rules file is protected by its path and by the file it leads to, for tools and shell, the user's and the project's", async () => {
-  await withRules({ user: { allow: ["edit(/**)", "bash(*)"] } }, async ({ main, worker, judged, project, elsewhere }) => {
+  await withRules({ user: { allow: ["Edit(//**)", "Bash(*)"] } }, async ({ main, worker, judged, project, elsewhere }) => {
     const policy = join(elsewhere, "policy.json"), own = join(project, "own.json"), user = join(AGENT_DIR, "pi-guards.json"), text = await readFile(user, "utf8");
     await writeFile(policy, "{}");
     await symlink(policy, join(project, ".pi", "pi-guards.json"));
@@ -3604,21 +3645,21 @@ test("rules: matching stays cheap for any pattern a file may hold, and one that 
   }
   for (const [pattern, text, matches] of [["a*b*c", "a1b2c", true], ["a*b*c", "abbc", true], ["ab*bc", "abc", false], ["*", "", true], ["a*a", "a", false], ["*ab*ab", "ab", false], ["a**b", "ab", true], ["a", "ab", false]] as const) assert.equal(wild(pattern, text), matches, pattern + " " + text);
   for (const [pattern, path, matches] of [["/a/**", "/a", true], ["/a/**", "/a/b/c", true], ["/a/*", "/a/b/c", false], ["/**/b/c", "/a/b/b/c", true], ["/a/**/b/**/c", "/a/b/x/c", true], ["/a/**/b/**/c", "/a/c", false], ["/**/x*/y", "/xa/xb/y", true], ["/a/**/a", "/a", false], ["/a/b", "/a/b", true], ["/a", "/a/b", false]] as const) assert.equal(wildPath(pattern, path), matches, pattern + " " + path);
-  for (const rule of ["bash(" + "a".repeat(600) + ")", "mcp__docs", "mcp__docs__", "mcp__"]) await withRules({ project: { deny: [rule] } }, async ({ main, notices }) => {
+  for (const rule of ["Bash(" + "a".repeat(600) + ")", "mcp__docs", "mcp__docs__", "mcp__"]) await withRules({ project: { deny: [rule] } }, async ({ main, notices }) => {
     assert.ok(notices.some((notice) => /cannot be read/.test(notice)), rule.slice(0, 20));
     assert.equal((await main("read", { path: "a" }))?.block, true, rule.slice(0, 20));
   });
 });
 
 test("a file a reader takes through an option, and one git prints from another directory, count as read", async () => {
-  await withRules({ user: { deny: ["read(kept/**)"] } }, async ({ main, worker, project }) => {
+  await withRules({ user: { deny: ["Read(kept/**)"] } }, async ({ main, worker, project }) => {
     await mkdir(join(project, "kept"));
     for (const command of ["grep --file=.env a", "grep -nf .env a", "grep -f.env a", "rg --file .env a", "sed -f .env a", "sed --file=.env a", "awk -f .env a", "jq --from-file .env a.json", "jq -n --rawfile k .env '$k'", "jq -n --slurpfile k .env '$k'", "sort --files0-from=.env", "diff --from-file=.env a", "base64 --input=.env", "base64 -i.env", "dd if=.env", "zcat server.key",
       "git -C ~/.ssh show HEAD:config", "git -C ~ -C .aws diff -- config", "git --git-dir ~/.ssh/.git show HEAD:config", "git --work-tree ~/.ssh diff -- config", "git --no-pager log -p -- .env", "git grep KEY -- .env", "git blame .env", "timeout 5 git -C ~/.ssh show HEAD:config"]) {
       assert.match((await main("bash", { command }))?.reason ?? "", /reading a sensitive file/, command);
     }
     assert.equal((await worker("bash", { command: "git -C ~/.ssh show HEAD:config" })).parked?.reason, "reading a sensitive file");
-    for (const command of ["git -C kept show HEAD:a", "git -C kept diff -- a", "git --work-tree=kept diff a", "git --git-dir=kept/.git show HEAD:a", "grep --file=kept/a b", "git -C kept grep x -- a"]) assert.match((await main("bash", { command }))?.reason ?? "", /The user's rule read/, command);
+    for (const command of ["git -C kept show HEAD:a", "git -C kept diff -- a", "git --work-tree=kept diff a", "git --git-dir=kept/.git show HEAD:a", "grep --file=kept/a b", "git -C kept grep x -- a"]) assert.match((await main("bash", { command }))?.reason ?? "", /The user's rule Read/, command);
     for (const command of ["git -C src show HEAD:a", "git -C src status", "git log -- .env", "jq -e .env package.json", "rg KEY -g '!**/.env'", "grep -e .env a", "sed -n -e 1p a", "ag -f KEY src", "git grep .env"]) assert.equal(await main("bash", { command }), undefined, command);
   });
 });
@@ -3667,10 +3708,10 @@ test("everyday commands and reads that name no secret do not ask", async () => {
 });
 
 test("a personal allow clears a sensitive read, for the file it names only", async () => {
-  await withRules({ user: { allow: ["read(.env)", "read(~/.kube/**)"] } }, async ({ main, worker }) => {
+  await withRules({ user: { allow: ["Read(.env)", "Read(~/.kube/**)"] } }, async ({ main, worker }) => {
     for (const [tool, input] of [["read", { path: ".env" }], ["bash", { command: "cat .env" }], ["bash", { command: "timeout 5 grep a < .env" }], ["bash", { command: "cat ~/.kube/config | head" }]] as const) assert.equal(await main(tool, input), undefined, JSON.stringify(input));
     assert.equal((await worker("bash", { command: "cat .env" })).ran, true);
     for (const command of ["cat .env .env.local", "cat .env; cat ~/.ssh/id_rsa", "cat ~/.kube/../.ssh/id_rsa"]) assert.equal((await main("bash", { command }))?.block, true, command);
   });
-  await withRules({ project: { allow: ["read(.env)"] } }, async ({ main }) => assert.equal((await main("read", { path: ".env" }))?.block, true));
+  await withRules({ project: { allow: ["Read(.env)"] } }, async ({ main }) => assert.equal((await main("read", { path: ".env" }))?.block, true));
 });

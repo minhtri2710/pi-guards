@@ -1,5 +1,6 @@
 /** The user's permission rules: `permissions` in pi-guards.json, read once per session and asked by both gates before anything else judges a call. */
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
@@ -21,20 +22,37 @@ const LISTS = ["deny", "ask", "allow"] as const;
 /** Longest pattern read, so that none can stall Pi. */
 const MAX_PATTERN = 500;
 
+const KINDS: Readonly<Record<string, Kind>> = { Bash: "bash", Edit: "edit", Read: "read" };
+/** Claude Code's tools that a rule here names by another. */
+const RENAMED: ReadonlyMap<string, string> = new Map([["bash", "Bash"], ["powershell", "Bash"], ["edit", "Edit"], ["write", "Edit"], ["notebookedit", "Edit"], ["multiedit", "Edit"], ["read", "Read"], ["glob", "Read"], ["grep", "Read"]]);
+/** What to write for `text`, which is no rule. */
+function instead(text: string): string {
+  const [, name = "", given] = /^(\w+)(?:\(([\s\S]*)\))?$/.exec(text) ?? [], tool = RENAMED.get(name.toLowerCase());
+  if (tool && !given?.trim()) return `write ${tool}(${tool === "Bash" ? "*" : "//**"})`;
+  // A path in lower-case `read(/etc/x)` was absolute.
+  if (tool) return `write ${tool}(${/^(?:edit|read)$/.test(name) && /^\/(?!\/)/.test(given!) ? "/" : ""}${given})`;
+  if (/^mcp__[^\s()]+$/.test(text)) return `write ${text}__*`;
+  return "a rule is Bash(git push *), Edit(~/notes/**), Read(~/.ssh/**), mcp__server__tool or mcp__server__*";
+}
 /** One rule, or why it cannot be read. */
 function parse(value: unknown, file: string): Rule | string {
   if (typeof value !== "string") return "it is not text";
   const text = value.trim();
   if (text.length > MAX_PATTERN) return `it is longer than ${MAX_PATTERN} characters`;
   if (/^mcp__[^\s()]+?__[^\s()]+$/.test(text)) return { kind: "mcp", pattern: text, text, file };
-  const match = /^(bash|edit|read)\(([\s\S]*)\)$/.exec(text), pattern = match?.[2].trim().replace(/\s+/g, " ");
-  if (!match || !pattern) return "a rule is bash(git push *), edit(~/notes/**), read(~/.ssh/**), mcp__server__tool or mcp__server__*";
-  const kind = match[1] as Kind;
-  if (kind === "bash" && /[;&|<>`'"\\]|\$\(/.test(pattern)) return "a bash rule names one command, without quotes, pipes or redirects";
-  if (kind === "bash" && pattern.endsWith(":*")) return `write bash(${pattern.slice(0, -2)} *)`;
-  if (kind !== "bash" && /^~[^/]|[$]/.test(pattern)) return "a path is absolute, starts with ~/ or is relative to the project";
+  const match = /^(Bash|Edit|Read)\(([\s\S]*)\)$/.exec(text), kind = KINDS[match?.[1] ?? ""], given = match?.[2].trim().replace(/\s+/g, " ");
+  const pattern = kind === "bash" ? given?.replace(/(?<=.):\*$/, " *") : given;
+  if (!pattern) return instead(text);
+  if (/^\w+ ?:/.test(pattern)) return "a rule names a command or a path, not a parameter";
+  if (kind === "bash" && /[;&|<>`'"\\]|\$\(/.test(pattern)) return "a Bash rule names one command, without quotes, pipes or redirects";
+  if (kind !== "bash" && /^~[^/]|^!|[$?[\\]/.test(pattern)) return "a path is //absolute, ~/in/home, /from/the/project or from/the/current/folder, with * and ** as its only patterns";
   return { kind, pattern, text, file };
 }
+/** The first name of the path rule `pattern` when the rule was probably meant from the root of the disk: it is there and not in `project`. */
+const missesRoot = ({ kind, pattern }: Rule, project: string) => {
+  const name = kind === "edit" || kind === "read" ? /^\/([^/*]+)(?:\/|$)/.exec(pattern)?.[1] : undefined;
+  return name && existsSync(`/${name}`) && !existsSync(join(project, name)) ? name : undefined;
+};
 
 /**
  * The rules of `<agentDir>/pi-guards.json`, and the deny and ask rules of `project`'s `.pi/pi-guards.json`. A project
@@ -57,7 +75,11 @@ export function loadRules(project: string, agentDir = getAgentDir()): Permission
       for (const entry of entries) {
         const rule = parse(entry, file);
         if (typeof rule === "string") tell(`${list} rule ${JSON.stringify(entry)} in ${file} cannot be read: ${rule}`);
-        else lists[list].push(rule);
+        else {
+          lists[list].push(rule);
+          const name = missesRoot(rule, project);
+          if (name) problems.push(`${list} rule ${JSON.stringify(rule.text)} in ${file} counts from the project, which has no ${name}; for the ${name} of the disk write /${rule.pattern}`);
+        }
       }
     }
   };
@@ -121,10 +143,21 @@ function pathMatcher(pattern: string): (names: readonly string[] | undefined) =>
   };
 }
 export const wildPath = (pattern: string, path: string) => pathMatcher(pattern)(partsOf(path));
-/** The absolute patterns a path rule stands for: a relative one in the session's project and in the call's directory, each as spelled and with the links of its literal part followed. */
-function absolute(pattern: string, bases: readonly string[]): string[] {
-  return bases.flatMap((base) => {
-    const whole = writtenPath(pattern, base), parts = whole.split("/"), glob = parts.findIndex((part) => part.includes("*"));
+/**
+ * The absolute patterns a path rule stands for, each as spelled and with the links of its literal part followed. `//x` is
+ * absolute, `~/x` in the home folder, `/x` from the project and `x` from the call's directory `here`. A `wide` rule, deny or
+ * ask, reads the last two from both, covers what a folder it names holds, and a bare name or `name/**` at any depth, as gitignore does.
+ */
+function absolute(pattern: string, project: string, here: string, wide: boolean): string[] {
+  const rooted = pattern.startsWith("/"), path = pattern.replace(/^(?:\.\/|\/)+/, "");
+  const fixed = pattern.startsWith("//") ? "/" : /^~(?:\/|$)/.test(pattern) ? homedir() : undefined;
+  const wholes = (fixed ? [fixed] : wide ? [project, here] : [rooted ? project : here]).flatMap((base) => {
+    const whole = resolve(base, fixed && fixed !== "/" ? path.replace(/^~\/*/, "") : path);
+    if (!wide) return [whole];
+    return [whole, ...(!fixed && !rooted && /^[^/]+(?:\/(?:\*\*)?)?$/.test(path) ? [`${resolve(base)}/**/${path}`] : [])].map((item) => `${item}/**`);
+  });
+  return [...new Set(wholes)].flatMap((whole) => {
+    const parts = whole.split("/"), glob = parts.findIndex((part) => part.includes("*"));
     const literal = parts.slice(0, glob < 0 ? undefined : glob).join("/") || "/", rest = glob < 0 ? [] : parts.slice(glob);
     let followed = literal;
     try { followed = real(literal); } catch { /* A path that cannot be followed is matched as spelled. */ }
@@ -284,16 +317,16 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const said = runs.flatMap((run) => { const texts = readings(run.words); unread ||= !texts || subscripted(run.words); return texts ?? []; });
   // Each pattern is followed and each path split once, however many of the other there are.
   const patterns = new Map<Rule, ReturnType<typeof pathMatcher>[]>(), split = new Map<string, readonly string[] | undefined>();
-  const names = (rule: Rule, path: string) => {
+  const names = (rule: Rule, path: string, wide: boolean) => {
     let matchers = patterns.get(rule);
-    if (!matchers) patterns.set(rule, matchers = [...new Set(absolute(rule.pattern, bases))].map(pathMatcher));
+    if (!matchers) patterns.set(rule, matchers = [...new Set(absolute(rule.pattern, rules.project, here, wide))].map(pathMatcher));
     if (!split.has(path)) split.set(path, partsOf(path));
     const parts = split.get(path);
     return matchers.some((matches) => matches(parts));
   };
   const hits = (rule: Rule) => rule.kind === "mcp" ? call.mcp === true && wild(rule.pattern, tool)
     : rule.kind === "bash" ? said.some((text) => matchesText(rule.pattern, text))
-    : (rule.kind === "edit" ? edits : reads).some(({ spelled, leads }) => [...new Set([...spelled, ...leads])].some((path) => names(rule, path)));
+    : (rule.kind === "edit" ? edits : reads).some(({ spelled, leads }) => [...new Set([...spelled, ...leads])].some((path) => names(rule, path, true)));
   const named = (rule: Rule) => `${rule.text} in ${rule.file}`;
 
   const denied = deny.find(hits);
@@ -304,7 +337,7 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   if (unread && [...deny, ...ask].some((rule) => rule.kind !== "mcp")) return { kind: "ask", why: "a call your deny and ask rules cannot be checked against" };
 
   if (reason !== undefined && ALWAYS_ASK.has(reason)) return undefined;
-  const allows = (kind: Kind, { leads }: File) => leads.length > 0 && leads.every((path) => allow.some((rule) => rule.kind === kind && names(rule, path)));
+  const allows = (kind: Kind, { leads }: File) => leads.length > 0 && leads.every((path) => allow.some((rule) => rule.kind === kind && names(rule, path, false)));
   const roots = bases.flatMap((base) => { try { return [real(base)]; } catch { return []; } });
   const reach: Reach = {
     inside: (dirs) => dirs.length > 0 && dirs.every((dir) => { try { const path = real(dir); return dir !== "" && statSync(path).isDirectory() && roots.some((root) => withinFolded(root, path)); } catch { return false; } }),
