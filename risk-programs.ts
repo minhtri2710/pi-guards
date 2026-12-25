@@ -714,18 +714,40 @@ export function gitWrites(args: readonly string[]): string[] {
   return [...(rest.some((arg) => names(arg, "--pathspec-from-file")) ? [SUBSTITUTED] : []), ...paths.flatMap((path) => path.startsWith(":") ? [SUBSTITUTED] : placed(path))];
 }
 /** Settings of git that change neither where a push goes nor what it runs. */
-const INERT_CONFIG = /^(?:user|author|committer|color|column|advice|init)\./i;
-/** Whether a git command changes the remotes or settings that a later push follows. */
-export function gitSteers(args: readonly string[]): boolean {
-  const { sub, rest } = gitCall(args), has = (short: RegExp, ...longs: string[]) => rest.some((arg) => short.test(arg) || names(arg, ...longs));
-  if (sub === "remote") return /^(?:add|rename|remove|rm|set-url|set-head|set-branches)$/.test(rest.find((arg) => !arg.startsWith("-")) ?? "");
-  if (sub === "branch") return has(/^-u/, "--set-upstream-to", "--unset-upstream");
-  if (sub !== "config" || has(/^-l$/, "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool")) return false;
-  const [first = "", ...more] = rest.filter((arg, index) => !arg.startsWith("-") && !/^(?:-f|-t|--(?:file|blob|type|default|comment|value|url))$/.test(rest[index - 1] ?? ""));
-  if (/^(?:get|list)$/.test(first)) return false;
-  // Alone, a key is read, unless an option such as `--unset` or `--edit` says otherwise.
-  if (!more.length && first.includes(".") && !has(/^-e$/, "--unset", "--unset-all", "--edit")) return false;
-  return !INERT_CONFIG.test(/^(?:set|unset)$/.test(first) ? more[0] ?? "" : first);
+const INERT_KEY = /^(?:user|author|committer|color|column|advice|init)\.[\w-]+$/i;
+/** Git commands that leave remotes, settings, upstreams and the current branch as they are, whatever their options besides the few `gitKeeps` names. */
+const KEEPING_GIT = /^(?:add|commit|status|log|diff|show|rev-parse|describe|ls-files|tag|reset|restore|rm|mv|merge|cherry-pick|push)$/;
+/** For git commands that may change those, the options under which they surely do not. An abbreviated one is not looked up, so it counts as unknown. */
+const KEEPING_OPTIONS: Readonly<Record<string, RegExp>> = {
+  fetch: /^(?:-[apqtv]+|--(?:all|prune|quiet|tags|no-tags|verbose))$/,
+  pull: /^(?:-[pqrv]+|--(?:rebase|no-rebase|ff|ff-only|no-ff|no-edit|autostash|no-autostash|prune|quiet|tags|no-tags|verbose))$/,
+  rebase: /^(?:-[fqv]+|--(?:onto|autostash|no-autostash|autosquash|no-autosquash|force-rebase|no-ff|quiet|verbose|stat|no-stat|signoff|no-verify))$/,
+  remote: /^(?:-v|-n|--verbose|--all|--push)$/,
+  branch: /^(?:-[arv]+|--(?:all|remotes|verbose|list|show-current|contains|no-contains|merged|no-merged|no-color|no-column))$/,
+  config: /^(?:-[lz]|--(?:global|local|system|worktree|null|show-origin|show-scope|name-only|list|get|get-all|get-regexp|all|regexp))$/,
+};
+/** Whether a git command surely leaves what a later push follows as it is: remotes, settings, upstreams and the current branch. An unknown one may be an alias. */
+export function gitKeeps(args: readonly string[]): boolean {
+  const { sub, rest } = gitCall(args), globals = args.slice(0, args.length - rest.length - 1);
+  const has = (short: RegExp, ...longs: string[]) => rest.some((arg) => short.test(arg) || names(arg, ...longs)), NONE = /(?!)/;
+  if (!globals.every((arg, index) => /^(?:-P|--no-pager|(?:-C|--git-dir|--work-tree)(?:=.*)?)$/.test(arg) || /^(?:-C|--git-dir|--work-tree)$/.test(globals[index - 1] ?? ""))) return false;
+  // `--output` of a diff writes any file, git's settings too, and a word the shell fills in may be that option; a strategy may be any program.
+  if ((/^(?:diff|log|show|stash|merge|cherry-pick)$/.test(sub) && rest.some((arg) => /^[$`*?[{]/.test(arg))) || has(NONE, "--output") || (sub === "merge" && has(/^-[a-zA-Z]*s/)) || has(NONE, "--strategy")) return false;
+  if (sub === "push") return !has(/^-[a-zA-Z]*u/, "--set-upstream");
+  if (KEEPING_GIT.test(sub)) return true;
+  const operands = rest.filter((arg, index) => !arg.startsWith("-") && rest[index - 1] !== "--onto"), [first = "", ...more] = operands;
+  // `git stash branch` makes a branch and changes to it.
+  if (sub === "stash") return /^(?:|push|save|pop|apply|list|show|drop|clear)$/.test(first);
+  if (!Object.hasOwn(KEEPING_OPTIONS, sub) || rest.some((arg) => computed(arg) || (arg.startsWith("-") && !KEEPING_OPTIONS[sub].test(arg)))) return false;
+  if (sub === "remote") return /^(?:|show|get-url)$/.test(first);
+  if (sub === "branch") return !operands.length || rest.some((arg) => /^--(?:list|(?:no-)?(?:contains|merged))$/.test(arg));
+  // The second operand of a rebase is a branch it changes to first.
+  if (sub === "rebase") return operands.length < 2;
+  // A named remote and what to take from it: no address, and no `from:to`, which writes a local branch.
+  if (sub === "fetch" || sub === "pull") return (!first || /^\w[\w-]*$/.test(first)) && !more.some((ref) => ref.includes(":"));
+  const reads = rest.some((arg) => /^(?:-[lz]*l[lz]*|--list|--get(?:-all|-regexp)?)$/.test(arg)) || /^(?:get|list)$/.test(first) || (operands.length === 1 && first.includes("."));
+  const [key = "", ...values] = first === "set" ? more : operands;
+  return reads || (INERT_KEY.test(key) && values.length === 1 && rest.every((arg) => !arg.startsWith("-") || /^--(?:global|local)$/.test(arg)));
 }
 /** The files `words` visibly reads out: a reader's operands and file options, redirected input, a copy's sources and what git prints. */
 export function readFiles(words: readonly string[]): string[] {

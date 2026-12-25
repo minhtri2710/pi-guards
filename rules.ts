@@ -7,7 +7,7 @@ import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { carriesCredential } from "./calibration.ts";
 import { callOf, mcpServerOf } from "./calls.ts";
-import { GIT_VALUED, codeRunner, downloadFiles, gitCall, gitSteers, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
+import { GIT_VALUED, codeRunner, downloadFiles, gitCall, gitKeeps, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
 import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, changesRules, grantingFiles, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
 import { ALWAYS_ASK, GRANTS, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
 import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
@@ -341,7 +341,7 @@ const STEERING: readonly (readonly [RegExp, RegExp])[] = [
   [/^prisma$/, /\.prisma$/i],
   [/^gcloud$/, /^app\.ya?ml$/i],
 ];
-/** Whether another command of the call changes what `run`, which an allow rule covers, does: a file that steers its program, one it names, the script it is, or the remote and settings a push follows. */
+/** Whether another command of the call changes what `run`, which an allow rule covers, does: a file that steers its program, one it names, the script it is, or, for a push, any git command not known to leave alone what it follows. */
 function steered(run: Run, runs: readonly Run[]): boolean {
   if (run.reasons.every((reason) => reason === SENSITIVE_READ)) return false;
   const nameOf = (path: string) => baseName(FOLDS ? path.toLowerCase() : path), words = plainWords(peel(run.words)?.words ?? run.words), program = baseName(words[0] ?? "");
@@ -350,7 +350,9 @@ function steered(run: Run, runs: readonly Run[]): boolean {
   const named = new Set(words.flatMap((word, index) => index ? [word, word.slice(word.indexOf("=") + 1), word.replace(/^(?:-[a-zA-Z]|@)/, "")] : word.includes("/") ? [word] : []).map(nameOf).filter((name) => name && !own.has(name)));
   const gitArgs = (item: Run) => { const [name = "", ...args] = plainWords(item.words); return baseName(name) === "git" ? args : []; };
   const pushes = program === "git" && gitCall(words.slice(1)).sub === "push";
-  return runs.some((other) => other !== run && ((pushes && gitSteers(gitArgs(other))) || [...changed(other.words), ...downloadFiles(other.words)].some((path) => named.has(nameOf(path)) || /^\.env(?:\.|$)/.test(nameOf(path)) || files.some((file) => file.test(baseName(path))))
+  // A wrapper's command is listed again without the wrapper: the push itself is no other command.
+  const unsettles = (item: Run) => { const plain = plainWords(item.words); return baseName(plain[0] ?? "") === "git" && plain.join("\0") !== words.join("\0") && !gitKeeps(plain.slice(1)); };
+  return runs.some((other) => other !== run && ((pushes && unsettles(other)) || [...changed(other.words), ...downloadFiles(other.words)].some((path) => named.has(nameOf(path)) || /^\.env(?:\.|$)/.test(nameOf(path)) || files.some((file) => file.test(baseName(path))))
     || gitWrites(gitArgs(other)).some((path) => places(path, other.cwd).spelled.some((folder) => run.cwd.some((dir) => dir && withinFolded(folder, dir))))));
 }
 
