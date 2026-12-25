@@ -730,9 +730,10 @@ const KEEPING_OPTIONS: Readonly<Record<string, RegExp>> = {
 export function gitKeeps(args: readonly string[]): boolean {
   const { sub, rest } = gitCall(args), globals = args.slice(0, args.length - rest.length - 1);
   const has = (short: RegExp, ...longs: string[]) => rest.some((arg) => short.test(arg) || names(arg, ...longs)), NONE = /(?!)/;
-  if (!globals.every((arg, index) => /^(?:-P|--no-pager|(?:-C|--git-dir|--work-tree)(?:=.*)?)$/.test(arg) || /^(?:-C|--git-dir|--work-tree)$/.test(globals[index - 1] ?? ""))) return false;
-  // `--output` of a diff writes any file, git's settings too, and a word the shell fills in may be that option; a strategy may be any program.
-  if ((/^(?:diff|log|show|stash|merge|cherry-pick)$/.test(sub) && rest.some((arg) => /^[$`*?[{]/.test(arg))) || has(NONE, "--output") || (sub === "merge" && has(/^-[a-zA-Z]*s/)) || has(NONE, "--strategy")) return false;
+  if (globals.some((arg) => /[$`*?[{]/.test(arg)) || !globals.every((arg, index) => /^(?:-P|--no-pager|(?:-C|--git-dir|--work-tree)(?:=.*)?)$/.test(arg) || /^(?:-C|--git-dir|--work-tree)$/.test(globals[index - 1] ?? ""))) return false;
+  // `--output` of a diff writes any file, git's settings too; a strategy may be any program. A word the shell fills in may be such an option:
+  // one with a variable, one that starts with a pattern, or an option with a pattern in its name (`-{-output=x,q}`).
+  if ((/^(?:diff|log|show|stash|merge|cherry-pick|push)$/.test(sub) && rest.some((arg) => /[$`]|^[*?[{]|^-[^=]*[*?[{]/.test(arg))) || has(NONE, "--output") || (sub === "merge" && has(/^-[a-zA-Z]*s/)) || has(NONE, "--strategy")) return false;
   if (sub === "push") return !has(/^-[a-zA-Z]*u/, "--set-upstream");
   if (KEEPING_GIT.test(sub)) return true;
   const operands = rest.filter((arg, index) => !arg.startsWith("-") && rest[index - 1] !== "--onto"), [first = "", ...more] = operands;
