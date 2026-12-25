@@ -147,7 +147,7 @@ Workers have no "for this session" choices.
 
 ## Who answers first
 
-[Your own rules](#your-own-rules) come first. A worker's [MCP call](#mcp-calls) and the read of a [sensitive file](#sensitive-files) then go straight to you. Every other flagged call goes through these steps:
+[Your own rules](#your-own-rules) come first. A worker's [MCP call](#mcp-calls), the read of a [sensitive file](#sensitive-files), and a command behind an array index that pi-guards cannot surely read (`a[1|0]=x cmd`) then go straight to you, since no model should see what may be a secret read. Every other flagged call goes through these steps:
 
 1. **The decision model** may clear a routine call. It is off unless you turn it on, with `/guards decision on` for TypeSafe's Jev (it needs `TYPESAFE_API_KEY`). It clears a call only when it is sure that the call is routine and that no entry of your [lists](#what-the-judge-goes-by) fits. It never blocks, and it does not see flagged pushes, publishing, deploys, changes to `.git` or Pi's settings, or [the gravest reasons](#the-gravest-reasons).
 2. **The judge**, a chat model, reads the call, what you said and the lists. It allows the call, asks you, or blocks it. The default is `claude-code/claude-sonnet-5-6`.
@@ -193,7 +193,7 @@ Four lists of plain sentences, in `~/.pi/agent/pi-guards.json`. Yours are added 
 - *Changed*: added since, or with another address, the push address included. Not trusted: naming the remote is not enough, you have to name the new address.
 - *Unknown*: the repository was not seen at the start, because it lies deeper or elsewhere, was cloned later, or git failed. Not trusted, but a push you name exactly may run.
 
-pi-guards cannot know whether an unknown repository's remotes changed before the first flagged call there; from then on it notices. It also does not know the repository of a command in a computed folder (`cd "$d"`), one chosen with `GIT_DIR` or `GIT_WORK_TREE`, or one that git could not read; the judge then gets no remotes. The user name and password in a URL, and what follows `?` or `#` in it, are not sent to the judge, and a change of only the user name or password goes unnoticed. `/reload` keeps what was noted; a new session, or starting Pi again, trusts the remotes it finds.
+pi-guards cannot know whether an unknown repository's remotes changed before the first flagged call there; from then on it notices. It also does not know the repository of a command in a computed folder (`cd "$d"`), one chosen with `GIT_DIR` or `GIT_WORK_TREE`, or one that git could not read; the judge then gets no remotes. The user name and password in a URL, and what follows `?` or `#` in it, are not sent to the judge. Parameters after `;` are sent. A change of only the user name or password goes unnoticed. `/reload` keeps what was noted; a new session, or starting Pi again, trusts the remotes it finds.
 
 **Only your own file counts.** `autoMode` in a project's `.pi/pi-guards.json` has no effect, and you are told.
 

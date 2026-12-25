@@ -7,7 +7,7 @@ import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-path
 import { callOf, mcpServerOf } from "./calls.ts";
 import { GIT_VALUED, codeRunner, downloadFiles, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
 import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, changesRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
-import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
+import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
 import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
 import { runsOf } from "./risk.ts";
 
@@ -153,7 +153,7 @@ function readings(words: readonly string[]): string[] | undefined {
 }
 
 /** Reasons no bash rule clears: a person's alone, text that cannot be fully read, code the command does not show, and changes to config that steers later runs, the rules files among them. */
-const NEVER: ReadonlySet<string> = new Set([...ALWAYS_ASK, TOO_COMPLEX, HIDDEN_IN_EXPANSION, VARIABLE_RUNS_CODE, TEXT_INTO_SHELL, HOME_CONFIG, INLINE_CODE, METADATA_REASON]);
+const NEVER: ReadonlySet<string> = new Set([...ALWAYS_ASK, TOO_COMPLEX, UNREAD_INDEX, HIDDEN_IN_EXPANSION, VARIABLE_RUNS_CODE, TEXT_INTO_SHELL, HOME_CONFIG, INLINE_CODE, METADATA_REASON]);
 
 /** What an allow may let through: a sensitive file read, a path written, and the directories a command may run in. */
 type Reach = { reads(path: string, run: Run): boolean; writes(path: string, run: Run): boolean; inside(cwd: Cwd): boolean };
@@ -264,7 +264,7 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const here = resolve(cwd ?? process.cwd()), bases = [...new Set([rules.project, here])];
   const walks = call.shell ? call.shell.texts.flatMap((text) => call.shell!.dirs.map((dir) => runsOf(text, dir))) : [];
   const runs = walks.flatMap((walk) => walk.runs);
-  let unread = walks.some((walk) => !walk.closed || walk.reasons.some((item) => item === TOO_COMPLEX || item === HIDDEN_IN_EXPANSION));
+  let unread = walks.some((walk) => !walk.closed || walk.reasons.some((item) => item === TOO_COMPLEX || item === UNREAD_INDEX || item === HIDDEN_IN_EXPANSION));
   /** Each file as spelled, and where it leads: both count against a call, only the second for it. */
   type File = { spelled: readonly string[]; leads: readonly string[] };
   const opened = (list: () => readonly string[]): File[] => {

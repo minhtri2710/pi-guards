@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { DISK_SYSTEM, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
+import { DISK_SYSTEM, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected } from "./risk-shell.ts";
 import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, changesRules, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
@@ -448,9 +448,9 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
 function risks(text: string, cwd: Cwd, inherited = false): string[] {
   // Text run as a script is shell again: a word marked as quoted data is read afresh, so its marker goes.
   const command = text.replaceAll(LITERAL, "");
-  const { commands, closed, complex, defines } = lex(command, 0);
+  const { commands, closed, complex, defines, unread } = lex(command, 0);
   if (defines) check.defines = true;
-  const reasons: string[] = complex ? [TOO_COMPLEX] : [];
+  const reasons: string[] = [...(complex ? [TOO_COMPLEX] : []), ...(unread ? [UNREAD_INDEX] : [])];
   if (commands.some((item) => item.substituted)) check.substituted = true;
   if (!closed) {
     check.closed = false;
@@ -644,8 +644,8 @@ const GROUPED = new Map<string, ReadonlySet<string> | undefined>([
  * `npm run deploy`) keeps its next word too, and is exact text only when that word is missing or an option.
  */
 export function commandKeys(command: string): string[] | undefined {
-  const { commands, closed, complex } = lex(command.replaceAll(LITERAL, ""), 0);
-  if (!closed || complex || commands.length === 0) return undefined;
+  const { commands, closed, complex, unread } = lex(command.replaceAll(LITERAL, ""), 0);
+  if (!closed || complex || unread || commands.length === 0) return undefined;
   const keys = new Set<string>();
   for (const item of commands) {
     if (item.words.some((word) => OUTPUT.test(word))) return undefined;

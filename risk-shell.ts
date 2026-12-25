@@ -84,15 +84,32 @@ export const LITERAL = "\u0001";
 export const OUTPUT = /^(?:\d*|&)(?:>>?(?:&[|!]?|[|!])?|<>)(.*)$/;
 
 /**
+ * An array index whose end is certain: plain text, $name, a simple ${...}, $(...) or $((...)), quoted text and `b[1]`. In any
+ * other, bash may read an operator, a comment sign or a line break as part of the index, where this splits the text.
+ */
+const INDEX = /\[(?:[^\s'"`$\\;|&<>()#[\]]|[ \t]|(?<=\w)#(?=\w)|(?<=\w)\[[\w$@*+-]*\](?!\+?=)|\[:\w+:\]|\$(?:\w|[@*#?!$-]|\{[#!]?\w+(?:\[[\w$@*]+\])?\}|\(\([\w $+*\/%-]*\)\)|\((?!\()[^()'"`\\#<\n]*\))|'[^'[\]\n]*'|"(?:[^"`$\\[\]\n]|\$(?:\w|\{[#!]?\w+\}|\((?!\()[^()'"`\\#<\n]*\)))*")*\]/y;
+/** Whether an assignment may stand after `words`, as before the program: also behind `time`, and after `for x do`. */
+function assignable(words: readonly string[]): boolean {
+  let rest = words.slice(start(words));
+  while (rest[0] === "time") {
+    rest = rest.slice(1);
+    while (rest[0]?.startsWith("-")) rest = rest.slice(1);
+    rest = rest.slice(start(rest));
+  }
+  return !rest.length || KEYWORDS.has(rest.at(-1)!);
+}
+
+/**
  * Splits shell text into simple commands, at `; & | ( )`, newlines, `$(...)`, `<(...)` and backticks. Quotes and heredoc
  * bodies become words or bodies of their command, never commands; substitutions inside double quotes and unquoted
  * heredocs still run, so they are commands of their own, and the word holding one reads `$()`. `closed` is false when
  * a quote, substitution or heredoc never ends, `defines` true when it may define a function: a `(` follows a word.
+ * `unread` is true when an array index before a program, or in `name=(...)`, has no certain end: what runs is then not known.
  */
-export function lex(s: string, from: number, until?: ")", spans?: [number, number][]): { commands: Command[]; end: number; closed: boolean; complex: boolean; defines: boolean } {
+export function lex(s: string, from: number, until?: ")", spans?: [number, number][]): { commands: Command[]; end: number; closed: boolean; complex: boolean; defines: boolean; unread: boolean } {
   const commands: Command[] = [], nested: Command[] = [];
   const pending: { delimiter: string; strip: boolean; expand: boolean; into: string[] }[] = [];
-  let words: string[] = [], heredocs: string[] = [], word: string | undefined, piped = false, closed = true, depth = 0, complex = false, defines = false;
+  let words: string[] = [], heredocs: string[] = [], word: string | undefined, piped = false, closed = true, depth = 0, complex = false, defines = false, unread = false;
   // Whether the word so far began quoted or escaped: a quoted `>` is data, so its word is marked LITERAL, and an unquoted
   // `<` or `>` after it starts a redirect of its own (`''>x`, `"2">x`).
   let literal = false;
@@ -137,7 +154,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     const open = pattern();
     if (open) open.from = 0;
   };
-  const take = (inner: { commands: Command[]; closed: boolean; complex: boolean; defines: boolean }) => { for (const item of inner.commands) item.substituted = true; nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; defines ||= inner.defines; };
+  const take = (inner: { commands: Command[]; closed: boolean; complex: boolean; defines: boolean; unread: boolean }) => { for (const item of inner.commands) item.substituted = true; nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; defines ||= inner.defines; unread ||= inner.unread; };
   // `$(...)` in `text` from `start`, the index after `$(`: returns the index of its `)`.
   const paren = (text: string, start: number) => { const inner = lex(text, start, ")", text === s ? spans : undefined); take(inner); return inner.end; };
   // A backtick substitution, as the shell reads it: `\\`, `` \` `` and `\$` (and `\"` inside double quotes) unescaped.
@@ -196,7 +213,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   // starts no heredoc, and only its substitutions run, so they alone become commands. The index of its last character; -1,
   // with nothing taken, when it is none (`((a); b)` is two subshells).
   const arithmetic = (from: number, kind: "(" | "["): number => {
-    const mark = nested.length, wasClosed = closed, wasComplex = complex, saved = word;
+    const mark = nested.length, wasClosed = closed, wasComplex = complex, wasUnread = unread, saved = word;
     const close = kind === "(" ? ")" : "]";
     let level = 0;
     for (let j = from, end = -1; j < s.length; j++) {
@@ -214,7 +231,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
         else break;
       }
     }
-    nested.length = mark; closed = wasClosed; complex = wasComplex; word = saved;
+    nested.length = mark; closed = wasClosed; complex = wasComplex; unread = wasUnread; word = saved;
     return -1;
   };
   // A `$((`, `$[` or `${` at `j`, into `word`: the index of its last character, or -1 when none starts there.
@@ -245,6 +262,10 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       if (c === "\n" && !pending.length) { endWord(); continue; }
       if (/[;|&(\n]/.test(c) || (/[<>]/.test(c) && s[i + 1] !== "(")) { closed = false; words = [...array.words, array.word, ...words]; array = undefined; }
     } else if (c === "(" && word !== undefined && !quoted && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/.test(word)) { array = { words, word: `${word}()` }; words = []; word = undefined; plain = false; continue; }
+    if (c === "[" && !unread && !quoted && (word === undefined ? array : /^[A-Za-z_]\w*$/.test(word)) && !pattern()) {
+      INDEX.lastIndex = i;
+      unread = !INDEX.test(s) && (!!array || assignable(words));
+    }
     // A case's patterns (`a|*)`, `(b)`) are no commands; a substitution in one still is.
     if (c === "(" && word === undefined && pattern()?.from === words.length) continue;
     if ((c === "|" || c === ")") && pattern()) {
@@ -253,7 +274,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       if (open) { if (c === ")") { words.length = open.from!; open.from = undefined; endCommand(); piped = grouped(); } continue; }
     }
     if (c === ")" && cases.length && cases.at(-1)!.depth === depth && !(word === "esac" && atStart())) { endCommand(); piped = grouped(); continue; }
-    if (c === until && depth === 0) { endCommand(); return { commands: [...commands, ...nested], end: i, closed, complex, defines }; }
+    if (c === until && depth === 0) { endCommand(); return { commands: [...commands, ...nested], end: i, closed, complex, defines, unread }; }
     if (c === "\\") { if (s[i + 1] !== "\n") { quoting(); word = `${word ?? ""}${s[i + 1] ?? ""}`; } i++; }
     else if (c === "'") {
       quoting();
@@ -355,7 +376,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   endCommand();
   if (until || pending.length || array || regex) closed = false;
   for (const heredoc of pending) heredoc.into.push("");
-  return { commands: [...commands, ...nested], end: i, closed, complex, defines };
+  return { commands: [...commands, ...nested], end: i, closed, complex, defines, unread };
 }
 
 /** Where the comments of `command` stand, as [from, to) index pairs; each ends before its newline. */
