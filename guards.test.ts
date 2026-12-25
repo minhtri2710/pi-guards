@@ -3123,6 +3123,19 @@ test("rules: allow runs what would be flagged before any model, only when every 
   });
 });
 
+test("rules: an allow tells one quoted word from several, and its * covers both", async () => {
+  await withRules({ user: { allow: ["Bash(git push -f origin main)", "Bash(git push --force *)"] } }, async ({ main, worker, judged }) => {
+    for (const [command, asked] of [["git push -f origin main", []], ["git push -f 'origin' main", []], ['git push --force "origin main"', []], ['git push -f "origin main"', ["model"]], ['git push "-f origin" main', ["model"]], ["git push -f origin\\ main", ["model"]]] as const) {
+      judged.length = 0;
+      await main("bash", { command });
+      assert.deepEqual(judged, asked, command);
+      judged.length = 0;
+      await worker("bash", { command });
+      assert.deepEqual(judged, asked, "worker: " + command);
+    }
+  });
+});
+
 test("rules: paths match where they lead, for file tools and for files a command visibly reads or changes", async () => {
   await withRules({ user: { deny: ["Edit(~/guards-denied/**)", "Read(secret/**)"], allow: ["Edit(//**)"] } }, async ({ main, worker, project, elsewhere, judged }) => {
     await mkdir(join(project, "secret"));

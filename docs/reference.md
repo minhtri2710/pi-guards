@@ -310,7 +310,7 @@ The rules are written as in [Claude Code](https://code.claude.com/docs/en/permis
 
 **Deny and ask are wide.** A `Bash` rule holds when any command in the call matches, also behind `git -C`, `timeout`, `sudo`, `bash -c` or `&&`. `Edit` and `Read` rules also hold for files a shell command visibly changes or reads. A command too hidden to check, such as `$G push` or one with an unclosed quote, asks you when you have such rules. Operands are not guessed: a rule does not see a file or word that comes from a variable, a wildcard, a form such as `~user` or the input, such as `cat "$f"`.
 
-**Allow is narrow.** It runs a command only where, and with what, the rule shows. Every flagged command in the call must match, as written, and anything pi-guards does not know keeps the question. An allow never clears:
+**Allow is narrow.** It runs a command only where, and with what, the rule shows. `Bash(git push origin main)` does not cover `git push "origin main"`, which gives one word instead of two; a `*` covers both. Every flagged command in the call must match, as written, and anything pi-guards does not know keeps the question. An allow never clears:
 
 - one of [the gravest reasons](#the-gravest-reasons)
 - a command that runs outside the project, or in a folder that is not known: after `cd ../other`, `cd "$d"`, `cd ~+/x`, `cd -` or `popd`. `cd sub && git push` is fine, but `cd sub && cd ..` asks: the first `cd` may fail
