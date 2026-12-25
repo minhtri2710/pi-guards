@@ -5,7 +5,7 @@ import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { callOf, mcpServerOf } from "./calls.ts";
-import { GIT_VALUED, codeRunner, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
+import { GIT_VALUED, codeRunner, downloadFiles, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
 import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, changesRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
 import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
 import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
@@ -226,6 +226,32 @@ const whole = (words: readonly string[]) => {
 /** The files `words` visibly changes. */
 const changed = (words: readonly string[]) => { const { files, dirs } = writtenBy(words); return [...files, ...dirs, ...whole(words)]; };
 
+/** The files that decide what a program does, by their names: a change to one is a change to what an allow rule for it lets run. */
+const STEERING: readonly (readonly [RegExp, RegExp])[] = [
+  [/^g?make$/, /^(?:gnu)?makefile$|\.mk$/i],
+  [/^(?:npm|npx|pnpm|pnpx|yarn|bun|bunx|vercel|netlify|fly|flyctl|firebase|wrangler)$/, /^(?:package\.json|\.npmrc|\.npmignore|\.yarnrc(?:\.yml)?|pnpm-workspace\.yaml|\.pnpmfile\.c?js|bunfig\.toml|vercel\.json|netlify\.toml|fly\.toml|firebase\.json|\.firebaserc|wrangler\.(?:toml|jsonc?))$/i],
+  [/^git$/, /^\.git(?:config|attributes|modules)$/i],
+  [/^(?:docker|podman)$/, /^(?:.*\.)?(?:docker|container)file(?:\..*)?$|^\.dockerignore$|^(?:docker-|podman-)?compose.*\.ya?ml$|^docker-bake\./i],
+  [/^(?:terraform|tofu)$/, /\.(?:tf|tofu|tfvars)(?:\.json)?$|^\.?terraform(?:rc|\.rc)$|^\.terraform\.lock\.hcl$/i],
+  [/^(?:kubectl|helm)$/, /^(?:kustomization|chart|values.*)\.ya?ml$|^kubeconfig$/i],
+  [/^cargo$/, /^(?:cargo|config)\.toml$|^build\.rs$/i],
+  [/^(?:twine|uv|poetry|pdm|hatch|flit)$/, /^(?:pyproject|uv|poetry|pdm|hatch)\.toml$|^\.pypirc$|^setup\.(?:py|cfg)$|^manifest\.in$/i],
+  [/^(?:gem|rake|rails)$/, /^(?:rake|gem)file$|\.(?:gemspec|rake)$|^database\.yml$/i],
+  [/^pulumi$/, /^pulumi(?:\..*)?\.ya?ml$/i],
+  [/^prisma$/, /\.prisma$/i],
+  [/^gcloud$/, /^app\.ya?ml$/i],
+];
+/** Whether another command of the call changes what `run`, which an allow rule covers, does: a file that steers its program, one it names, or the script it is. */
+function steered(run: Run, runs: readonly Run[]): boolean {
+  if (run.reasons.every((reason) => reason === SENSITIVE_READ)) return false;
+  const nameOf = (path: string) => baseName(FOLDS ? path.toLowerCase() : path), words = plainWords(peel(run.words)?.words ?? run.words), program = baseName(words[0] ?? "");
+  const own = new Set(changed(run.words).map(nameOf)), files = STEERING.filter(([programs]) => programs.test(program)).map(([, file]) => file);
+  // `-f x`, `--file=x`, `-fx` and `@x` name a file as the bare word does.
+  const named = new Set(words.flatMap((word, index) => index ? [word, word.slice(word.indexOf("=") + 1), word.replace(/^(?:-[a-zA-Z]|@)/, "")] : word.includes("/") ? [word] : []).map(nameOf).filter((name) => name && !own.has(name)));
+  return runs.some((other) => other !== run && ([...changed(other.words), ...downloadFiles(other.words)].some((path) => named.has(nameOf(path)) || /^\.env(?:\.|$)/.test(nameOf(path)) || files.some((file) => file.test(baseName(path))))
+    || gitWrites(baseName(plainWords(other.words)[0] ?? "") === "git" ? plainWords(other.words).slice(1) : []).some((path) => places(path, other.cwd).spelled.some((folder) => run.cwd.some((dir) => dir && withinFolded(folder, dir))))));
+}
+
 /**
  * What the rules say of a call, flagged (for `reason`) or not: deny before ask before allow, and undefined when none
  * matches. Deny and ask hold when any command or file of the call matches; allow only when all that is flagged does.
@@ -281,6 +307,6 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const allowed = call.mcp ? !!server && server.server.project === undefined && allow.some(hits)
     : call.edit !== undefined ? !unread && edits.every((file) => allows("edit", file) && ![...file.spelled, ...file.leads].some(isRulesFile))
     : call.reads ? !unread && reads.length > 0 && reads.every((file) => allows("read", file))
-    : reason !== undefined && call.shell!.texts.every(onlyReads) && walks.every((walk) => walk.closed && !walk.substituted && !walk.defines && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => plain(run, reach) && (!run.reasons.length || covered(run, allow, reach))));
+    : reason !== undefined && call.shell!.texts.every(onlyReads) && walks.every((walk) => walk.closed && !walk.substituted && !walk.defines && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => plain(run, reach) && (!run.reasons.length || (covered(run, allow, reach) && !steered(run, walk.runs)))));
   return allowed ? { kind: "allow" } : undefined;
 }

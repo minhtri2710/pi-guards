@@ -278,8 +278,9 @@ In a path, `*` stays within one folder and `**` crosses folders. A path starts w
 - a shell command that changes a home config file, Pi's project settings or `.git`. Use an `edit` rule for those files
 - a change to a `pi-guards.json` that holds rules, also through a link, in the file it links to, or by a git command that names it or its folder. A git command for the whole tree is not seen as such a change: `git checkout branch`, `git checkout -f`, `git reset --hard` and `git clean` may remove or replace the file
 - a call to an MCP server that a project defines or replaces
+- a command whose steering file another command in the same call visibly changes: `echo x > .npmrc && npm publish`, or a new `Makefile` before `make deploy`. This covers a list of known files per program (`package.json`, `Dockerfile`, `*.tf` and similar), `.env` files, the files the command names, and the script it runs
 
-A rule shows the command, not what the command reads from its input, its files or its settings. An allowed `make deploy` or `npm publish` follows the `Makefile` or `.npmrc` it finds, also when the same call or an earlier one changed it; the same goes for a git remote, a kubectl or docker context and a terraform workspace.
+A rule shows the command, not what the command reads from its input, its files or its settings. An allowed `make deploy` or `npm publish` follows the `Makefile` or `.npmrc` it finds, also when an earlier call changed it, or when the same call did so in a way that is not visible: an unpacked archive, a program that writes files, or a script the package runs. The same goes for a git remote, a kubectl or docker context and a terraform workspace.
 
 **A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. An `allow` there has no effect, and you are told. Workers follow the rules of the project your session is open in, whatever folder they work in. A relative path then counts in both folders.
 

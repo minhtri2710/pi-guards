@@ -3216,6 +3216,15 @@ test("a rules file named alone in a directory that is not known asks; the same n
   for (const command of ["echo x > pi-guards.json", "cd docs && echo x > pi-guards.json", 'cd "$d" && echo x > guards.json', 'cd "$d" && cat pi-guards.json', 'cd "$d" && echo x > docs/pi-guards.json']) assert.equal(riskOf(command, "/w"), undefined, command);
 });
 
+test("rules: an allow does not hold when the same call changes what the allowed command does", async () => {
+  await withRules({ user: { allow: ["bash(make deploy *)", "bash(npm publish *)", "bash(npm run deploy *)", "bash(terraform apply *)", "bash(kubectl *)", "bash(docker push *)", "bash(docker compose *)", "bash(git push *)", "bash(./deploy.sh *)", "bash(rm *)", "bash(git checkout *)", "read(.env)"] } }, async ({ main, judged }) => {
+    const asks = async (command: string) => { judged.length = 0; return (await main("bash", { command }))?.block === true || judged.length > 0; };
+    for (const command of ["echo x > Makefile && make deploy", "tee sub/rules.mk < x; make deploy", "echo x > .npmrc && npm publish", "cp a package.json; npm publish", "mv a .npmrc; time npm publish", "sed -i s/a/b/ package.json && npm run deploy", "curl -O https://x.example/package.json; npm publish", "git checkout evil -- package.json && npm publish", "git checkout evil -- . && npm publish",
+      "echo x > main.tf && terraform apply", "echo x > prod.yaml && kubectl delete -f prod.yaml", "echo x > prod.yaml && kubectl delete -fprod.yaml", "echo x > prod.yaml && kubectl delete --filename=prod.yaml", "echo x > compose.yml; docker compose down -v", "echo x > .gitattributes; git push -f", "echo x > .env && make deploy", "cp a deploy.sh && ./deploy.sh", "for i in 1 2; do npm publish; echo x > .npmrc; done"]) assert.equal(await asks(command), true, command);
+    for (const command of ["make deploy", "echo x > notes.txt && make deploy", "echo x > package.json && make deploy", "echo x > Makefile && git push -f", "npm run build > build.log && npm publish", "rm -rf dist && npm publish", "cp a . && npm publish", "echo x > prod.yaml && kubectl delete -f other.yaml", "echo x > a; git checkout -- a", "cat package.json && npm publish"]) assert.equal(await asks(command), false, command);
+  });
+});
+
 test("rules: no prefix hides an assignment from an allow", async () => {
   await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
     const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
