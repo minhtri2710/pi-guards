@@ -713,6 +713,20 @@ export function gitWrites(args: readonly string[]): string[] {
   }
   return [...(rest.some((arg) => names(arg, "--pathspec-from-file")) ? [SUBSTITUTED] : []), ...paths.flatMap((path) => path.startsWith(":") ? [SUBSTITUTED] : placed(path))];
 }
+/** Settings of git that change neither where a push goes nor what it runs. */
+const INERT_CONFIG = /^(?:user|author|committer|color|column|advice|init)\./i;
+/** Whether a git command changes the remotes or settings that a later push follows. */
+export function gitSteers(args: readonly string[]): boolean {
+  const { sub, rest } = gitCall(args), has = (short: RegExp, ...longs: string[]) => rest.some((arg) => short.test(arg) || names(arg, ...longs));
+  if (sub === "remote") return /^(?:add|rename|remove|rm|set-url|set-head|set-branches)$/.test(rest.find((arg) => !arg.startsWith("-")) ?? "");
+  if (sub === "branch") return has(/^-u/, "--set-upstream-to", "--unset-upstream");
+  if (sub !== "config" || has(/^-l$/, "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool")) return false;
+  const [first = "", ...more] = rest.filter((arg, index) => !arg.startsWith("-") && !/^(?:-f|-t|--(?:file|blob|type|default|comment|value|url))$/.test(rest[index - 1] ?? ""));
+  if (/^(?:get|list)$/.test(first)) return false;
+  // Alone, a key is read, unless an option such as `--unset` or `--edit` says otherwise.
+  if (!more.length && first.includes(".") && !has(/^-e$/, "--unset", "--unset-all", "--edit")) return false;
+  return !INERT_CONFIG.test(/^(?:set|unset)$/.test(first) ? more[0] ?? "" : first);
+}
 /** The files `words` visibly reads out: a reader's operands and file options, redirected input, a copy's sources and what git prints. */
 export function readFiles(words: readonly string[]): string[] {
   const name = programOf(words), args = unredirected(words.slice(start(words) + 1)), input = stdinFrom(words);

