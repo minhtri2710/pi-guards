@@ -9,7 +9,11 @@ For people who already use pi-guards and want the details. New here? Start with 
 - [Your answers](#your-answers)
 - [Workers](#workers)
 - [Who answers first](#who-answers-first)
-- [Always-ask reasons](#always-ask-reasons)
+- [What the judge goes by](#what-the-judge-goes-by)
+- [Sensitive files](#sensitive-files)
+- [The gravest reasons](#the-gravest-reasons)
+- [MCP calls](#mcp-calls)
+- [Your own rules](#your-own-rules)
 - [Settings](#settings)
 - [The calibration log](#the-calibration-log)
 - [What is sent to a model](#what-is-sent-to-a-model)
@@ -18,10 +22,11 @@ For people who already use pi-guards and want the details. New here? Start with 
 
 ## Words used here
 
-- **Flagged**: a call the rules found risky. It runs only after a model or you allow it.
+- **Flagged**: a call the rules found risky. It runs only after a rule, a model or you allow it.
 - **Reason**: why it was flagged, such as "pushing to a remote". You see it in the question.
 - **Workspace**: the folder Pi, or the worker, runs in.
 - **Worker**: an agent started by pi-swarm, pi-teamwork, pi-orchestrator or pi-workflow.
+- **Judge**: the chat model that reads a flagged call and allows it, asks you or blocks it.
 - **Decision model**: a model that picks one of several answers and says how sure it is. It does not chat.
 
 ## Which commands ask
@@ -92,7 +97,7 @@ This covers Pi's `edit` and `write` tools.
 | `.git`, `.jj`, `.hg`, or Pi's own settings (`.pi`, `~/.pi/agent`) | Asks |
 | A project file in a worker's worktree, under `.pi/worktrees` | Runs |
 | A hidden file or folder in your home folder | Asks |
-| A system folder such as `/etc`, or a macOS startup item | Always asks you |
+| A system folder such as `/etc`, or a macOS startup item | Asks, also with an `allow` rule |
 
 The rows from `.git` down win over the ones above them. The home folder row has one exception: a project that lives deeper inside a hidden home folder can change its own files.
 
@@ -142,21 +147,64 @@ Workers have no "for this session" choices.
 
 ## Who answers first
 
-Without any setup, every flagged call comes to you. With models, the order for every call but a worker's [MCP call](#mcp-calls) and the read of a [sensitive file](#sensitive-files) is:
+[Your own rules](#your-own-rules) come first. A worker's [MCP call](#mcp-calls) and the read of a [sensitive file](#sensitive-files) then go straight to you. Every other flagged call goes through these steps:
 
-1. **The decision model** judges the call. If it finds it routine and is sure enough, the call runs. The default is TypeSafe's Jev, used when `TYPESAFE_API_KEY` is set.
-2. **A chat model** looks next, and also reads what you asked for:
-   - the *review model*, if the decision model said "ask";
-   - the *guard model*, if the decision model gave no answer, for example because there is no key or it failed.
+1. **The decision model** may clear a routine call. It is off unless you turn it on, with `/guards decision on` for TypeSafe's Jev (it needs `TYPESAFE_API_KEY`). It clears a call only when it is sure that the call is routine and that no entry of your [lists](#what-the-judge-goes-by) fits. It never blocks, and it does not see flagged pushes, publishing, deploys, changes to `.git` or Pi's settings, or [the gravest reasons](#the-gravest-reasons).
+2. **The judge**, a chat model, reads the call, what you said and the lists. It allows the call, asks you, or blocks it. The default is `claude-code/claude-sonnet-5-6`.
 3. **You** decide the rest. The question shows what the models said.
 
-No model can block a call. A failure, an unclear answer, or no answer within 30 seconds (10 for the decision model) leaves the call to you. A command longer than 8,000 characters is never judged by a model.
+The judge can block only by naming an entry of `hard_deny`. You see a notice, and the agent is told which entry it was.
 
-If a chat model you chose is missing or fails, you get a notice. Neither chat model is set by default.
+A missing model, a failure, no quota, an unclear or cut answer, or no answer within 30 seconds (10 for the decision model) leaves the call to you. Without the interactive screen your main session's call is then blocked, and a worker's waits. A judge that is missing or fails is told to you once per session. A command longer than 8,000 characters is never judged by a model.
+
+With `/guards judge off` and no decision model, every flagged call comes to you.
+
+## What the judge goes by
+
+Four lists of plain sentences, in `~/.pi/agent/pi-guards.json`. Yours are added to the defaults:
+
+```json
+{
+  "autoMode": {
+    "hard_deny": ["Any change to the database prod-db"],
+    "soft_deny": ["Running database migrations"],
+    "allow": ["Deleting containers and images of the shop-dev compose project"],
+    "environment": ["The staging server staging.example.com", "The npm registry npm.example.com"]
+  }
+}
+```
+
+| List | What it does | Default |
+| --- | --- | --- |
+| `hard_deny` | Blocks, also when you ask for it | Sending secrets outside the environment |
+| `soft_deny` | Asks you, unless your own words name this exact action and its target | Rewriting or deleting on a git remote; publishing, deploying, production; discarding uncommitted work; deleting outside the project; root and system changes; running downloaded or unreadable code; credentials, shell startup files, git hooks, Pi's settings |
+| `allow` | Exceptions to `soft_deny`, never to `hard_deny` | Build output, caches, dependencies and temporary files; local history the reflog keeps; processes the agent started |
+| `environment` | What is trusted | The project folder, and its git remotes as they were when the session started |
+
+"Force-push feat/x to origin" lets that one push through. "Finish the release" or "clean up" does not.
+
+**`hard_deny` is a judgement, not a lock.** The judge sees only flagged calls that no rule or session choice settled. A call that is not flagged, that an `allow` rule clears, that you allowed for the session, or that you answer yourself is not checked against it, and a model can be wrong. For what must never run, write a `deny` [rule](#your-own-rules).
+
+**Git remotes.** A remote that is added or changed after the session started is not trusted, its push address included. `/reload` does not change that; a new session, or starting Pi again, trusts the remotes it finds.
+
+**Only your own file counts.** `autoMode` in a project's `.pi/pi-guards.json` has no effect, and you are told.
+
+**A mistake never loosens the guards.** An entry is a text of at most 500 characters. One in `hard_deny` or `soft_deny` that cannot be used, or an unknown list name, turns both models off, so you answer every flagged call until you fix it. One in `allow` or `environment` is left out. You are told which entry it is. The lists are read when a session starts.
+
+### Whose words count
+
+- What you type counts, and so do your answers to the `ask_user_question` tool. The judge is told that the agent wrote the question and the options.
+- A worker's task counts like your own words, though never against `hard_deny`. So an agent that starts a worker can authorise a `soft_deny` action by naming the exact action and target in the task.
+- What the agent says, tool output and comments in a command never count.
+- The project's `AGENTS.md` files are shown to the judge, up to 20,000 characters. They can make it stricter, but are never your consent.
+
+### What the agent is told
+
+The agent and its workers get `hard_deny`, `soft_deny` and the `deny` rules in their system prompt, so that they do not try what would be stopped, or look for a way around it. **Do not put secrets in a rule or an entry.** The text is cut at 6,000 characters and then says how many entries were left out. In a project you have not trusted, only the number of its rules is shown. With `/guards off` the agent is told nothing, from its next run on.
 
 ## Sensitive files
 
-What an agent reads goes to its model's provider. So reading a file that is named like a secret asks you, and no model sees or clears the question, also with `/guards always-ask models`. Without the interactive screen your main session's call is blocked, and a worker's waits.
+What an agent reads goes to its model's provider. So reading a file that is named like a secret asks you, and no model sees or clears the question. Without the interactive screen your main session's call is blocked, and a worker's waits.
 
 - Files: `.env` and `.env.*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, private ssh keys, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `auth.json` (Pi's own too), `mcp-auth.json`, `credentials.json` and service account files.
 - Folders: `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.config/gcloud` and `.config/gh`.
@@ -167,9 +215,9 @@ This covers `read`, `grep` when its path or glob names such a file, and shell co
 
 To read one without a question, allow it: `read(~/.kube/config)` in [your own rules](#your-own-rules).
 
-## Always-ask reasons
+## The gravest reasons
 
-By default these come to you, and no model sees them:
+No `allow` rule clears these and the decision model does not see them. The judge or you answer them:
 
 - privilege escalation, such as `sudo`
 - disk or system commands
@@ -177,13 +225,9 @@ By default these come to you, and no model sees them:
 - piping a download into a shell
 - sending secrets to another machine
 
-To let the models judge these as well, use `/guards always-ask models`. You still get what they do not allow.
-
-All other reasons may be cleared by a model, including pushes, publishing, your shell settings and Pi's own settings. That is a deliberate choice of this package.
-
 ## MCP calls
 
-Only you answer a worker's MCP call. No model sees or clears it, also with `/guards always-ask models`. An `allow` in [your own rules](#your-own-rules) can answer it for good, for a server from your own `mcp.json`.
+Only you answer a worker's MCP call. No model sees or clears it. An `allow` in [your own rules](#your-own-rules) can answer it for good, for a server from your own `mcp.json`.
 
 A tool its server marks as read-only runs without asking, but only when the server is defined in `mcp.json` in your Pi agent folder (`~/.pi/agent`). A server that a project's `.pi/mcp.json` defines, or replaces under the same name, is always asked about. A project entry that only changes `enabled`, `exposure` or `toolExposure` of your server does not replace it.
 
@@ -224,7 +268,7 @@ In a path, `*` stays within one folder and `**` crosses folders. A path starts w
 
 **Allow is narrow.** It runs a command only where, and with what, the rule shows. Every flagged command in the call must match, as written, and anything pi-guards does not know keeps the question. An allow never clears:
 
-- an [always-ask reason](#always-ask-reasons)
+- one of [the gravest reasons](#the-gravest-reasons)
 - a command that runs outside the project, or in a folder that is not known: after `cd ../other`, `cd "$d"`, `cd ~+/x`, `cd -` or `popd`. `cd sub && git push` is fine, but `cd sub && cd ..` asks: the first `cd` may fail
 - a command that cannot be fully read: one with a variable, a wildcard, or text run by another program such as `bash -c`
 - code from a here-document, the input or an option, such as `node -e`, `make -f -` or `git -c alias.x=!cmd x`. Other git settings given in the command, such as `-c core.sshCommand=cmd`, `core.pager`, `credential.helper` or `--config-env`, do run under a wide rule such as `bash(git *)`
@@ -245,42 +289,39 @@ Rules are read when a session starts. `/guards off` turns them off too.
 
 ## Settings
 
-![The settings dialog: the current value of each setting, then the list of settings to change](images/settings.png)
-
 `/guards` opens the settings. Each one also has a command, and a key in `~/.pi/agent/pi-guards.json`:
 
 | Command | Key | Default |
 | --- | --- | --- |
-| `/guards agent provider/id` or `off` | `agentModel` | none |
-| `/guards review provider/id` or `off` | `reviewModel` | none |
-| `/guards decision provider/id` or `default` | `decisionModel` | `typesafe/jev-latest` |
-| `/guards always-ask person` or `models` | `judgeAlwaysAsk` | `false` (person) |
+| `/guards judge provider/id`, `default` or `off` | `judgeModel` | `claude-code/claude-sonnet-5-6` |
+| `/guards decision on`, `off` or `provider/id` | `decisionModel` | off |
 | `/guards threshold 0.6` | `decisionThreshold` | `0.6` |
 | `/guards calibration on` or `off` | `calibrationLog` | `false` |
 
-The threshold is how sure the decision model must be, above 0 and up to 1. A higher number means more questions.
+The threshold is how sure the decision model must be that a call is routine, above 0 and up to 1. A higher number sends more calls to the judge. The lists that the judge goes by are under [`autoMode`](#what-the-judge-goes-by).
 
 A command takes effect at once. A change you make in the file is read when a session starts.
 
 ```json
 {
-  "agentModel": "anthropic/claude-opus-5-5",
+  "judgeModel": "anthropic/claude-opus-5-5",
+  "decisionModel": "typesafe/jev-latest",
   "decisionThreshold": 0.7
 }
 ```
 
 ## The calibration log
 
-Turn this on to see how the decision model scores your real commands before you change the threshold. It is off by default.
+Turn this on to see what the models say about your real commands, for example before you change the threshold. It is off by default.
 
-Each judged command adds one line to `~/.pi/agent/pi-guards-calibration.jsonl`, a file only you can read. The line holds the time, the tool, the reason, the scores, the result and who decided. The command is cut to 200 characters and known kinds of passwords and keys are masked. Masking can miss a secret, so check the file before you share it.
+Each judged command adds one line to `~/.pi/agent/pi-guards-calibration.jsonl`, a file only you can read. The line holds the time, the tool, the reason, the decision model's scores, the judge's answer, the result and who decided. The command is cut to 200 characters and known kinds of passwords and keys are masked. Masking can miss a secret, so check the file before you share it.
 
 ## What is sent to a model
 
 | Model | Receives |
 | --- | --- |
-| Decision model | The command, the reason, the folder, and what a deletion would hit |
-| Guard and review models | The same, plus your latest messages (for a worker, its task) |
+| Decision model, if on | The command, the reason, the folder, what a deletion would hit, and your `hard_deny`, `soft_deny` and `allow` lists |
+| Judge | The same, plus `environment`, your latest messages and answers (for a worker, its task), the git remotes without passwords, and the `AGENTS.md` files |
 
 For a file change they see only `edit <path>` or `write <path>`, not the content. Comments in a command are removed first, so the agent cannot use them to persuade a model.
 
@@ -292,6 +333,8 @@ The cost of these calls is counted in your session.
 - Some losses do not ask: local cleanup can discard work, and so can `git checkout name` without `--` for a file already deleted from disk, or for a pattern or a computed name. The name is looked up where the command runs, after a visible `cd` or `git -C`, so a branch named like a file there asks too. The secret rule recognizes common file names and visible data flows, not contents or arbitrary program behavior.
 - Input given to a script file or to code on the command line counts as its data, even where that program runs it, as `python3 manage.py shell` does.
 - A command too complex for the rules to follow is flagged, not trusted.
+- The judge is a model, and a model can be wrong or be misled by what it reads. It sees the text of a call, not what a program or script on your machine does.
+- A message that another extension sends in your name counts as typed by you.
 - Sensitive files are known by name. A search over a whole folder, a program or script that opens one itself, `source .env`, and a secret under an ordinary name do not ask.
 - A file or link that is swapped between the check and the change is not noticed.
 - If a command's own path goes through a link and then `..` (`link/../file`), the command rules can judge a different file from the one the shell opens.
@@ -304,7 +347,7 @@ The cost of these calls is counted in your session.
 An extension that runs workers can put these guards on them. The contract is `GuardsHost` in `@minhtri2710/pi-durable-shared/guards-host`, and `guards()` from the same module returns it, or `undefined` when pi-guards is not installed.
 
 - Install `extensions(host)` in your Harness, then call `opened` and `closed`.
-- Pass `untrustedPrefixes` if your extension writes messages to its workers. Messages that start with one of them are not taken as the user's wishes.
+- Pass `untrustedPrefixes` if your extension writes messages to its workers. Messages that start with one of them are not taken as the user's words. Everything else you submit to a worker counts as its task, which can authorise a `soft_deny` action.
 - To show waiting calls in your own view, use `pending`, `subscribe` and `decide`. While `watch` is held, pi-guards does not ask about your calls itself.
 
 pi-guards only decides whether a call may run. Reviewing and testing a worker's result is up to your extension.

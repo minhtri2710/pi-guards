@@ -1,8 +1,8 @@
 import { appendFileSync, closeSync, constants as fsConstants, fchmodSync, lstatSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { AgentVerdict } from "./agent.ts";
-import type { Verdict } from "./judge.ts";
+import type { Verdict } from "./decision.ts";
+import type { Judgement } from "./judge.ts";
 
 export const CALIBRATION_FILE = "pi-guards-calibration.jsonl";
 const SUMMARY_CHARS = 200;
@@ -14,14 +14,12 @@ export type CalibrationInput = {
   tool: string;
   reason: string;
   command: string;
-  /** Jev's answer; absent when it did not judge. */
-  jev?: Verdict | undefined;
-  /** The review model (after a Jev ask) or the guard model (without a Jev verdict). */
-  second?: (AgentVerdict & { by: "reviewModel" | "agentModel"; model?: string | undefined }) | undefined;
-  decisionModel?: string | undefined;
+  /** The decision model's answer; absent when it was not asked or gave none. */
+  decision?: Verdict | undefined;
+  judgement?: Judgement | undefined;
   outcome: "allow" | "deny";
   /** Who settled it. */
-  by: "jev" | "review model" | "guard model" | "person" | "no ui";
+  by: "decision model" | "judge" | "person" | "no ui";
 };
 
 // Credentials a command line may carry: a named secret and its value, an Authorization or token header, and well-known token shapes.
@@ -47,16 +45,15 @@ export function summarize(command: string): string {
 
 /** The JSON line for \`input\`, stamped with \`now\`. */
 export function calibrationLine(input: CalibrationInput, now = new Date()): string {
-  const { jev, second } = input;
+  const { decision, judgement } = input;
   return JSON.stringify({
     timestamp: now.toISOString(),
     source: input.source,
     tool: input.tool,
     reason: input.reason,
     command: summarize(input.command),
-    decisionModel: input.decisionModel ?? jev?.model ?? null,
-    jev: jev ? { choice: jev.choice, probability: jev.probability, probabilities: jev.probabilities, threshold: jev.threshold, allow: jev.allow } : null,
-    secondOpinion: second ? { by: second.by, model: second.model ?? null, verdict: second.verdict, why: summarize(second.why), ...(second.failed ? { failed: true } : {}) } : null,
+    decision: decision ?? null,
+    judge: judgement ? { ...judgement, why: summarize(judgement.why) } : null,
     outcome: input.outcome,
     by: input.by,
   });

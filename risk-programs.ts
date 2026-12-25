@@ -33,8 +33,8 @@ export const RISKY: readonly [RegExp, string][] = [
   [/^(?:crontab(?!\s+-l$)|defaults\s+(?:-currentHost\s+)?(?:write|delete|import|rename)|nvram|csrutil|spctl|tccutil|pmset|networksetup|systemsetup|dscl|kextload|kextunload|sysctl\s+-w)\b/, DISK_SYSTEM],
   [/^brew\s+services\b/, DISK_SYSTEM],
   [/^(?:rails|rake)\b.*\sdb:(?:drop|reset)(?::|\s|$)|^prisma(?:@\S+)?\s+(?:migrate\s+reset\b|db\s+push\b.*\s--force-reset\b)/, "deleting data"],
-  // Scripts named for a release, alone or as one `:` part (`deploy:prod`): a person decides whether this run may ship.
-  // shortcut: `deploy-prod` and the like pass, so a misnamed deploy script still needs Jev or review; widen if one is seen.
+  // Scripts named for a release, alone or as one `:` part (`deploy:prod`): the judge or a person decides whether this run may ship.
+  // shortcut: `deploy-prod` and the like pass, so a misnamed deploy script is not asked about; widen if one is seen.
   [risky(String.raw`^(?:(?:npm|pnpm|yarn|bun)<opts>\s+(?:run(?:-script)?<opts>\s+)?|make<opts>\s+)(?:\S+:)?(?:deploy|release|publish)(?::\S+)?(?:\s|$)`), MAY_DEPLOY],
   // A container with the host's privileges or its root directory mounted reaches everything the host does.
   [risky(String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s--privileged\b|\s(?:-v\s*=?\s*|--volume(?:\s+|=))/(?::|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=/(?:,|\s|$))`), PRIVILEGE],

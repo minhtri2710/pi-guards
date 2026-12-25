@@ -24,11 +24,9 @@ export const INLINE_CODE = "running inline code";
 /** A read of a file that names keys, tokens or passwords: what it returns goes to the model's provider. */
 export const SENSITIVE_READ = "reading a sensitive file";
 export const FILE_TARGET_REASONS: ReadonlySet<string> = new Set([OUTSIDE, HOME_CONFIG, EDIT_OUTSIDE, EDIT_HIDDEN, IMAGE_OUTSIDE, SYSTEM_FILE, METADATA_REASON, SENSITIVE_READ]);
-/** A tool of an MCP server: its effects are unknown to these rules, so a worker's call is flagged and only a person answers it, whatever `judgeAlwaysAsk` says. */
+/** A tool of an MCP server: its effects are unknown to these rules, so a worker's call is flagged and only a person answers it. */
 export const MCP_REASON = "calling an MCP server tool";
-/** Reasons that change shared or remote state, the system, or run code nobody can read here. They gate nothing by
- * themselves: riskOf shows one of these before a milder reason when a command has several. Only ALWAYS_ASK keeps a
- * model from clearing a command, unless `judgeAlwaysAsk` is set in pi-guards.json. */
+/** Reasons that change shared or remote state, the system, or run code nobody can read here. riskOf shows one of these before a milder reason when a command has several. */
 export const HARD_REASONS: ReadonlySet<string> = new Set([
   PUSH,
   PUBLISH,
@@ -46,13 +44,13 @@ export const HARD_REASONS: ReadonlySet<string> = new Set([
   MAY_DEPLOY,
   MCP_REASON
 ]);
-/** Hard reasons no model may clear: a person always answers these (root, disk and system changes, downloads run as
- * code, secret uploads), unless `judgeAlwaysAsk` in pi-guards.json sends them through Jev and the models too. The
- * guard and review models judge every other flagged reason, opaque code included, and may only allow or ask. */
+/** The gravest reasons: root, disk and system changes, downloads run as code, secret uploads. No allow rule clears them. */
 export const ALWAYS_ASK: ReadonlySet<string> = new Set([PRIVILEGE, DISK_SYSTEM, SYSTEM_FILE, DOWNLOAD_INTO_SHELL, SECRET_UPLOAD]);
 
-/** Reasons only a person answers, whatever `judgeAlwaysAsk` says and whatever other reason the call has. */
+/** Reasons only a person answers, whatever other reason the call has: no model sees the call. */
 export const PERSON_ONLY: ReadonlySet<string> = new Set([MCP_REASON, SENSITIVE_READ]);
+/** Reasons the decision model may not clear, whatever other reason the call has: the judge reads what the user asked for. */
+export const JUDGE_ONLY: ReadonlySet<string> = new Set([PUSH, PUBLISH, MAY_DEPLOY, METADATA_REASON, ...ALWAYS_ASK]);
 
 /** True when any of `reasons` is person-only or names a file: a session key for the program would clear the command it hides, so only its exact text may be allowed. */
 export const needsExactText = (reasons: readonly string[]) => reasons.some((reason) => ALWAYS_ASK.has(reason) || FILE_TARGET_REASONS.has(reason));

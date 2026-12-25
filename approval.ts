@@ -3,12 +3,12 @@ import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
-import { textOf, uncommented, type AgentJudge, type AgentVerdict } from "./agent.ts";
 import { CHECK_TOOLS, READ_TOOLS, SHELL_TOOLS, TEST_COMMAND_TOOLS, callOf, isMcpTool, mcpServerOf } from "./calls.ts";
-import { cascade, speakerOf, type Cascaded, type Memory } from "./cascade.ts";
+import { cascade, type Cascaded, type Memory } from "./cascade.ts";
 import type { CalibrationInput } from "./calibration.ts";
-import { classifierLabel, type Judge, type Verdict } from "./judge.ts";
-import { MCP_REASON, PERSON_ONLY, needsExactText, strongest } from "./risk-reasons.ts";
+import { classifierLabel, type Decider, type Verdict } from "./decision.ts";
+import { textOf, uncommented, type Judge, type Judgement, type Words } from "./judge.ts";
+import { JUDGE_ONLY, MCP_REASON, PERSON_ONLY, needsExactText, strongest } from "./risk-reasons.ts";
 import { fileRisk, FILE_TOOLS, type Target } from "./risk-paths.ts";
 import { deletionTargets, reasonsOf, riskOf } from "./risk.ts";
 import type { Ruling } from "./rules.ts";
@@ -17,12 +17,13 @@ import type { Ruling } from "./rules.ts";
 export type Rules = {
   riskOf(command: string, cwd?: string): string | undefined;
   fileRisk(tool: string, path: string, cwd?: string): string | undefined;
+  decider?: Decider;
   judge?: Judge;
-  agent?: AgentJudge;
-  reviewer?: AgentJudge;
   off?: () => boolean;
   /** What the user's permission rules say of a call, flagged for `reason` or not. */
   ruling?: (tool: string, args: unknown, cwd: string | undefined, reason?: string) => Ruling | undefined;
+  /** What the agent is told of the guards; undefined while they are off. */
+  section?: () => string | undefined;
   log?: (input: CalibrationInput, once?: string) => void
 };
 
@@ -30,9 +31,9 @@ export type Rules = {
  * What a call does, as a person reads it and as the models do (`judged`, without the agent's shell comments), and why
  * it is flagged; undefined when it is not. `targets` is what the guard resolved for each path a shell or test command deletes; absent when it deletes none.
  * `exact` is set when any reason the call has, not only the strongest, is person-only or names a file: no program key may cover it.
- * `person` is set when any reason is one no model may clear.
+ * `person` is set when any reason is one no model may clear, `judgeOnly` when any is one the decision model may not.
  */
-export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[]; exact?: true; person?: true } | undefined {
+export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string, args: unknown, cwd?: string): { command: string; judged: string; reason: string; targets?: readonly Target[]; exact?: true; person?: true; judgeOnly?: true } | undefined {
   const call = callOf(tool, args, cwd);
   if (!call || call.mcp) return undefined;
   const { command, shell } = call;
@@ -48,7 +49,7 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
   const reasons = hits.map((hit) => hit.reason), text = tool === "generate_image" ? `${tool} ${hits.map((hit) => hit.path).join(" ")}` : command;
   return { command: text, judged: text, reason: strongest(reasons)!, ...marks(reasons) };
 }
-const marks = (reasons: readonly string[]) => ({ ...(needsExactText(reasons) ? { exact: true as const } : {}), ...(reasons.some((reason) => PERSON_ONLY.has(reason)) ? { person: true as const } : {}) });
+const marks = (reasons: readonly string[]) => ({ ...(needsExactText(reasons) ? { exact: true as const } : {}), ...(reasons.some((reason) => PERSON_ONLY.has(reason)) ? { person: true as const } : {}), ...(reasons.some((reason) => JUDGE_ONLY.has(reason)) ? { judgeOnly: true as const } : {}) });
 /**
  * The kind of command a tool runs, when its approval may repeat for the session: only a shell or test command is its whole
  * text (a file tool's key holds the path, not what is written). A session allowance holds for its own kind only.
@@ -57,6 +58,13 @@ export const sessionKind = (tool: string): "shell" | "testCommand" | undefined =
 const isGuardedTool = (tool: string) => isMcpTool(tool) || SHELL_TOOLS.has(tool) || FILE_TOOLS.has(tool) || READ_TOOLS.has(tool) || TEST_COMMAND_TOOLS.has(tool) || CHECK_TOOLS.has(tool) || tool === "generate_image";
 /** What the agent is told of a call a deny rule matches. */
 export const deniedBy = (why: string) => `The user's rule ${why} forbids this call. Do not retry it or do the same another way; ask the user how to proceed.`;
+/** What the agent is told of a call the judge blocks. */
+export const blockedBy = ({ entry, why }: Judgement) => `Blocked by the hard_deny entry "${entry}" (${why}). It does not run, also when the user asks for it. Do not retry it or do the same another way; tell the user.`;
+/** What the models said of a call, for the person who is asked. */
+export const adviceOf = ({ decision, judgement }: Cascaded) => [
+  ...(decision ? [`${classifierLabel(decision.model)} did not clear it (routine ${decision.probability.toFixed(2)}, clear of the lists ${decision.clear.toFixed(2)})`] : []),
+  ...(judgement ? [`Judge: ${judgement.why}`] : []),
+];
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; at: number; advice?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
@@ -65,7 +73,7 @@ export type Decision = { allow: boolean; note?: string };
 export const ApprovalDecision: SignalToken<Decision> = defineSignal(APPROVAL_SIGNAL);
 const REQUEST_MEMO = "guards.approval.request.";
 const VERDICT_MEMO = "guards.approval.verdict.";
-const AGENT_MEMO = "guards.approval.agent.";
+const JUDGEMENT_MEMO = "guards.approval.judgement.";
 /** The key an MCP call first asked with. */
 const MCP_KEY_MEMO = "guards.approval.mcp-key";
 /** How many of a worker's latest entries are read for what it was asked to do. */
@@ -74,19 +82,19 @@ const INTENT_ENTRIES = 200;
 /**
  * Parks a worker's risky bash call until a person allows or denies it or the worker is cancelled; it never expires. The call holds no process
  * while it waits and survives a restart; the request lives in the call's own memo, so `watchPending()` finds it
- * after a restart too. A `judge` that finds the command
- * routine lets it run without a person; its verdict is memoized, so a wake or restart does not ask again.
+ * after a restart too. What the models say is
+ * memoized, so a wake or restart does not ask them again. The worker's prompt says what is stopped.
  */
 export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fileRisk }), untrustedPrefixes: readonly string[] = []): Extension {
   return defineExtension({
     name: "guards.approval",
+    sections: [{ key: "guards", render: () => rules().section?.() }],
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call, api, context) => {
           if (!isGuardedTool(call.name)) return undefined;
           const current = rules();
-          const { judge, agent, reviewer } = current;
-          // The worker's own directory: its workspace, and what Jev is told.
+          // The worker's own directory: its workspace, and what the models are told.
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd;
           const mcp = isMcpTool(call.name), server = mcp ? mcpServerOf(call.name) : undefined;
           // The read-only mark is the server's word, so only one of the user's own mcp.json is believed.
@@ -113,8 +121,8 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           // What judged the call before a person did, read back from its memos once the person has answered.
           const logOutcome = async (outcome: CalibrationInput["outcome"]) => {
             if (!current.log) return;
-            const jev = await api.memo<Verdict>(`${VERDICT_MEMO}${key}`, context), second = await api.memo<AgentVerdict>(`${AGENT_MEMO}${key}`, context);
-            current.log({ source: "worker", tool: call.name, reason, command, jev, second: second && { ...second, by: jev ? "reviewModel" : "agentModel" }, outcome, by: "person" }, `${once}:${outcome}`);
+            const decision = await api.memo<Verdict>(`${VERDICT_MEMO}${key}`, context), judgement = await api.memo<Judgement>(`${JUDGEMENT_MEMO}${key}`, context);
+            current.log({ source: "worker", tool: call.name, reason, command, decision, judgement, outcome, by: "person" }, `${once}:${outcome}`);
           };
           const decision = await api.readSignal(ApprovalDecision, key, context);
           if (decision?.kind === "value") {
@@ -128,40 +136,31 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           const asked = await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, context);
           // Read back from the call's memos so a wake or restart does not ask a judge again; an already parked call is not judged again.
           const slot = <T extends JsonValue>(memo: string) => ({ read: () => api.memo<T>(memo + key, context), write: (value: T) => api.memo<T>(memo + key, value, context) });
-          const memory: Memory = { jev: slot<Verdict>(VERDICT_MEMO), model: slot<AgentVerdict>(AGENT_MEMO) };
+          const memory: Memory = { decision: slot<Verdict>(VERDICT_MEMO), judgement: slot<Judgement>(JUDGEMENT_MEMO) };
           // What the worker was asked to do, read when a model needs it.
-          const intent = async () => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
-            .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse();
-          const { verdict, second } = asked || ruling || found?.person
-            ? {} as Cascaded
+          const words = async (): Promise<Words[]> => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
+            .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse().map((text) => ({ from: "task", text }));
+          const said: Cascaded = asked || ruling || found?.person
+            ? {}
             : await cascade(
-                { judge, agent, reviewer },
+                current,
                 {
                   command: text,
                   reason,
-                  intent,
+                  words,
+                  ...(found?.judgeOnly ? { judgeOnly: true } : {}),
                   ...(targets ? { targets } : {}),
                   ...(cwd ? { cwd } : {}),
                   ...(context.abortSignal ? { signal: context.abortSignal } : {})
                 },
                 memory);
-          if (verdict?.allow) { current.log?.({ source: "worker", tool: call.name, reason, command, jev: verdict, outcome: "allow", by: "jev" }, `${once}:allow`); return undefined; }
-          if (second?.verdict === "allow") {
-            current.log?.(
-              {
-                source: "worker",
-                tool: call.name,
-                reason,
-                command,
-                jev: verdict,
-                second: { ...second, by: verdict ? "reviewModel" : "agentModel" },
-                outcome: "allow",
-                by: speakerOf(verdict)
-              },
-              `${once}:allow`
-            ); return undefined;
+          const verdict = said.decision?.allow ? "allow" : said.judgement?.verdict;
+          if (verdict === "allow" || verdict === "block") {
+            const outcome = verdict === "allow" ? "allow" : "deny";
+            current.log?.({ source: "worker", tool: call.name, reason, command, ...said, outcome, by: said.judgement ? "judge" : "decision model" }, `${once}:${outcome}`);
+            return verdict === "allow" ? undefined : { block: blockedBy(said.judgement!) };
           }
-          const advice = [verdict ? `${classifierLabel(verdict.model)} says ask (allow ${verdict.probability.toFixed(2)})` : "", second ? `${speakerOf(verdict)}: ${second.why}` : ""].filter(Boolean).join("; ") || undefined;
+          const advice = adviceOf(said).join("; ") || undefined;
           if (!asked) await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(advice ? { advice } : {}) }, context);
           return { sleep: { signals: [ApprovalDecision.key(key)] } };
         },
