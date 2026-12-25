@@ -126,7 +126,7 @@ Your main Pi session offers these choices:
 - **Allow** runs it once.
 - **Allow `git push` for this session** runs that program again without asking, whatever its arguments. It covers one reason only: if the same program is flagged for another reason, you are asked again.
 - **Allow this exact command for this session** appears instead when the call is risky enough, names a protected file, or cannot be read as a simple program.
-- **Always allow in this project: `Bash(git push -f origin main)`** runs it and saves exactly this command as a [rule](#your-own-rules) for this project.
+- **Always allow in this project: `Bash(git push -f origin main)`** runs it and saves [exactly this command](#your-own-rules) for this project.
 - **Deny for this session** blocks this exact command until the session ends.
 
 "Always allow" appears only when one rule can say just that command and would clear it. So it is missing for a command with quotes, `*`, a pipe or a second command, for the gravest reasons and sensitive files, for a call that an `ask` rule asks about, and for a command that seems to hold a password or token.
@@ -251,7 +251,7 @@ This covers `edit` and `write`, and shell commands that visibly change them: `ec
 Not seen, so these run without a question:
 
 - a path that starts with a variable: `echo x > "$d/trust.json"`. After `cd "$d"` only the name `pi-guards.json` is seen
-- a program not known to write the files it names, such as `perl -pi`, `patch`, `awk -i inplace` or `gzip`, and `touch`, which changes no content
+- a program not known to write the files it names, such as `perl -pi`, `patch`, `awk -i inplace` or `gzip` (see [Limits](#limits)), and `touch`, which changes no content
 - a script that writes them without naming them, such as `node -e` with a computed path
 - a link that the same command makes first
 
@@ -346,7 +346,9 @@ Workers follow the rules of the project your session is open in, whatever folder
 { "projectAllow": { "/Users/me/shop": ["Bash(git push -f origin main)"] } }
 ```
 
-They hold at once in this session and its workers, also for a worker in another folder, where the rule still has to clear the call. Other open sessions read them at their next start. `/guards` shows how many this project has. To remove one, edit the file.
+Each clears a call only when its whole text is that command, blanks at the ends aside. With anything before, after or around it, or other quotes, you are asked again: `git push -f origin main | cat`, `timeout 5 git push -f origin main`. A `*` is no pattern here. Deny and ask rules still win, and what no `allow` clears stays so.
+
+They hold at once in this session and its workers, also for a worker in another folder, where the command still has to be one an `allow` may clear. Other open sessions read them at their next start. `/guards` shows how many this project has. To remove one, edit the file.
 
 **A mistake never loosens the guards.** You are told about every rule or file that cannot be read, a rule over 500 characters included. If it might have denied something, every call asks until you fix it. A broken `allow` rule allows nothing.
 

@@ -114,7 +114,7 @@ export default function (pi: ExtensionAPI) {
   /** Saves `rule` for `project` and lets it hold at once, for workers too; the call it was chosen for runs either way. */
   const always = async (project: string, rule: Rule, notify: (text: string, level: "info" | "error") => void) => {
     try { await saveAllow(project, rule); } catch (error) { notify(`pi-guards: not saved, so this call alone is allowed: ${plain((error as Error).message)}`, "error"); return; }
-    if (permissions?.project === project && !permissions.saved.some((item) => item.text === rule.text)) permissions = { ...permissions, saved: [...permissions.saved, rule], allow: [...permissions.allow, rule] };
+    if (permissions?.project === project && !permissions.saved.some((item) => item.text === rule.text)) permissions = { ...permissions, saved: [...permissions.saved, rule] };
     notify(`pi-guards: always allowed in this project: ${rule.text}. /guards tells how many there are.`, "info");
   };
   const STATE = "pi-guards-state";

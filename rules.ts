@@ -18,7 +18,7 @@ type Kind = "bash" | "edit" | "read" | "mcp";
 type Rule = { kind: Kind; pattern: string; text: string; file: string };
 /** `problems` are told to the user. `doubts` are the deny and ask entries nobody can read: what they were to catch is unknown, so every call asks.
  * `offered` are the allow rules of the project's own file, which are in `allow` only when `held`, and
- * `saved` those the user always allowed in this project, which are in `allow` too. */
+ * `saved` the commands the user always allows in this project: each clears a call whose whole text it is, and no other. */
 export type PermissionRules = { project: string; offered: readonly Rule[]; held: boolean; saved: readonly Rule[]; deny: readonly Rule[]; ask: readonly Rule[]; allow: readonly Rule[]; problems: readonly string[]; doubts: readonly string[] };
 export type Ruling = { kind: "deny" | "ask"; why: string } | { kind: "allow" };
 
@@ -85,7 +85,7 @@ export function exactRule(rules: PermissionRules, tool: string, args: unknown, c
   const texts = callOf(tool, args, cwd)?.shell?.texts;
   if (texts?.length !== 1 || texts[0].includes("*") || /[\p{C}\p{Zl}\p{Zp}\p{DI}\u2800]|(?! )\p{Zs}/u.test(texts[0]) || carriesCredential(texts[0])) return undefined;
   const rule = parse(`Bash(${texts[0]})`, settingsFile());
-  return typeof rule !== "string" && rule.pattern === texts[0] && rulingOn({ ...rules, allow: [...rules.allow, rule] }, tool, args, cwd, reason)?.kind === "allow" ? rule : undefined;
+  return typeof rule !== "string" && rule.pattern === texts[0] && rulingOn({ ...rules, saved: [rule] }, tool, args, cwd, reason)?.kind === "allow" ? rule : undefined;
 }
 
 /**
@@ -137,7 +137,6 @@ export function loadRules(project: string, agentDir = getAgentDir(), trusted = f
       if (typeof rule === "string") problems.push(`${SAVED} rule ${JSON.stringify(entry)} in ${file} cannot be read: ${rule}; it allows nothing`);
       else saved.push(rule);
     }
-    lists.allow.push(...saved);
   };
   load(join(agentDir, CONFIG_FILE), true);
   // Pi run in the home directory may name one file twice; the user's own reading of it stands.
@@ -360,7 +359,8 @@ function steered(run: Run, runs: readonly Run[]): boolean {
 export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cwd: string | undefined, reason?: string): Ruling | undefined {
   const call = callOf(tool, args, cwd);
   if (!call) return undefined;
-  const { deny, ask, allow, doubts } = rules;
+  const { deny, ask, doubts } = rules, texts = call.shell?.texts ?? [];
+  const allow = [...rules.allow, ...rules.saved.filter((rule) => texts.length > 0 && texts.every((text) => rule.text === `Bash(${text.trim()})`))];
   if (!deny.length && !ask.length && !allow.length && !doubts.length) return undefined;
   const here = resolve(cwd ?? process.cwd()), bases = [...new Set([rules.project, here])];
   const walks = call.shell ? call.shell.texts.flatMap((text) => call.shell!.dirs.map((dir) => runsOf(text, dir))) : [];

