@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, GRANTS, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
-import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected } from "./risk-shell.ts";
-import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
+import { type Command, FOLDS, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, naming, optionValues, peel, programName, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected } from "./risk-shell.ts";
+import { BUDGET, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   DELETING_STDIN,
@@ -530,7 +530,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
   return reasons;
 }
 
-/** The one walk over `command`: every reason it needs a person, and the paths its deletions reach. */
+/** The one walk over `command`: every reason it needs a person, and the paths its deletions reach. With a program named in another case it is walked again under the folded names, which only adds. */
 function walk(command: string, directory?: string): { reasons: string[]; targets: Target[] } {
   const cwd: Cwd = [resolve(directory ?? process.cwd())];
   check.budget = BUDGET;
@@ -544,7 +544,15 @@ function walk(command: string, directory?: string): { reasons: string[]; targets
   } catch {
     return { reasons: [TOO_COMPLEX], targets: [] };
   }
-  const reasons = risks(command, cwd);
+  let reasons: string[];
+  naming.asWritten = true;
+  naming.cased = false;
+  try { reasons = risks(command, cwd); } finally { naming.asWritten = false; }
+  if (naming.cased) {
+    check.budget = BUDGET;
+    const written = new Set(reasons);
+    reasons = [...reasons, ...risks(command, cwd).filter((reason) => !written.has(reason))];
+  }
   return { reasons, targets: check.targets };
 }
 
@@ -658,16 +666,18 @@ export function commandKeys(command: string): string[] | undefined {
     const peeled = peel(item.words);
     if (!peeled || peeled.scripts.length || peeled.hidden || peeled.xargs) return undefined;
     const words = unredirected(peeled.words);
-    const isPackageRunner = (words[0] === "npx" || words[0] === "bunx" || words[0] === "pnpx" || words[0] === "pipx")
-      || (words[0] === "npm" && words[1] === "exec")
-      || ((words[0] === "pnpm" || words[0] === "yarn") && words[1] === "dlx");
-    const isActiveRunner = words.length > 0 && Object.hasOwn(RUNNERS, words[0]) && RUNNERS[words[0]].some((sub) => sub === "" || words.slice(1).includes(sub));
+    // The key keeps the case it was written in; what kind of program it is does not depend on it.
+    const name = programName(words[0] ?? "");
+    const isPackageRunner = (name === "npx" || name === "bunx" || name === "pnpx" || name === "pipx")
+      || (name === "npm" && words[1] === "exec")
+      || ((name === "pnpm" || name === "yarn") && words[1] === "dlx");
+    const isActiveRunner = words.length > 0 && Object.hasOwn(RUNNERS, name) && RUNNERS[name].some((sub) => sub === "" || words.slice(1).includes(sub));
     if (words.length === 0 || start(words) !== 0 || codeRunner(words) || words.some(computed) || isActiveRunner || isPackageRunner) return undefined;
     const [program, next] = words;
     if (next?.includes("/")) return undefined;
-    if (!SUBCOMMANDS.has(program) || next === undefined) { keys.add(program); continue; }
+    if (!SUBCOMMANDS.has(name) || next === undefined) { keys.add(program); continue; }
     if (next.startsWith("-")) return undefined;
-    if (GROUPED.has(program) && (GROUPED.get(program)?.has(next) ?? true)) {
+    if (GROUPED.has(name) && (GROUPED.get(name)?.has(next) ?? true)) {
       const third = words[2];
       if (third === undefined || third.startsWith("-") || third.includes("/")) return undefined;
       keys.add(`${program} ${next} ${third}`);

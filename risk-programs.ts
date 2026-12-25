@@ -1,7 +1,7 @@
 /** Program rules: the risky patterns, the code runners, fetchers and writers, and the per-program option tables. */
 import { posix } from "node:path";
 import { DISK_SYSTEM, MAY_DEPLOY, PRIVILEGE, PUBLISH } from "./risk-reasons.ts";
-import { ASSIGNMENT, BARE_REDIRECT, type Command, OUTPUT, REDIRECT, SUBSTITUTED, XARGS_INPUT, baseName, computed, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
+import { ASSIGNMENT, BARE_REDIRECT, type Command, FOLDS, OUTPUT, REDIRECT, SUBSTITUTED, XARGS_INPUT, baseName, computed, foldCase, lex, names, optionValues, peel, programName, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
 import { type Cwd, inWorkspace, insideTemp, normalized, noteDeletion } from "./risk-paths.ts";
 
 /**
@@ -65,7 +65,7 @@ export const RUNNERS: Readonly<Record<string, readonly string[]>> = {
   op: ["run"], "aws-vault": ["exec"], doppler: ["run"], infisical: ["run"], envchain: [""], chamber: ["exec"], "with-contenv": [""], "s6-setuidgid": [""], "su-exec": [""], gosu: [""], setpriv: [""],
 };
 /** Interpreters: programs that run the code they read from a script, their input or a substitution. */
-const INTERPRETERS = [/^python[\d.]*$/, /^(?:node|nodejs|bun)$/, /^deno$/, /^perl$/, /^ruby$/, /^php$/, /^(?:lua|osascript|Rscript)$/, /^(?:pwsh|powershell)$/i];
+const INTERPRETERS = [/^python[\d.]*$/, /^(?:node|nodejs|bun)$/, /^deno$/, /^perl$/, /^ruby$/, /^php$/, new RegExp("^(?:lua|osascript|Rscript)$", FOLDS ? "i" : ""), /^(?:pwsh|powershell)$/i];
 /** git options before the subcommand that take the next word as their value; `--exec-path` takes one only after `=`. */
 export const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"]);
 /** kubectl and helm subcommands, the ones that change a cluster first; the first one named is the subcommand. */
@@ -139,7 +139,7 @@ export const exportsEnv = (name: string, args: readonly string[]) => args.includ
 /** `set -a` and `set -o allexport`: every later assignment is exported. */
 export const setsAllExport = (words: readonly string[]) => programOf(words) === "set" && words.slice(start(words) + 1).some((arg) => arg === "allexport" || /^-[a-zA-Z]*a/.test(arg));
 /** True when a word of `words`, or a script in one, names a shell that may read ENV. */
-export const namesShell = (words: readonly string[]) => /(?:^|[\s\/;&|('"])(?:ba|da|a|k|mk|pdk|z)?sh(?=$|[\s;&|)'"])/.test(words.join(" "));
+export const namesShell = (words: readonly string[]) => /(?:^|[\s\/;&|('"])(?:ba|da|a|k|mk|pdk|z)?sh(?=$|[\s;&|)'"])/.test(foldCase(words.join(" ")));
 /** NODE_OPTIONS only loads code with these flags; a memory limit is routine. */
 export const codeVariable = (word: string) => CODE_VARIABLE.test(word) || /^NODE_OPTIONS\+?=(?:.*\s)?(?:-r|--require|--import|--loader|--experimental-loader)(?:[\s=]|$)/.test(word);
 
@@ -347,7 +347,7 @@ export function codeRunner(command: readonly string[]): { reads: boolean; progra
     const at = start(peeled.words), word = peeled.words[at], { scripts } = peeled;
     // A wrapper's script (`flock f -c '...'`) runs code too, with the wrapper's input.
     if (word === undefined) return scripts.length ? { reads: false, program: "sh", args: [], scripts } : undefined;
-    const name = baseName(word);
+    const name = programName(word);
     if (SHELLS.has(name) || interpreterOf(name)) return { reads: true, program: name, args: peeled.words.slice(at + 1), scripts };
     // A runner (`docker exec -i box python3`) runs a later tail: the first that runs code is the runner's program.
     // A runner's option value may look like a path (`docker exec -w /app box python3`).
@@ -359,10 +359,10 @@ export function codeRunner(command: readonly string[]): { reads: boolean; progra
   }
   // A wrapper option this does not know: any shell or interpreter word may be the program, else any path.
   const words = unredirected(command), at = start(words);
-  const index = words.findIndex((word, position) => position >= at && (SHELLS.has(baseName(word)) || interpreterOf(baseName(word)) !== undefined));
-  if (index >= 0) return { reads: true, program: baseName(words[index]), args: words.slice(index + 1), scripts: [] };
+  const index = words.findIndex((word, position) => position >= at && (SHELLS.has(programName(word)) || interpreterOf(programName(word)) !== undefined));
+  if (index >= 0) return { reads: true, program: programName(words[index]), args: words.slice(index + 1), scripts: [] };
   const path = words.findIndex((word, position) => position > at && word.includes("/") && !word.startsWith("-") && !ASSIGNMENT.test(word));
-  return path >= 0 ? { reads: false, program: baseName(words[path]), args: words.slice(path + 1), scripts: [] } : undefined;
+  return path >= 0 ? { reads: false, program: programName(words[path]), args: words.slice(path + 1), scripts: [] } : undefined;
 }
 
 /**
@@ -394,7 +394,7 @@ export function fetches(words: readonly string[], depth = 0): boolean {
   const peeled = peel(words)?.words ?? words, at = start(peeled);
   // A tail that is one word with spaces is a script (`nix-shell --run 'curl x'`).
   const tailFetches = (tail: readonly string[]) => fetches(tail, depth + 1) || (/\s/.test(tail[0]) && lex(tail[0], 0).commands.some((item) => fetches(item.words, depth + 1)));
-  if (depth <= 8 && runnerTails(baseName(peeled[at] ?? ""), peeled.slice(at + 1)).some(tailFetches)) return true;
+  if (depth <= 8 && runnerTails(programName(peeled[at] ?? ""), peeled.slice(at + 1)).some(tailFetches)) return true;
   const runner = codeRunner(words);
   return !!runner && (depth > 8 || scriptsOf(runner).some((text) => lex(text, 0).commands.some((item) => fetches(item.words, depth + 1))));
 }
@@ -539,10 +539,10 @@ const FETCHERS = /^(?:curl|wget|http|https|xh|xhs|aria2c|scp|sftp|nc|ncat|netcat
 export function fetchesRemote(command: readonly string[], upload = false) {
   const peeled = peel(command), words = peeled?.words ?? unredirected(command), at = start(words);
   // Under a wrapper with an option not known, any curl or wget word may be the program.
-  const index = peeled ? (FETCHERS.test(baseName(words[at] ?? "")) ? at : -1) : words.findIndex((word, position) => position >= at && FETCHERS.test(baseName(word)));
+  const index = peeled ? (FETCHERS.test(programName(words[at] ?? "")) ? at : -1) : words.findIndex((word, position) => position >= at && FETCHERS.test(programName(word)));
   if (index < 0) return false;
   // Their options are not modelled: any use may fetch from anywhere.
-  const program = baseName(words[index]);
+  const program = programName(words[index]);
   if (!Object.hasOwn(FETCH_VALUED, program) || !Object.hasOwn(FETCH_UNKNOWN, program)) return true;
   const valued = FETCH_VALUED[program], unknown = FETCH_UNKNOWN[program], args = words.slice(index + 1), operands: string[] = [];
   // wget follows redirects unless its last --max-redirect is 0, so a local address may still send it anywhere.
@@ -804,7 +804,7 @@ export function scriptFile(words: readonly string[]): string | undefined {
   if (!peeled) return undefined;
   const at = start(peeled), word = peeled[at];
   if (word === undefined) return undefined;
-  const name = baseName(word), args = unredirected(peeled.slice(at + 1));
+  const name = programName(word), args = unredirected(peeled.slice(at + 1));
   if (SHELLS.has(name) || interpreterOf(name)) {
     const { options, script } = ownOptions(name, args);
     // The text of `sh -c './a.sh'` runs its own files; `sh < a.sh` runs the file it reads.

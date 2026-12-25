@@ -5,7 +5,7 @@ import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, GRANTS, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SENSITIVE_READ, SYSTEM_FILE, TOO_COMPLEX, strongest } from "./risk-reasons.ts";
-import { XARGS_INPUT, computed } from "./risk-shell.ts";
+import { FOLDS, XARGS_INPUT, computed } from "./risk-shell.ts";
 
 /**
  * The directories a command may run in: one normally, more after a `cd` whose scope (a subshell) the text does not
@@ -258,8 +258,6 @@ export const FILE_CHANGERS = /^(?:rm|rmdir|unlink|truncate|shred|chmod|chown|chg
 export const FILE_TOOLS: ReadonlySet<string> = new Set(["edit", "write"]);
 /** Metadata whose files run code or steer later runs: VCS hooks and config, and Pi's project settings and MCP servers. */
 const METADATA = new Set([".git", ".jj", ".hg", CONFIG_DIR_NAME]);
-// macOS paths ignore case: `/ETC`, `~/library/launchagents` and `.GIT` name the same files.
-export const FOLDS = process.platform === "darwin";
 const isMetadata = (part: string) => METADATA.has(part) || (FOLDS && [...METADATA].some((name) => name.toLowerCase() === part.toLowerCase()));
 // A worker's checkout, `.pi/worktrees/<host>/<name>/` (pi-durable-shared's worktree.ts): project files that only live under `.pi`.
 const WORKTREE = new RegExp(String.raw`(^|/)${CONFIG_DIR_NAME.replace(/\./g, "\\.")}/worktrees/[A-Za-z0-9][^/]*/[A-Za-z0-9][^/]*/(?=[^/])`, FOLDS ? "gi" : "g");

@@ -474,6 +474,21 @@ export const start = (words: readonly string[]) => {
   return index;
 };
 export const baseName = (word: string) => word.replace(/^.*\//, "");
+// macOS paths ignore case: `/ETC`, `~/library/launchagents` and `.GIT` name the same files, and `Sudo` runs sudo.
+export const FOLDS = process.platform === "darwin";
+/** `text` as a file system that ignores case compares it; upper case first, since `ſudo` names sudo too. */
+export const foldCase = (text: string) => FOLDS ? text.toUpperCase().toLowerCase() : text;
+/** Builtins that act on the shell alone: in another case they are not the builtin, and no program does their work. */
+const SHELL_ONLY: ReadonlySet<string> = new Set(["cd", "chdir", "pushd", "popd", "eval", "exec", "builtin", "source", "trap", "set", "export", "declare", "typeset", "local", "readonly"]);
+/** How `programName` reads: `asWritten` keeps the case, and `cased` then tells that folding would have changed a name. */
+export const naming = { asWritten: false, cased: false };
+/** The program `word` runs, by the name the guards know it by. */
+export const programName = (word: string) => {
+  const name = baseName(word), folded = foldCase(name);
+  if (folded === name || SHELL_ONLY.has(folded)) return name;
+  naming.cased = true;
+  return naming.asWritten ? name : folded;
+};
 /** `words` without redirects and their targets, so a `2> /dev/null` reads as no operand. */
 export const unredirected = (words: readonly string[]) => {
   const kept: string[] = [];
@@ -631,7 +646,7 @@ export const stdinFrom = (words: readonly string[]) => {
 export const hereStrings = (words: readonly string[]) => words.flatMap((word, index) => /^0*<<<$/.test(word) && index + 1 < words.length ? [words[index + 1]] : []);
 /** Whether `name[0]=x` stands before the program; ASSIGNMENT leaves it out. */
 export const subscripted = (words: readonly string[]) => words.slice(0, start(words)).some((word) => SUBSCRIPT.test(word));
-export const programOf = (words: readonly string[]) => baseName(words[start(words)] ?? "");
+export const programOf = (words: readonly string[]) => programName(words[start(words)] ?? "");
 /**
  * The long options of `longs` that `arg` may name, as getopt_long and git read it: the exact one, else every one it is a
  * prefix of (`--forc` for `--force`), with any `=value` dropped. A check for a risky option counts every candidate, so

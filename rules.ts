@@ -8,9 +8,9 @@ import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-path
 import { carriesCredential } from "./calibration.ts";
 import { callOf, mcpServerOf } from "./calls.ts";
 import { GIT_VALUED, codeRunner, downloadFiles, gitCall, gitKeeps, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
-import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, changesRules, grantingFiles, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
+import { CONFIG_FILE, FILE_CHANGERS, type Cwd, type Run, changesRules, grantingFiles, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
 import { ALWAYS_ASK, GRANTS, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
-import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
+import { ASSIGNMENT, FOLDS, LITERAL, XARGS_INPUT, baseName, computed, foldCase, peel, programName, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
 import { runsOf } from "./risk.ts";
 import { settingsFile, updateConfig } from "./settings.ts";
 
@@ -230,14 +230,14 @@ const plainWords = (words: readonly string[]) => unredirected(words.slice(start(
 const matchesText = (pattern: string, text: string) => wild(pattern, text) || (pattern.endsWith(" *") && wild(pattern.slice(0, -2), text));
 /** Most options read past to find a command's subcommand. */
 const MAX_OPTIONS = 50;
-/** Every way to read `words` as a program and its arguments: under its plain name, without the options before its subcommand, and without the operands the walk adds for xargs. Undefined when there are too many. */
+/** Every way to read `words` as a program and its arguments: under its plain name, that name in lower case where case does not matter, without the options before its subcommand, and without the operands the walk adds for xargs. Undefined when there are too many. */
 function readings(words: readonly string[]): string[] | undefined {
   const [program, ...given] = plainWords(words);
   if (program === undefined) return [];
-  const name = baseName(program), found: string[][] = [];
+  const name = baseName(program), known = programName(program), found: string[][] = [];
   for (const args of given.at(-1) === XARGS_INPUT && given.at(-2) === XARGS_INPUT ? [given, given.slice(0, -2)] : [given]) {
     found.push([program, ...args], [name, ...args]);
-    if (name === "git") {
+    if (known === "git") {
       let at = 0;
       while (args[at]?.startsWith("-")) at += GIT_VALUED.has(args[at]) ? 2 : 1;
       found.push([name, ...args.slice(at)]);
@@ -249,7 +249,8 @@ function readings(words: readonly string[]): string[] | undefined {
       }
     }
   }
-  return found.map((item) => item.join(" "));
+  const spelled = foldCase(program) === program ? found : [...found, ...found.map(([first, ...rest]) => [foldCase(first), ...rest])];
+  return spelled.map((item) => item.join(" "));
 }
 
 /** Reasons no bash rule clears: a person's alone, text that cannot be fully read, code the command does not show, and changes to config that steers later runs, the rules files among them. */
@@ -296,7 +297,8 @@ function plain(run: Run, reach: Reach): boolean {
   // `{name}>file` sets `name`, wherever it stands.
   if (subscripted(words) || subscripted(bare) || assigns.some((word) => ASSIGNMENT.test(word)) || words.slice(0, start(words)).some((word) => ASSIGNMENT.test(word) || word === "function" || word === "coproc") || words.some((word) => /^\{\w+\}$/.test(word))) return false;
   const [program = "", ...args] = plainWords(words);
-  return inert(baseName(program), args, run, reach)
+  // A builtin in another case is a program or nothing, but clears no more than the builtin would.
+  return inert(foldCase(baseName(program)), args, run, reach)
     && [...changed(words.filter((word) => !DUPLICATE.test(word))), ...(peeled?.writes ?? []).map(({ target }) => target)].every((path) => reach.writes(path, run))
     && !whole(words).some((path) => changesRules(path, run.cwd));
 }
@@ -313,14 +315,14 @@ function covered(run: Run, rules: readonly Rule[], reach: Reach): boolean {
     if (run.reasons.every((reason) => reason === SENSITIVE_READ)) return true;
   }
   const words = plainWords(peeled.words);
-  if (!words.length || run.words.some(computed) || runnerTails(baseName(words[0]), words.slice(1)).length) return false;
+  if (!words.length || run.words.some(computed) || runnerTails(programName(words[0]), words.slice(1)).length) return false;
   const text = words.join(" ");
   return rules.some((rule) => rule.kind === "bash" && matchesText(rule.pattern, text));
 }
 
 /** The files and folders `words` changes with all they hold: what git, rm, mv and the like name. */
 const whole = (words: readonly string[]) => {
-  const [program = "", ...args] = plainWords(words), name = baseName(program);
+  const [program = "", ...args] = plainWords(words), name = programName(program);
   return name === "git" ? gitWrites(args) : FILE_CHANGERS.test(name) ? args.filter((arg) => !arg.startsWith("-")) : [];
 };
 /** The files `words` visibly changes. */
@@ -344,14 +346,14 @@ const STEERING: readonly (readonly [RegExp, RegExp])[] = [
 /** Whether another command of the call changes what `run`, which an allow rule covers, does: a file that steers its program, one it names, the script it is, or, for a push, any git command not known to leave alone what it follows. */
 function steered(run: Run, runs: readonly Run[]): boolean {
   if (run.reasons.every((reason) => reason === SENSITIVE_READ)) return false;
-  const nameOf = (path: string) => baseName(FOLDS ? path.toLowerCase() : path), words = plainWords(peel(run.words)?.words ?? run.words), program = baseName(words[0] ?? "");
+  const nameOf = (path: string) => baseName(FOLDS ? path.toLowerCase() : path), words = plainWords(peel(run.words)?.words ?? run.words), program = programName(words[0] ?? "");
   const own = new Set(changed(run.words).map(nameOf)), files = STEERING.filter(([programs]) => programs.test(program)).map(([, file]) => file);
   // `-f x`, `--file=x`, `-fx` and `@x` name a file as the bare word does.
   const named = new Set(words.flatMap((word, index) => index ? [word, word.slice(word.indexOf("=") + 1), word.replace(/^(?:-[a-zA-Z]|@)/, "")] : word.includes("/") ? [word] : []).map(nameOf).filter((name) => name && !own.has(name)));
-  const gitArgs = (item: Run) => { const [name = "", ...args] = plainWords(item.words); return baseName(name) === "git" ? args : []; };
+  const gitArgs = (item: Run) => { const [name = "", ...args] = plainWords(item.words); return programName(name) === "git" ? args : []; };
   const pushes = program === "git" && gitCall(words.slice(1)).sub === "push";
   // A wrapper's command is listed again without the wrapper: the push itself is no other command.
-  const unsettles = (item: Run) => { const plain = plainWords(item.words); return baseName(plain[0] ?? "") === "git" && plain.join("\0") !== words.join("\0") && !gitKeeps(plain.slice(1)); };
+  const unsettles = (item: Run) => { const plain = plainWords(item.words); return programName(plain[0] ?? "") === "git" && plain.join("\0") !== words.join("\0") && !gitKeeps(plain.slice(1)); };
   return runs.some((other) => other !== run && ((pushes && unsettles(other)) || [...changed(other.words), ...downloadFiles(other.words)].some((path) => named.has(nameOf(path)) || /^\.env(?:\.|$)/.test(nameOf(path)) || files.some((file) => file.test(baseName(path))))
     || gitWrites(gitArgs(other)).some((path) => places(path, other.cwd).spelled.some((folder) => run.cwd.some((dir) => dir && withinFolded(folder, dir))))));
 }
@@ -388,8 +390,10 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
     const parts = split.get(path);
     return matchers.some((matches) => matches(parts));
   };
+  // A rule's program folds as the call's does: `Bash(Rscript *)` speaks of `rscript` too.
+  const spoken = (pattern: string, text: string) => matchesText(pattern, text) || (FOLDS && matchesText(pattern.replace(/^[^\s*]+/, foldCase), text));
   const hits = (rule: Rule) => rule.kind === "mcp" ? call.mcp === true && wild(rule.pattern, tool)
-    : rule.kind === "bash" ? said.some((text) => matchesText(rule.pattern, text))
+    : rule.kind === "bash" ? said.some((text) => spoken(rule.pattern, text))
     : (rule.kind === "edit" ? edits : reads).some(({ spelled, leads }) => [...new Set([...spelled, ...leads])].some((path) => names(rule, path, true)));
   const named = (rule: Rule) => `${rule.text} in ${rule.file}`;
 
