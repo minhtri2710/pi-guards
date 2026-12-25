@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { realpathSync, rmSync } from "node:fs";
 import { link, chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { BACKGROUND_CONTEXT as C } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-durable";
@@ -2433,7 +2433,7 @@ test("git checkout of a lone existing file or directory asks, resolved where git
  */
 async function withRules(files: { user?: unknown; project?: unknown }, use: (gates: {
   project: string; elsewhere: string; judged: string[]; notices: string[]; prompts: string[][]; answers: string[]; sent: any[]; command: (args: string) => Promise<void>;
-  reload: (reason: string, trusted?: boolean) => Promise<void>; prompt: () => string | undefined;
+  reload: (reason: string, trusted?: boolean, saved?: unknown) => Promise<void>; prompt: () => string | undefined;
   main: (tool: string, input: JsonObject, hasUI?: boolean) => Promise<{ block?: boolean; reason?: string } | undefined>;
   worker: (tool: string, input: JsonObject, cwd?: string) => Promise<{ ran: boolean; parked?: ApprovalRequest; answer: string; system: string }>;
 }) => Promise<void>) {
@@ -2478,12 +2478,14 @@ async function withRules(files: { user?: unknown; project?: unknown }, use: (gat
     return { ran: ranTool, ...(parked ? { parked } : {}), answer, system };
   };
   try {
-    const reload = async (reason: string, trust = false) => { trusted = trust; handlers.session_start({ reason }, ctx(false)); };
+    // `saved` is trust.json, by default an entry for this folder when it is trusted.
+    const reload = async (reason: string, trust = false, saved: unknown = trust ? { [realpathSync(project)]: true } : {}) => { trusted = trust; await write(join(AGENT_DIR, "trust.json"), saved); handlers.session_start({ reason }, ctx(false)); };
     const prompt = () => { const event = { systemPromptOptions: { sections: {} as Record<string, string>, contextFiles: [] } }; handlers.before_agent_start(event); return event.systemPromptOptions.sections.guards; };
     await use({ reload, prompt, sent, project, elsewhere, judged, notices, prompts, answers, worker, command: (args) => commands.guards.handler(args, ctx(true)), main: (tool, input, hasUI = false) => handlers.tool_call({ toolName: tool, input }, ctx(hasUI)) });
   } finally {
     handlers.session_shutdown({});
     await writeFile(config, before);
+    await rm(join(AGENT_DIR, "trust.json"), { force: true });
     await rm(root, { recursive: true, force: true });
   }
 }
@@ -2795,7 +2797,7 @@ test("remotes nobody saw at the start are unknown, not changed: a deeper reposit
 });
 
 test("the agent is told what would be stopped, in its own prompt section and the workers'; not with the guards off", async () => {
-  await withRules({ user: { deny: ["bash(npm publish *)"] }, project: { deny: ["edit(src/**)"] } }, async ({ prompt, worker, command, reload }) => {
+  await withRules({ user: { deny: ["bash(npm publish *)"] }, project: { deny: ["edit(src/**)"] } }, async ({ project, prompt, worker, command, reload }) => {
     const text = prompt()!;
     for (const part of [POLICY.hard_deny[0], POLICY.soft_deny[0], "bash(npm publish *)", "Do not reach the same result another way"]) assert.ok(text.includes(part), part);
     assert.ok(!text.includes("edit(src/**)"), "an untrusted project's text is no instruction");
@@ -2806,6 +2808,14 @@ test("the agent is told what would be stopped, in its own prompt section and the
     assert.equal(prompt(), undefined);
     assert.ok(!(await worker("read", { path: "a" })).system.includes("<guards>"));
     await command("on");
+    // Pi reports a repository with nothing but a rules file as trusted, though nobody was asked.
+    const folder = realpathSync(project);
+    for (const saved of [{}, { [dirname(folder)]: true }, { [folder]: false, [dirname(folder)]: true }, "{broken"]) {
+      await reload("reload", true, saved);
+      assert.equal(prompt(), text, JSON.stringify(saved));
+    }
+    await reload("reload", false, { [folder]: true });
+    assert.equal(prompt(), text, "trust given up for this session");
     await reload("reload", true);
     assert.match(prompt()!, /edit\(src\/\*\*\)/);
   });

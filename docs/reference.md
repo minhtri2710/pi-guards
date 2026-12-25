@@ -208,7 +208,7 @@ pi-guards cannot know whether an unknown repository's remotes changed before the
 
 ### What the agent is told
 
-The agent and its workers get `hard_deny`, `soft_deny` and the `deny` rules in their system prompt, so that they do not try what would be stopped, or look for a way around it. **Do not put secrets in a rule or an entry.** The text is cut at 6,000 characters and then says how many entries were left out. In a project you have not trusted, only the number of its rules is shown. With `/guards off` the agent is told nothing, from its next run on.
+The agent and its workers get `hard_deny`, `soft_deny` and the `deny` rules in their system prompt, so that they do not try what would be stopped, or look for a way around it. **Do not put secrets in a rule or an entry.** The text is cut at 6,000 characters and then says how many entries were left out. A project's rules are shown only when you saved trust for exactly that folder with `/trust`; otherwise only their number is. With `/guards off` the agent is told nothing, from its next run on.
 
 ## Sensitive files
 

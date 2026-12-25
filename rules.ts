@@ -1,7 +1,7 @@
 /** The user's permission rules: `permissions` in pi-guards.json, read once per session and asked by both gates before anything else judges a call. */
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, getAgentDir, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { callOf, mcpServerOf } from "./calls.ts";
@@ -67,6 +67,14 @@ export function loadRules(project: string, agentDir = getAgentDir()): Permission
   if (resolve(file) !== resolve(agentDir, CONFIG_FILE)) load(file, false);
   rulesFiles.paths = [join(agentDir, CONFIG_FILE), file];
   return { project, ...lists, problems, doubts };
+}
+
+/**
+ * Whether the user saved trust for exactly the folder `project`. Pi also reports a project as trusted when it holds nothing Pi
+ * asks about, and a rules file is no such thing; a trusted parent says nothing of a repository put in it later.
+ */
+export function savedTrust(project: string, agentDir = getAgentDir()): boolean {
+  try { const entry = new ProjectTrustStore(agentDir).getEntry(project); return entry?.decision === true && entry.path === realpathSync(resolve(project)); } catch { return false; }
 }
 
 /** Tells whether a text is `pattern`, where `*` stands for any text: each literal part is found once, left to right. */

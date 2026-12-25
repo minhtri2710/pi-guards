@@ -14,7 +14,7 @@ import { askPerson } from "./prompt.ts";
 import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
 import { commandKeys, foldersOf, riskOf } from "./risk.ts";
 import { callOf } from "./calls.ts";
-import { type PermissionRules, loadRules, rulingOn } from "./rules.ts";
+import { type PermissionRules, loadRules, rulingOn, savedTrust } from "./rules.ts";
 import { DEFAULT_JUDGE, readSetting, type SettingKey, type Settings, writeSetting } from "./settings.ts";
 
 const MESSAGE_TYPE = "guards-pending";
@@ -358,7 +358,7 @@ export default function (pi: ExtensionAPI) {
     permissions = loadRules(project);
     policy = loadPolicy(project);
     for (const problem of [...permissions.problems, ...policy.problems]) tell(`${plain(problem)}.`);
-    section = agentSection(policy, permissions, ctx.isProjectTrusted?.() ?? false);
+    section = agentSection(policy, permissions, (ctx.isProjectTrusted?.() ?? false) && savedTrust(project));
     // The files a run loads replace these; a worker's call may come before the first run.
     readProjectRules(loadProjectContextFiles({ cwd: project, agentDir: getAgentDir() }));
     if (event.reason !== "reload" || !slot[REMOTES]) slot[REMOTES] = remotesAtStart(project);
