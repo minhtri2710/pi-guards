@@ -52,8 +52,8 @@ export const ALWAYS_ASK: ReadonlySet<string> = new Set([PRIVILEGE, DISK_SYSTEM, 
 
 /** Reasons only a person answers, whatever other reason the call has: no model sees the call. */
 export const PERSON_ONLY: ReadonlySet<string> = new Set([MCP_REASON, SENSITIVE_READ, UNREAD_INDEX]);
-/** Reasons the decision model may not clear, whatever other reason the call has: the judge reads what the user asked for. */
-export const JUDGE_ONLY: ReadonlySet<string> = new Set([PUSH, PUBLISH, MAY_DEPLOY, METADATA_REASON, ...ALWAYS_ASK]);
+/** Reasons the decision model may not clear, whatever other reason the call has: the judge reads what the user asked for. The guard could not read what runs for the last four, so they may hide any of the others. */
+export const JUDGE_ONLY: ReadonlySet<string> = new Set([PUSH, PUBLISH, MAY_DEPLOY, METADATA_REASON, ...ALWAYS_ASK, HIDDEN_IN_EXPANSION, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE]);
 
 /** True when any of `reasons` is person-only or names a file: a session key for the program would clear the command it hides, so only its exact text may be allowed. */
 export const needsExactText = (reasons: readonly string[]) => reasons.some((reason) => ALWAYS_ASK.has(reason) || PERSON_ONLY.has(reason) || FILE_TARGET_REASONS.has(reason));

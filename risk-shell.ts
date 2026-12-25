@@ -128,6 +128,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   const grouped = () => groups.includes(true);
   const quoting = () => { if (/^(?:\d*|&)$/.test(word ?? "")) literal = true; };
   const endWord = () => {
+    if (i < indexEnd) unread = true;
     if (word !== undefined) {
       const open = cases.at(-1), bare = quoted ? undefined : word;
       if (bare === "esac" && (plain || pattern()?.from === words.length)) cases.pop();
@@ -240,9 +241,12 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     if (end >= 0 && !s.startsWith("${", j)) add(SUBSTITUTED);
     return end;
   };
-  let i = from, at = -1;
+  // Where the array index being read ends. A blank before that ends no word, as in bash; when the word ends there all the
+  // same, or a jump passes that place, INDEX and this loop read the index differently.
+  let i = from, at = -1, indexEnd = -1;
   for (; i < s.length; i++) {
     const c = s[i];
+    if (indexEnd >= 0 && i >= indexEnd) { if (i > indexEnd) unread = true; indexEnd = -1; }
     // A backslash-newline joins lines and quotes nothing.
     if (/['"]/.test(c) || (c === "\\" && s[i + 1] !== "\n") || (c === "$" && s[i + 1] === "'")) quoted = true;
     // Inside a regex group or an array, what would end a command is a syntax error to the shell: such text fails closed.
@@ -264,7 +268,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     } else if (c === "(" && word !== undefined && !quoted && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/.test(word)) { array = { words, word: `${word}()` }; words = []; word = undefined; plain = false; continue; }
     if (c === "[" && !unread && !quoted && (word === undefined ? array : /^[A-Za-z_]\w*$/.test(word)) && !pattern()) {
       INDEX.lastIndex = i;
-      unread = !INDEX.test(s) && (!!array || assignable(words));
+      if (array || assignable(words)) { if (INDEX.test(s)) indexEnd = INDEX.lastIndex; else unread = true; }
     }
     // A case's patterns (`a|*)`, `(b)`) are no commands; a substitution in one still is.
     if (c === "(" && word === undefined && pattern()?.from === words.length) continue;
@@ -367,7 +371,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       // `;;`, `;&` and `;;&` end a branch: a pattern or `esac` follows.
       if (next) open!.from = 0;
     }
-    else if (c === " " || c === "\t") endWord();
+    else if ((c === " " || c === "\t") && i >= indexEnd) endWord();
     // `<` and `>` end the word before them, as in `sh>/dev/null`, unless it is the redirect's own fd or operator.
     else if ((c === "<" || c === ">") && word !== undefined && (literal || !/^(?:\d*|&)(?:[<>]+&?)?$/.test(word))) { endWord(); word = c; }
     else word = `${word ?? ""}${c}`;
@@ -416,7 +420,7 @@ function heredocDelimiter(s: string, at: number): { delimiter: string; strip: bo
 export const BARE_REDIRECT = /^(?:\d*|&)[<>]+(?:&[|!]?|[|!])?$/;
 /** The start of an assignment to an array element, `name[0]=x`. */
 export const SUBSCRIPT = /^[A-Za-z_]\w*\[/;
-/** Where the assignment `name[0]=x` at `index` ends, -1 when none starts there; spaces in the subscript split it (`a[ 0 ]=x`). */
+/** Where the assignment `name[0]=x` at `index` ends, -1 when none starts there; one that is not surely read may be split (`a[1<2]=x`). */
 const subscriptEnd = (words: readonly string[], index: number) => SUBSCRIPT.test(words[index]) ? words.findIndex((word, at) => at >= index && /\]\+?=/.test(word)) : -1;
 export const start = (words: readonly string[]) => {
   let index = 0;
