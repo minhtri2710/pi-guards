@@ -70,7 +70,7 @@ export function writesProtected(written: string, cwd: Cwd): string[] {
   const reasons: string[] = [];
   // Only the part the command names: a project that lives under a dot directory is not metadata itself.
   // A relative target after `cd .git` is named by the directory it resolves to; the workspace itself is no metadata.
-  if (namesMetadata(target) || paths.some((path) => isRulesFile(path) || namesMetadata(within(check.workspace, path) ? path.slice(check.workspace.length) : path))) reasons.push(METADATA_REASON);
+  if (namesMetadata(target) || mayNameRules(target, cwd) || paths.some((path) => isRulesFile(path) || namesMetadata(within(check.workspace, path) ? path.slice(check.workspace.length) : path))) reasons.push(METADATA_REASON);
   if (paths.some((path) => homeRoots().some((home) => withinFolded(join(home, "Library"), path) && STARTUP_ITEM.test(path.slice(home.length + 1).split("/")[1] ?? "")))) reasons.push(SYSTEM_FILE);
   // Wherever the command runs: running in /etc makes no system file the task's own.
   else if (paths.some((path) => SYSTEM_DIR.test(path))) reasons.push(SYSTEM_FILE);
@@ -276,8 +276,10 @@ export const isRulesFile = (path: string) => (sameFile(basename(path), CONFIG_FI
   || rulesFiles.paths.some((file) => [file, ...realRoots(file)].some((other) => sameFile(other, path)) || sameInode(file, path));
 /** Whether the folder `path` holds a rules file in use, which a change to all of it replaces. */
 const holdsRules = (path: string) => rulesFiles.paths.some((file) => existsSync(file) && [file, ...realRoots(file)].some((other) => withinFolded(path, other)));
-/** Whether a change to all of `written` may change a rules file; in an unknown directory a relative one counts by its name. */
-export const changesRules = (written: string, cwd: Cwd) => places(written, cwd).spelled.some((path) => isRulesFile(path) || holdsRules(path)) || (cwd.includes("") && isRulesFile(normalized(written)));
+/** Whether `target` may be a rules file in a directory that is not known: by its name, alone or in Pi's config folder. */
+const mayNameRules = (target: string, cwd: Cwd) => cwd.includes("") && (sameFile(target, CONFIG_FILE) || isRulesFile(target));
+/** Whether a change to all of `written` may change a rules file. */
+export const changesRules = (written: string, cwd: Cwd) => places(written, cwd).spelled.some((path) => isRulesFile(path) || holdsRules(path)) || mayNameRules(normalized(written), cwd);
 const STARTUP_ITEM = new RegExp("^(?:LaunchAgents|LaunchDaemons|StartupItems)$", FOLDS ? "i" : "");
 export const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.toLowerCase(), child.toLowerCase()) : within(parent, child);
 // /var/folders holds each user's temp and cache directories, not system files.

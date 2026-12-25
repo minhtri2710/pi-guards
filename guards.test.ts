@@ -3211,6 +3211,11 @@ test("an assignment with a subscript hides no command behind it, with or without
   for (const command of ["a[0]=/x/y", "echo a[0]=/x/y git push -f", "[ a = b ]"]) assert.equal(riskOf(command), undefined, command);
 });
 
+test("a rules file named alone in a directory that is not known asks; the same name in a known folder does not", () => {
+  for (const command of ['cd "$d" && echo x > pi-guards.json', 'cd "$d" && rm ./pi-guards.json', 'cd "$d"; cp x pi-guards.json', "cd - && mv x pi-guards.json", 'cd "$d" && git checkout evil -- pi-guards.json', 'cd "$d" && sed -i s/a/b/ pi-guards.json']) assert.equal(riskOf(command, "/w"), "changing VCS metadata or agent config", command);
+  for (const command of ["echo x > pi-guards.json", "cd docs && echo x > pi-guards.json", 'cd "$d" && echo x > guards.json', 'cd "$d" && cat pi-guards.json', 'cd "$d" && echo x > docs/pi-guards.json']) assert.equal(riskOf(command, "/w"), undefined, command);
+});
+
 test("rules: no prefix hides an assignment from an allow", async () => {
   await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
     const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
