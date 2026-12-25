@@ -315,8 +315,7 @@ function covered(run: Run, rules: readonly Rule[], reach: Reach): boolean {
   }
   const words = plainWords(peeled.words);
   if (!words.length || run.words.some(computed) || runnerTails(baseName(words[0]), words.slice(1)).length) return false;
-  // A blank inside a word is not one between words: `push "origin main"` is no `push origin main`. A `*` covers either.
-  const text = words.map((word) => word.replaceAll(" ", "\0")).join(" ");
+  const text = words.join(" ");
   return rules.some((rule) => rule.kind === "bash" && matchesText(rule.pattern, text));
 }
 
