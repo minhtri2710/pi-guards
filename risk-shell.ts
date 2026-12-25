@@ -73,6 +73,9 @@ const WRAPPER_SPECS: Readonly<Record<string, WrapperSpec>> = {
 };
 export const WRAPPERS: ReadonlySet<string> = new Set(Object.keys(WRAPPER_SPECS));
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "coproc"]);
+/** The words that open and close a compound command, and those that may follow a complete one with no `;` (`if ((1)) then`, `fi done`). */
+const OPENERS = new Set(["{", "if", "while", "until", "for", "select", "case"]), CLOSERS = new Set(["}", "fi", "done", "esac"]);
+const FOLLOWERS = new Set([...CLOSERS, "then", "else", "elif", "do", "{"]);
 // `+=` appends, and is an assignment prefix as `=` is.
 export const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 export const REDIRECT = /^(?:\d*|&)[<>]/;
@@ -114,7 +117,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   // Whether the word so far began quoted or escaped: a quoted `>` is data, so its word is marked LITERAL, and an unquoted
   // `<` or `>` after it starts a redirect of its own (`''>x`, `"2">x`).
   let literal = false;
-  // Groups opened as a pipe's reader: every command in them may read that pipe, `( true; sh )` and `{ true; sh; }`.
+  // Groups and compound commands opened as a pipe's reader: every command in them may read that pipe, `( true; sh )` and `{ true; sh; }`.
   const groups: boolean[] = [];
   // Depths at which a `case` is open: a `)` at that depth ends a pattern, it closes no substitution or subshell.
   // `head` is where its `case` word stands until its `in` is read; `from` is where the words of the pattern being read start.
@@ -122,6 +125,13 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   // Whether the word so far has any quoting, and whether every word before it is an unquoted keyword: `c\ase` and
   // `'then' case` open no case.
   let quoted = false, plain = true;
+  // Whether the words so far are a complete head or compound command, so that a word of FOLLOWERS starts the next command:
+  // after `for x`, `((...))`, `[[ ... ]]`, `fi`, `done` and `esac`. `name` is where the name after `for` or `function` stands,
+  // `test` whether a `[[` is open. Only unquoted words where a command starts count: in `cat do .env` all are arguments.
+  let complete = false, name = -1, test = false;
+  // `coproc NAME if ...` runs the compound command, but to a shell that takes no name there NAME is the program and the rest
+  // its arguments: `whole` holds that second reading. So does `[[ a || cat ]] do .env`, to a shell without `[[`.
+  let whole: string[] | undefined;
   const pattern = () => { const open = cases.at(-1); return open?.depth === depth && open.from !== undefined ? open : undefined; };
   // The command around a `name=(...)` being read, whose elements are data, and the open parentheses of a `[[ x =~ (a|b) ]]`.
   let array: { words: string[]; word: string } | undefined, regex = 0;
@@ -130,28 +140,43 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   const quoting = () => { if (/^(?:\d*|&)$/.test(word ?? "")) literal = true; };
   const endWord = () => {
     if (word !== undefined) {
-      const open = cases.at(-1), bare = quoted ? undefined : word;
+      const bare = quoted ? undefined : word;
+      // Behind a loop's name only those words do; behind the others any word but a redirect, though a shell refuses most.
+      if (complete && (bare !== undefined && FOLLOWERS.has(bare) || (name !== words.length - 1 && (literal || !REDIRECT.test(word))))) { if (words.at(-1) === "]]" && !words.includes("[[")) whole ??= [...words]; const next = word, data = literal, marked = quoted; word = undefined; endCommand(false, true); word = next; literal = data; quoted = marked; }
+      if (bare !== undefined && words.length > 1 && words.at(-2) === "coproc" && !array && (OPENERS.has(bare) || bare === "[[")) {
+        whole ??= words; words = []; plain = true;
+        if (bare === "case") closed = false;
+      }
+      const open = cases.at(-1);
       if (bare === "esac" && (plain || pattern()?.from === words.length)) cases.pop();
       else if (bare === "case" && plain) cases.push({ depth, head: words.length });
       else if (bare === "in" && open?.depth === depth && open.head >= 0 && words[open.head] === "case" && words.length === open.head + 2) { open.head = -1; open.from = words.length + 1; }
-      plain &&= bare !== undefined && KEYWORDS.has(bare);
+      const starts = plain && !pattern(), last = words.at(-1), named = name === words.length;
+      complete = (named && last !== "function") || (bare === "]]" && test);
+      if (starts && bare !== undefined) {
+        if (OPENERS.has(bare)) groups.push(piped);
+        if (CLOSERS.has(bare)) { groups.pop(); complete = bare !== "}"; }
+        if (/^(?:for|select|function)$/.test(bare)) name = words.length + 1;
+        if (bare === "[[") test = true;
+      }
+      if (complete) test = false;
+      // `time` with its options, and `function f`, stand before a command as a keyword does.
+      plain = (plain && bare !== undefined && (KEYWORDS.has(bare) || bare === "time" || (/^-[p-]$/.test(bare) && (last === "time" || last === "-p")))) || (named && last === "function");
       quoted = false;
     }
-    if (word !== undefined) words.push(literal && REDIRECT.test(word) ? LITERAL + word : word);
+    if (word !== undefined) { words.push(literal && REDIRECT.test(word) ? LITERAL + word : word); whole?.push(words.at(-1)!); }
     word = undefined; literal = false;
   };
-  const endCommand = (nextPiped = false) => {
+  const endCommand = (nextPiped = false, joined = false) => {
     endWord();
     const empty = !words.length && !heredocs.length;
     if (!empty) {
       commands.push({ words, heredocs, piped });
-      // A compound command reading a pipe passes it to every command in it, as a group does.
-      if (/^(?:\{|if|while|until|for|select|case)$/.test(words[0])) groups.push(piped);
-      if (/^(?:\}|fi|done|esac)$/.test(words[0])) groups.pop();
     }
+    if (whole && !joined) { commands.push({ words: whole, heredocs, piped }); whole = undefined; }
     // A line ending in `|` continues the pipeline on the next line.
     const continued = empty && piped;
-    words = []; heredocs = []; plain = true; piped = nextPiped || continued || grouped();
+    words = []; heredocs = []; plain = true; complete = false; name = -1; piped = nextPiped || continued || grouped();
     const open = pattern();
     if (open) open.from = 0;
   };
@@ -298,7 +323,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       i = dquote(i + 1);
     } else if (c === "$" && (at = dollar(i, false)) >= 0) i = at;
     // A `((` where a command starts is an arithmetic command, `for ((;;))` a loop's.
-    else if (c === "(" && s[i + 1] === "(" && word === undefined && (atStart() || (words.length === 1 && words[0] === "for")) && (at = arithmetic(i + 2, "(")) >= 0) { word = "(("; i = at; }
+    else if (c === "(" && s[i + 1] === "(" && word === undefined && (atStart() || (words.length === 1 && words[0] === "for")) && (at = arithmetic(i + 2, "(")) >= 0) { word = "(("; i = at; endWord(); complete = true; }
     else if ((c === "$" || c === "<" || c === ">") && s[i + 1] === "(") {
       // `>(...)` reads what its command writes there, as a pipe's reader does.
       const first = nested.length;
@@ -364,6 +389,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     else if (c === ";" || c === "&") {
       const open = cases.at(-1), next = c === ";" && /[;&]/.test(s[i + 1] ?? "") && open?.depth === depth && open.head < 0;
       if (s[i + 1] === c) i++;
+      else test = false;
       endCommand();
       // `;;`, `;&` and `;;&` end a branch: a pattern or `esac` follows.
       if (next) open!.from = 0;
@@ -427,9 +453,8 @@ export const start = (words: readonly string[]) => {
     if (word === "function") index += 2;
     // A redirect may stand before the program, as `2>/dev/null git push`.
     else if (REDIRECT.test(word)) index += BARE_REDIRECT.test(word) ? 2 : 1;
-    // `{fd}>file` names the descriptor it opens; `coproc NAME { ... }` names the coprocess.
+    // `{fd}>file` names the descriptor it opens.
     else if (/^\{\w+\}$/.test(word) && REDIRECT.test(words[index + 1] ?? "")) index++;
-    else if (word === "coproc" && words[index + 2] === "{") index += 2;
     else if (KEYWORDS.has(word) || ASSIGNMENT.test(word)) index++;
     else if (subscriptEnd(words, index) >= 0) index = subscriptEnd(words, index) + 1;
     else break;
