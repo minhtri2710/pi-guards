@@ -304,6 +304,7 @@ The rules are written as in [Claude Code](https://code.claude.com/docs/en/permis
 - the read of a [sensitive file](#sensitive-files), unless a `Read` rule allows it. A `Bash` rule is not enough
 - a shell command that changes a home config file, Pi's project settings or `.git`. Use an `Edit` rule for those files
 - a change to a `pi-guards.json` that holds rules, also through a link, in the file it links to, or by a git command that names it or its folder. A git command for the whole tree is not seen as such a change: `git checkout branch`, `git checkout -f`, `git reset --hard` and `git clean` may remove or replace the file
+- a change to Pi's `trust.json`, in the same ways. A script that writes it, such as `node -e` with a computed path, is not seen as such a change
 - a call to an MCP server that a project defines or replaces
 - a command whose steering file another command in the same call visibly changes: `echo x > .npmrc && npm publish`, or a new `Makefile` before `make deploy`. This covers a list of known files per program (`package.json`, `Dockerfile`, `*.tf` and similar), `.env` files, the files the command names, and the script it runs
 

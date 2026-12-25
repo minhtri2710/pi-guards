@@ -3614,8 +3614,9 @@ test("rules: a rules file is protected by its path and by the file it leads to, 
     await writeFile(own, text);
     await rm(user);
     await symlink(own, user);
+    await symlink(join(AGENT_DIR, "trust.json"), join(project, "trusted.json"));
     try {
-      const paths = [".pi/pi-guards.json", "./src/../.pi/pi-guards.json", policy, "dir/policy.json", "../elsewhere/policy.json", "dir/hard.json", user, own, "own.json"];
+      const paths = [".pi/pi-guards.json", "./src/../.pi/pi-guards.json", policy, "dir/policy.json", "../elsewhere/policy.json", "dir/hard.json", user, own, "own.json", join(AGENT_DIR, "trust.json"), "trusted.json"];
       for (const path of paths) for (const [tool, input] of [["edit", { path }], ["write", { path }], ["bash", { command: "echo x > " + path }], ["bash", { command: "rm " + path }], ["bash", { command: "cp a " + path }], ["bash", { command: "sed -i s/a/b/ " + path }]] as const) {
         judged.length = 0;
         await main(tool, input);

@@ -267,8 +267,10 @@ const WORKTREE = new RegExp(String.raw`(^|/)${CONFIG_DIR_NAME.replace(/\./g, "\\
 const namesMetadata = (path: string) => path.replace(WORKTREE, "$1").split("/").some(isMetadata);
 /** The settings file of pi-guards, in Pi's agent directory and in a project's `.pi`. */
 export const CONFIG_FILE = "pi-guards.json";
-/** The rules files in use, as loadRules names them: any may be a link to a file of another name. */
-export const rulesFiles = processState("pi-guards.rules-files", () => ({ paths: [join(getAgentDir(), CONFIG_FILE)] }));
+/** Pi's list of the folders the user trusts, in its agent directory. */
+export const TRUST_FILE = "trust.json";
+/** The rules files in use, as loadRules names them, and Pi's trust file: any may be a link to a file of another name. */
+export const rulesFiles = processState("pi-guards.rules-files", () => ({ paths: [join(getAgentDir(), CONFIG_FILE), join(getAgentDir(), TRUST_FILE)] }));
 const sameInode = (a: string, b: string) => { try { const one = statSync(a), other = statSync(b); return one.dev === other.dev && one.ino === other.ino; } catch { return false; } };
 /** Whether `path` is a file the guards read their rules from, wherever the workspace is: by its name, or as the file one in use leads to. */
 export const isRulesFile = (path: string) => (sameFile(basename(path), CONFIG_FILE)

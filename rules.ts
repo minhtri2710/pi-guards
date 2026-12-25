@@ -7,7 +7,7 @@ import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { callOf, mcpServerOf } from "./calls.ts";
 import { GIT_VALUED, codeRunner, downloadFiles, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
-import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, changesRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
+import { CONFIG_FILE, FILE_CHANGERS, FOLDS, TRUST_FILE, type Cwd, type Run, changesRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
 import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
 import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
 import { runsOf } from "./risk.ts";
@@ -87,7 +87,7 @@ export function loadRules(project: string, agentDir = getAgentDir()): Permission
   // Pi run in the home directory may name one file twice; the user's own reading of it stands.
   const file = join(project, CONFIG_DIR_NAME, CONFIG_FILE);
   if (resolve(file) !== resolve(agentDir, CONFIG_FILE)) load(file, false);
-  rulesFiles.paths = [join(agentDir, CONFIG_FILE), file];
+  rulesFiles.paths = [join(agentDir, CONFIG_FILE), join(agentDir, TRUST_FILE), file];
   return { project, ...lists, problems, doubts };
 }
 
