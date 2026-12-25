@@ -3721,6 +3721,7 @@ test("rules: an allow holds for a push only beside git commands known to leave i
       "git add . && git commit -m x", "git commit --amend --no-edit", "git status", "git tag v1", "git fetch && git rebase origin/main", "git fetch -p origin main", "git pull --rebase origin main", "git rebase --onto main a", "git merge --no-ff n", "git stash && git stash pop", "git log --oneline -3", "git -C . diff --stat", "git reset --soft HEAD~1", "git branch", "git branch -vv", "git branch --show-current", "git branch --merged main",
       "git config --global user.email x", "git push origin x", "npm test"]) await asked(other + "; " + push, false);
     for (const command of ["git push -u -f origin main", "timeout 5 git push -fu origin main", "git tag v1 && git push -f origin v1", "npm test && git push -f"]) await asked(command, false);
+    await asked("git remote add x " + url + "; git reset --hard", false);
   });
 });
 
