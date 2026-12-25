@@ -14,11 +14,11 @@ import { askPerson } from "./prompt.ts";
 import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
 import { commandKeys, foldersOf, riskOf } from "./risk.ts";
 import { callOf } from "./calls.ts";
-import { type PermissionRules, loadRules, rulingOn, savedTrust } from "./rules.ts";
+import { type PermissionRules, acceptAllow, loadRules, rulingOn, savedTrust } from "./rules.ts";
 import { DEFAULT_JUDGE, readSetting, type SettingKey, type Settings, writeSetting } from "./settings.ts";
 
 const MESSAGE_TYPE = "guards-pending";
-const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
+const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session", PROJECT_ALLOW = "Allow rules of this project";
 const DENY = "Deny", DENY_NOTE = "Deny with a reason";
 // The first option is preselected: a stray Enter never allows. A worker keeps waiting; the main agent's call is blocked.
 // A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the model
@@ -37,6 +37,9 @@ const MAX_PROJECT_RULES = 20_000;
 const cut = (command: string) => { const flat = replaceControlCharacters(command).replace(/\s+/g, " "); return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat; };
 /** A model's text for the terminal, the judge's reason or advice built from it: one line, no control characters. */
 const plain = (text: string) => replaceControlCharacters(text);
+/** `text` with every character that does not show, or that moves others, spelled out: a person accepts what stands there. */
+const visible = (text: string) => text.replace(/[\p{C}\p{Zl}\p{Zp}\p{DI}\u2800]|(?! )\p{Zs}/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+const count = (rules: readonly unknown[]) => `${rules.length} allow ${rules.length === 1 ? "rule" : "rules"} of this project`;
 /** `turn`, or undefined as soon as `signal` aborts; the abort listener goes with whichever settles first. */
 export async function untilAborted<T>(turn: Promise<T | undefined>, signal?: AbortSignal): Promise<T | undefined> {
   if (!signal) return turn;
@@ -354,11 +357,14 @@ export default function (pi: ExtensionAPI) {
     life.abort();
     life = new AbortController();
     slot[REGISTRY] = ctx.modelRegistry;
-    const project = ctx.cwd ?? process.cwd(), tell = (text: string, level: "warning" | "error" = "warning") => ctx.ui?.notify?.(`pi-guards: ${text}`, level);
-    permissions = loadRules(project);
+    const project = ctx.cwd ?? process.cwd(), tell = (text: string, level: "info" | "warning" | "error" = "warning") => ctx.ui?.notify?.(`pi-guards: ${text}`, level);
+    const trusted = ctx.isProjectTrusted?.() ?? false;
+    permissions = loadRules(project, undefined, trusted);
     policy = loadPolicy(project);
     for (const problem of [...permissions.problems, ...policy.problems]) tell(`${plain(problem)}.`);
-    section = agentSection(policy, permissions, (ctx.isProjectTrusted?.() ?? false) && savedTrust(project));
+    if (permissions.held) tell(`${count(permissions.offered)} ${permissions.offered.length === 1 ? "holds" : "hold"}, as you accepted.`, "info");
+    else if (permissions.offered.length) tell(`${count(permissions.offered)} ${permissions.offered.length === 1 ? "waits" : "wait"}: ${trusted ? "" : "trust the project, then "}review them with /guards.`);
+    section = agentSection(policy, permissions, trusted && savedTrust(project));
     // The files a run loads replace these; a worker's call may come before the first run.
     readProjectRules(loadProjectContextFiles({ cwd: project, agentDir: getAgentDir() }));
     if (event.reason !== "reload" || !slot[REMOTES]) slot[REMOTES] = remotesAtStart(project);
@@ -497,10 +503,13 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error");
         return;
       }
+      const project = permissions?.project ?? ctx.cwd ?? process.cwd(), trusted = ctx.isProjectTrusted?.() ?? false, now = loadRules(project, undefined, trusted), { offered } = now;
+      const state = now.held ? "accepted" : trusted ? "waiting for you" : "waiting, as the project is not trusted";
       const summary = `Judge (reads a flagged call and what you said, and allows it, asks you or blocks it): ${current.judgeModel}\n\
 Decision model (a classifier that may clear a routine call before the judge): ${current.decisionModel ?? "off"}\n\
 It clears a call when at least this sure: ${current.decisionThreshold}\n\
 Calibration log (${CALIBRATION_FILE} in the agent directory): ${current.calibrationLog ? "on" : "off"}\n\
+${offered.length ? `${count(offered)}: ${state}\n` : ""}\
 Saved to ${file}. Set with /guards judge provider/id|default|off, /guards decision on|off|provider/id,\
  /guards threshold 0.1-1 and /guards calibration on|off. /guards off|on switches every guard for this session.`;
       const set = async <K extends SettingKey>(key: K, value: Settings[K] | undefined, then: string, level: "info" | "warning" = "info") => {
@@ -510,8 +519,23 @@ Saved to ${file}. Set with /guards judge provider/id|default|off, /guards decisi
       let [which, value]: (string | undefined)[] = args.trim().split(/\s+/);
       if (!which) {
         if (!ctx.hasUI) { ctx.ui.notify(summary, "info"); return; }
-        const pick = await ctx.ui.select(summary, ["Judge", "Decision model", "Decision threshold", "Calibration log"]);
+        const pick = await ctx.ui.select(summary, ["Judge", "Decision model", "Decision threshold", "Calibration log", ...(offered.length ? [PROJECT_ALLOW] : [])]);
         if (!pick) return;
+        if (pick === PROJECT_ALLOW) {
+          const accept = `Accept ${offered.length === 1 ? "this rule" : `these ${offered.length} rules`}`;
+          const choice = await askPerson(ctx, {
+            title: `${count(offered)}: ${state}. Calls they cover run without a question and without a model, for as long as the list stays exactly this:`,
+            command: offered.map((rule) => visible(rule.text)).join("\n"),
+            advice: [now.held ? `To take this back, remove the folder from acceptedAllow in ${file}.` : `From ${visible(offered[0].file)}`],
+            options: ["Close", ...(now.held || !trusted ? [] : [accept])]
+          }, life.signal);
+          if (choice !== accept || now.held || !trusted) return;
+          try { await acceptAllow(project, offered); } catch (error) { ctx.ui.notify(`pi-guards: not saved: ${plain((error as Error).message)}`, "error"); return; }
+          // Only these are added: the deny and ask rules stay as the session started with them.
+          if (permissions) permissions = { ...permissions, offered, held: true, allow: [...permissions.allow.filter((rule) => rule.file !== offered[0].file), ...offered] };
+          ctx.ui.notify(`pi-guards: ${count(offered)} ${offered.length === 1 ? "holds" : "hold"} now, for workers too.`, "info");
+          return;
+        }
         // The current value is first, so a stray Enter changes nothing.
         const choose = (now: string, others: readonly string[]) => ctx.ui.select(`${pick}:`, [now, ...others.filter((other) => other !== now)]);
         if (pick === "Judge") {

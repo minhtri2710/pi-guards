@@ -11,11 +11,13 @@ import { CONFIG_FILE, FILE_CHANGERS, FOLDS, TRUST_FILE, type Cwd, type Run, chan
 import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
 import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
 import { runsOf } from "./risk.ts";
+import { settingsFile, updateConfig } from "./settings.ts";
 
 type Kind = "bash" | "edit" | "read" | "mcp";
 type Rule = { kind: Kind; pattern: string; text: string; file: string };
-/** `problems` are told to the user. `doubts` are the deny and ask entries nobody can read: what they were to catch is unknown, so every call asks. */
-export type PermissionRules = { project: string; deny: readonly Rule[]; ask: readonly Rule[]; allow: readonly Rule[]; problems: readonly string[]; doubts: readonly string[] };
+/** `problems` are told to the user. `doubts` are the deny and ask entries nobody can read: what they were to catch is unknown, so every call asks.
+ * `offered` are the allow rules of the project's own file, which are in `allow` only when `held`. */
+export type PermissionRules = { project: string; offered: readonly Rule[]; held: boolean; deny: readonly Rule[]; ask: readonly Rule[]; allow: readonly Rule[]; problems: readonly string[]; doubts: readonly string[] };
 export type Ruling = { kind: "deny" | "ask"; why: string } | { kind: "allow" };
 
 const LISTS = ["deny", "ask", "allow"] as const;
@@ -54,41 +56,64 @@ const missesRoot = ({ kind, pattern }: Rule, project: string) => {
   return name && existsSync(`/${name}`) && !existsSync(join(project, name)) ? name : undefined;
 };
 
+const textsOf = (rules: readonly Rule[]) => rules.map((rule) => rule.text);
+/** The key of the user's file that holds, for each real project folder, the allow rules of that project the user accepted. */
+const ACCEPTED = "acceptedAllow";
+const isTable = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+/** Saves that the user accepted exactly the rules `offered` for exactly the folder `project`. */
+export async function acceptAllow(project: string, offered: readonly Rule[]): Promise<void> {
+  const folder = realpathSync(resolve(project)), file = settingsFile();
+  await updateConfig(file, (raw) => {
+    const table = raw[ACCEPTED] ?? {};
+    if (!isTable(table)) throw new Error(`${ACCEPTED} in ${file} must be an object of folders`);
+    raw[ACCEPTED] = { ...table, [folder]: textsOf(offered) };
+  });
+}
+
 /**
- * The rules of `<agentDir>/pi-guards.json`, and the deny and ask rules of `project`'s `.pi/pi-guards.json`. A project
- * may only make the guards stricter, so its file counts whether or not the project is trusted, and its allow does not.
+ * The rules of `<agentDir>/pi-guards.json` and of `project`'s `.pi/pi-guards.json`. A project's deny and ask only make the
+ * guards stricter, so they always count. Its allow counts when Pi trusts the project and the user accepted exactly these rules
+ * for exactly this folder: a pull may change them, and Pi can save its trust without asking.
  */
-export function loadRules(project: string, agentDir = getAgentDir()): PermissionRules {
-  const lists = { deny: [] as Rule[], ask: [] as Rule[], allow: [] as Rule[] }, problems: string[] = [], doubts: string[] = [];
+export function loadRules(project: string, agentDir = getAgentDir(), trusted = false): PermissionRules {
+  const lists = { deny: [] as Rule[], ask: [] as Rule[], allow: [] as Rule[] }, offered: Rule[] = [], problems: string[] = [], doubts: string[] = [];
+  let accepted: unknown;
   const doubt = (problem: string) => { problems.push(`${problem}; every call asks until it is fixed`); doubts.push(problem); };
   const load = (file: string, own: boolean) => {
     let raw: unknown;
-    try { raw = readJsonObject(file)?.permissions; } catch (error) { doubt(error instanceof Error ? error.message : String(error)); return; }
+    try { const content = readJsonObject(file); raw = content?.permissions; if (own) accepted = content?.[ACCEPTED] ?? undefined; } catch (error) { doubt(error instanceof Error ? error.message : String(error)); return; }
     if (raw === undefined || raw === null) return;
     if (typeof raw !== "object" || Array.isArray(raw)) { doubt(`permissions in ${file} must be an object of deny, ask and allow`); return; }
     for (const [name, entries] of Object.entries(raw)) {
       const list = LISTS.find((item) => item === name);
       if (!list) { doubt(`permissions in ${file} has no ${JSON.stringify(name)}, only deny, ask and allow`); continue; }
-      if (list === "allow" && !own) { problems.push(`allow in ${file} has no effect: a project may only deny and ask`); continue; }
       const tell = list === "allow" ? (problem: string) => problems.push(`${problem}; it allows nothing`) : doubt;
       if (!Array.isArray(entries)) { tell(`permissions.${list} in ${file} must be a list of rules`); continue; }
       for (const entry of entries) {
         const rule = parse(entry, file);
         if (typeof rule === "string") tell(`${list} rule ${JSON.stringify(entry)} in ${file} cannot be read: ${rule}`);
         else {
-          lists[list].push(rule);
+          (list === "allow" && !own ? offered : lists[list]).push(rule);
           const name = missesRoot(rule, project);
           if (name) problems.push(`${list} rule ${JSON.stringify(rule.text)} in ${file} counts from the project, which has no ${name}; for the ${name} of the disk write /${rule.pattern}`);
         }
       }
     }
   };
+  const isAccepted = () => {
+    let texts: unknown;
+    try { const folder = realpathSync(resolve(project)); texts = isTable(accepted) && Object.hasOwn(accepted, folder) ? accepted[folder] : isTable(accepted) ? undefined : accepted; } catch { return false; }
+    if (texts !== undefined && !(Array.isArray(texts) && texts.every((text) => typeof text === "string"))) problems.push(`${ACCEPTED} in ${join(agentDir, CONFIG_FILE)} must hold a list of rules for each folder; it accepts nothing`);
+    return JSON.stringify(texts) === JSON.stringify(textsOf(offered));
+  };
   load(join(agentDir, CONFIG_FILE), true);
   // Pi run in the home directory may name one file twice; the user's own reading of it stands.
   const file = join(project, CONFIG_DIR_NAME, CONFIG_FILE);
   if (resolve(file) !== resolve(agentDir, CONFIG_FILE)) load(file, false);
   rulesFiles.paths = [join(agentDir, CONFIG_FILE), join(agentDir, TRUST_FILE), file];
-  return { project, ...lists, problems, doubts };
+  const held = trusted && offered.length > 0 && isAccepted();
+  if (held) lists.allow.push(...offered);
+  return { project, offered, held, ...lists, problems, doubts };
 }
 
 /**

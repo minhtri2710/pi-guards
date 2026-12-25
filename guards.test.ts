@@ -2820,7 +2820,7 @@ test("the agent is told what would be stopped, in its own prompt section and the
     assert.match(prompt()!, /Edit\(src\/\*\*\)/);
   });
   const rule = (index: number) => ({ kind: "bash", pattern: "x", text: "Bash(" + "x".repeat(400) + index + ")", file: "f" }) as const;
-  const long = agentSection(POLICY, { project: "/w", deny: Array.from({ length: 40 }, (_, index) => rule(index)), ask: [], allow: [], problems: [], doubts: [] }, true);
+  const long = agentSection(POLICY, { project: "/w", offered: [], held: false, deny: Array.from({ length: 40 }, (_, index) => rule(index)), ask: [], allow: [], problems: [], doubts: [] }, true);
   assert.ok(long.length <= 6_000, String(long.length));
   assert.match(long, /\d+ more entries are left out here for length and still count/);
 });
@@ -3136,7 +3136,53 @@ test("rules: paths match where they lead, for file tools and for files a command
   });
 });
 
-test("rules: a project may deny and ask but not allow, and its rules hold for a worker in another directory", async () => {
+test("rules: a project's allow holds only while the user accepted exactly these rules for this folder and Pi trusts it", async () => {
+  const allow = ["Bash(git push *)", "Edit(//**)", "Read(.env)"], item = "Allow rules of this project", accept = "Accept these 3 rules", user = join(AGENT_DIR, "pi-guards.json");
+  await withRules({ project: { deny: ["Bash(make deploy)"], allow }, user: { ask: ["Bash(npm publish)"] } }, async ({ main, worker, judged, notices, prompts, answers, command, reload, project }) => {
+    const own = join(project, ".pi", "pi-guards.json"), saved = async () => JSON.parse(await readFile(user, "utf8"));
+    const holds = async () => { judged.length = 0; const result = await main("bash", { command: "git push -f" }); const { ran } = await worker("bash", { command: "git push -f" }); assert.ok(ran && !result?.block); assert.ok(judged.length === 0 || judged.length === 2, String(judged)); return judged.length === 0; };
+    const open = async (...picks: string[]) => { prompts.length = 0; answers.splice(0, answers.length, item, ...picks); await command(""); };
+    const before = await saved();
+    await open(accept);
+    assert.deepEqual([await holds(), await saved()], [false, before], "Pi does not trust the project");
+    assert.deepEqual(prompts[1].slice(1), ["Close"]);
+    await reload("reload", true);
+    assert.equal(await holds(), false, "trust alone accepts nothing");
+    assert.match(notices.at(-1)!, /3 allow rules of this project wait: review them with \/guards/);
+    await open();
+    assert.deepEqual([await holds(), await saved()], [false, before], "Esc accepts nothing");
+    assert.deepEqual(prompts[1].slice(1), ["Close", accept], "the safe answer comes first");
+    for (const text of allow) assert.ok(prompts[1][0].split("\n").includes(text), text);
+    // What the session refuses stays refused, also when the file no longer says so.
+    await writeFile(own, JSON.stringify({ permissions: { allow } }));
+    await open(accept);
+    assert.equal(await holds(), true, "at once, for a worker too");
+    assert.deepEqual(await saved(), { ...before, acceptedAllow: { [realpathSync(project)]: allow } });
+    assert.equal((await main("bash", { command: "make deploy" }))?.block, true);
+    // No more than a user's own allow.
+    for (const [tool, input] of [["edit", { path: user }], ["edit", { path: own }], ["edit", { path: join(AGENT_DIR, "trust.json") }], ["bash", { command: "git push -f; sudo ls" }], ["bash", { command: "echo x > " + user }]] as const) { judged.length = 0; await main(tool, input); assert.deepEqual(judged, ["model"], JSON.stringify(input)); }
+    assert.equal((await main("bash", { command: "npm publish" }))?.block, true, "the user's ask");
+    await reload("reload", true);
+    assert.equal(await holds(), true);
+    assert.match(notices.at(-1)!, /3 allow rules of this project hold/);
+    await reload("reload", false);
+    assert.equal(await holds(), false, "trust given up");
+    for (const changed of [[...allow, "Bash(npm *)"], allow.slice(0, 2), allow.toReversed(), ["Bash(git push  *)", ...allow.slice(1)]]) { await writeFile(own, JSON.stringify({ permissions: { allow: changed } })); await reload("reload", true); assert.equal(await holds(), false, String(changed)); }
+    await writeFile(own, JSON.stringify({ permissions: { allow } }));
+    for (const bad of [{ [join(project, "..")]: allow }, { [realpathSync(project)]: true }, { [realpathSync(project)]: allow.join() }, true, [allow]]) { await writeFile(user, JSON.stringify({ ...before, acceptedAllow: bad })); await reload("reload", true); assert.equal(await holds(), false, JSON.stringify(bad)); }
+    assert.ok(notices.some((notice) => /acceptedAllow in .* it accepts nothing/.test(notice)));
+    // A save that fails accepts nothing.
+    await open(accept);
+    assert.deepEqual([await holds(), /not saved: acceptedAllow/.test(notices.at(-1)!)], [false, true]);
+    await writeFile(user, JSON.stringify(before));
+    await writeFile(own, JSON.stringify({ permissions: { allow: ["Bash(git push *) \u202e".trim(), "mcp__a\u200b__b"] } }));
+    await reload("reload", true);
+    await open();
+    assert.match(prompts[1][0], /^mcp__a\\u\{200b\}__b$/m, "a hidden character is shown");
+  });
+});
+
+test("rules: a project may deny and ask but not allow by itself, and its rules hold for a worker in another directory", async () => {
   await withRules({ project: { deny: ["Bash(make deploy)", "Edit(src/**)"], ask: ["Bash(make *)"], allow: ["Bash(git push *)"] } }, async ({ main, worker, notices, elsewhere, judged, command }) => {
     await command("on");
     assert.equal((await main("bash", { command: "make deploy" }))?.block, true);
@@ -3145,7 +3191,7 @@ test("rules: a project may deny and ask but not allow, and its rules hold for a 
     assert.match((await worker("bash", { command: "make all" }, elsewhere)).parked?.reason ?? "", /Bash\(make \*\)/);
     await main("bash", { command: "git push --force" });
     assert.equal(judged.length, 1, "the project's allow cleared nothing");
-    assert.ok(notices.some((notice) => /allow in .*\.pi\/pi-guards\.json has no effect/.test(notice)), notices.join("\n"));
+    assert.ok(notices.some((notice) => /1 allow rule of this project waits: trust the project, then review them with \/guards/.test(notice)), notices.join("\n"));
     await command("off");
     assert.equal(await main("bash", { command: "make deploy" }), undefined);
     assert.equal((await worker("bash", { command: "make deploy" }, elsewhere)).ran, true);
@@ -3226,6 +3272,16 @@ test("rules: an MCP allow holds only for a server of the user's own mcp.json, an
       const { ran, answer } = await worker("mcp__docs__lookup", {});
       assert.equal(ran, false);
       assert.match(answer, /is not connected/);
+    });
+    await withRules({ project: { allow: ["mcp__docs__*"] } }, async ({ worker, command, answers, reload }) => {
+      await reload("reload", true);
+      serveDocs();
+      assert.equal((await worker("mcp__docs__lookup", {})).parked?.reason, "calling an MCP server tool");
+      answers.push("Allow rules of this project", "Accept this rule");
+      await command("");
+      assert.equal((await worker("mcp__docs__lookup", {})).ran, true);
+      serveDocs({ project: "/repo" });
+      assert.equal((await worker("mcp__docs__lookup", {})).parked?.reason, "calling an MCP server tool", "a project's rule clears no server the project defines");
     });
     await withRules({ user: { deny: ["mcp__docs__lookup"] } }, async ({ worker, main }) => {
       serveDocs({ readOnly: ["mcp__docs__lookup"] });

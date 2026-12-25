@@ -310,7 +310,11 @@ The rules are written as in [Claude Code](https://code.claude.com/docs/en/permis
 
 A rule shows the command, not what the command reads from its input, its files or its settings. An allowed `make deploy` or `npm publish` follows the `Makefile` or `.npmrc` it finds, also when an earlier call changed it, or when the same call did so in a way that is not visible: an unpacked archive, a program that writes files, or a script the package runs. The same goes for a git remote, a kubectl or docker context and a terraform workspace.
 
-**A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. An `allow` there has no effect, and you are told. Workers follow the rules of the project your session is open in, whatever folder they work in.
+**A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. Its `allow` rules wait until you accept them: open `/guards` and choose **Allow rules of this project**, which shows every rule in full. They then hold at once, as your own would, and only while Pi trusts the project. They wait again when the list changes in any way, such as after a `git pull`. You are told at the start how many wait or hold.
+
+What you accept is saved in your own `pi-guards.json` under `acceptedAllow`, for that exact folder. Remove the folder there to take it back; that counts from the next session. A script the agent runs that writes this file in a hidden way is not seen, as for any file.
+
+Workers follow the rules of the project your session is open in, whatever folder they work in.
 
 **A mistake never loosens the guards.** You are told about every rule or file that cannot be read, a rule over 500 characters included. If it might have denied something, every call asks until you fix it. A broken `allow` rule allows nothing.
 
