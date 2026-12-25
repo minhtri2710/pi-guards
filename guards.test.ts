@@ -3204,6 +3204,13 @@ test("rules: an assignment with a subscript sets a variable beside an allowed co
   });
 });
 
+test("an assignment with a subscript hides no command behind it, with or without rules", () => {
+  for (const [command, reason] of [["a[0]=/x/y git push -f", "pushing to a remote"], ["a[ 0 ]=/x/y git push -f", "pushing to a remote"], ["a[0]+=/x b[1]=/y sudo id", "privilege escalation"], ["time a[0]=/x/y sudo id", "privilege escalation"], ["a[0]=/x/ls ls", "command hidden in an expansion"]]) assert.equal(riskOf(command), reason, command);
+  assert.equal(flagged({ riskOf, fileRisk }, "bash", { command: "$x > .git/config" }, "/w")?.judgeOnly, true, "a hidden program keeps the reasons of what it writes");
+  assert.equal(flagged({ riskOf, fileRisk }, "bash", { command: "a[0]=/x/y git push -f" }, "/w")?.judgeOnly, true);
+  for (const command of ["a[0]=/x/y", "echo a[0]=/x/y git push -f", "[ a = b ]"]) assert.equal(riskOf(command), undefined, command);
+});
+
 test("rules: no prefix hides an assignment from an allow", async () => {
   await withRules({ user: { allow: ["bash(git push *)"] } }, async ({ main, judged }) => {
     const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };

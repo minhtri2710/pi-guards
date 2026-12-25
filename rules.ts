@@ -8,7 +8,7 @@ import { callOf, mcpServerOf } from "./calls.ts";
 import { GIT_VALUED, codeRunner, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
 import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, changesRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
 import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
-import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, unredirected } from "./risk-shell.ts";
+import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
 import { runsOf } from "./risk.ts";
 
 type Kind = "bash" | "edit" | "read" | "mcp";
@@ -188,8 +188,6 @@ function inert(name: string, args: readonly string[], run: Run, reach: Reach): b
 /** The parameter expansions that only read. Any other (`${x:=1}`, `${a[i=1]}`, `${x@P}`) and arithmetic may set a variable or run its value. */
 const READING = /\$\{#?\w+(?::?[-+?][^=[\]@$`{}]*|:\d+(?::\d+)?|(?:##?|%%?|\/\/?)[^=[\]@$`{}]*)?\}/g;
 const onlyReads = (text: string) => !/\$(?:\{|\(\(|\[)/.test(text.replaceAll("\\\n", "").replace(READING, ""));
-/** Whether `name[0]=x` stands where the program would: ASSIGNMENT leaves it out, so what follows it is not read as the command it is. */
-const subscripted = (words: readonly string[]) => /^[A-Za-z_]\w*\[/.test(words[start(words)] ?? "");
 /** Whether a command beside or under an allowed one does nothing the rule does not show: it writes only where `reach` lets it and leaves the shell as it is. */
 function plain(run: Run, reach: Reach): boolean {
   const { words } = run, peeled = peel(words);

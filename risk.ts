@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
-import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, unredirected } from "./risk-shell.ts";
+import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
 import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, changesRules, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
@@ -237,6 +237,9 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
     (/^(?:export|declare|typeset|readonly|local)$/.test(name) && words.some((word) => codeVariable(word) || shellEnv(word))) ||
     exportsEnv(name, args))
     reasons.push(VARIABLE_RUNS_CODE);
+  // `a[0]=x git push -f` runs git; spaces in the subscript split it (`a[ 0 ]=x`).
+  const subscript = subscripted(words) ? words.findIndex((word, index) => index >= at && /\]\+?=/.test(word)) : -1;
+  if (subscript >= 0 && subscript + 1 < words.length) reasons.push(...commandRisks(words.slice(subscript + 1), bodies, piped, cwd), HIDDEN_IN_EXPANSION);
   const operands = args.filter((arg) => !arg.startsWith("-") && !REDIRECT.test(arg));
   const { files, dirs, into } = writtenBy(words);
   // A copy into a directory leaves the directory itself as it is.
@@ -269,7 +272,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   if (readsSecret(name, args, words, cwd)) reasons.push(SENSITIVE_READ);
   if (!name) return reasons;
   if (--check.budget < 0) return [TOO_COMPLEX];
-  if (computed(name) && name !== "[" && name !== "[[") return [HIDDEN_IN_EXPANSION];
+  if (computed(name) && name !== "[" && name !== "[[") return [...reasons, HIDDEN_IN_EXPANSION];
   if (name === "rm") { const risk = rmRisk(args, cwd); if (risk) reasons.push(risk); }
   else if (name === "git") {
     reasons.push(...gitRisk(args, cwd));

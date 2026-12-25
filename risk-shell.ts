@@ -558,6 +558,8 @@ export const stdinFrom = (words: readonly string[]) => {
 };
 /** The bodies of `<<< body`, which the command reads as its input, as a heredoc's. */
 export const hereStrings = (words: readonly string[]) => words.flatMap((word, index) => /^0*<<<$/.test(word) && index + 1 < words.length ? [words[index + 1]] : []);
+/** Whether `name[0]=x` stands where the program would: ASSIGNMENT leaves it out, so what follows it is not read as the command it is. */
+export const subscripted = (words: readonly string[]) => /^[A-Za-z_]\w*\[/.test(words[start(words)] ?? "");
 export const programOf = (words: readonly string[]) => baseName(words[start(words)] ?? "");
 /**
  * The long options of `longs` that `arg` may name, as getopt_long and git read it: the exact one, else every one it is a
