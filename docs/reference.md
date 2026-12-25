@@ -185,13 +185,15 @@ Four lists of plain sentences, in `~/.pi/agent/pi-guards.json`. Yours are added 
 
 **`hard_deny` is a judgement, not a lock.** The judge sees only flagged calls that no rule or session choice settled. A call that is not flagged, that an `allow` rule clears, that you allowed for the session, or that you answer yourself is not checked against it, and a model can be wrong. For what must never run, write a `deny` [rule](#your-own-rules).
 
+**Long messages.** The judge never gets a part of what you said. A message or an answer that does not fit into 6,000 characters is left out whole, with everything older, since it may take back what you asked before. The judge is told so. After you paste a long text, or answer a very long question, expect to be asked again until you name the action in a new message.
+
 **Git remotes.** When a session starts, pi-guards notes the remotes of the project's repository and of the repositories directly below the project folder, 50 at most. For a flagged call the judge gets the remotes of the repositories it runs in, also after a visible `cd` or `git -C`:
 
 - *Trusted*: as they were at the start. All worktrees of a repository count as that repository.
 - *Changed*: added since, or with another address, the push address included. Not trusted: naming the remote is not enough, you have to name the new address.
 - *Unknown*: the repository was not seen at the start, because it lies deeper or elsewhere, was cloned later, or git failed. Not trusted, but a push you name exactly may run.
 
-pi-guards cannot know whether an unknown repository's remotes changed before the first flagged call there; from then on it notices. It also does not know the repository of a command in a computed folder (`cd "$d"`), or one that git could not read. `/reload` keeps what was noted; a new session, or starting Pi again, trusts the remotes it finds.
+pi-guards cannot know whether an unknown repository's remotes changed before the first flagged call there; from then on it notices. It also does not know the repository of a command in a computed folder (`cd "$d"`), one chosen with `GIT_DIR` or `GIT_WORK_TREE`, or one that git could not read; the judge then gets no remotes. The user name and password in a URL, and what follows `?` or `#` in it, are not sent to the judge, and a change of only the user name or password goes unnoticed. `/reload` keeps what was noted; a new session, or starting Pi again, trusts the remotes it finds.
 
 **Only your own file counts.** `autoMode` in a project's `.pi/pi-guards.json` has no effect, and you are told.
 
@@ -328,7 +330,7 @@ Each judged command adds one line to `~/.pi/agent/pi-guards-calibration.jsonl`, 
 | Model | Receives |
 | --- | --- |
 | Decision model, if on | The command, the reason, the folder, what a deletion would hit, and your `hard_deny`, `soft_deny` and `allow` lists |
-| Judge | The same, plus `environment`, your latest messages and answers (for a worker, its task), the git remotes without passwords, and the `AGENTS.md` files |
+| Judge | The same, plus `environment`, your latest messages and answers (for a worker, its task), newest first up to 6,000 characters, the git remotes without passwords, and the `AGENTS.md` files |
 
 For a file change they see only `edit <path>` or `write <path>`, not the content. Comments in a command are removed first, so the agent cannot use them to persuade a model.
 

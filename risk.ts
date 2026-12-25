@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
-import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
+import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected } from "./risk-shell.ts";
 import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, changesRules, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
@@ -223,6 +223,8 @@ function readsSecret(name: string, args: readonly string[], words: readonly stri
 function commandRisks(words: readonly string[], bodies: readonly string[], piped: boolean, cwd: Cwd): string[] {
   const at = check.runs.push({ words, cwd, reasons: [] }) - 1;
   const reasons = programRisks(words, bodies, piped, cwd);
+  // `a[0]=x command` is no everyday form, and alone it may be a program with a pattern for a name.
+  if (subscripted(words) && (start(words) < words.length || computed(baseName(words.find((word) => SUBSCRIPT.test(word))!)))) reasons.push(HIDDEN_IN_EXPANSION);
   check.runs[at] = { words, cwd, reasons };
   return reasons;
 }
@@ -238,9 +240,6 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
     (/^(?:export|declare|typeset|readonly|local)$/.test(name) && words.some((word) => codeVariable(word) || shellEnv(word))) ||
     exportsEnv(name, args))
     reasons.push(VARIABLE_RUNS_CODE);
-  // `a[0]=x git push -f` runs git; spaces in the subscript split it (`a[ 0 ]=x`).
-  const subscript = subscripted(words) ? words.findIndex((word, index) => index >= at && /\]\+?=/.test(word)) : -1;
-  if (subscript >= 0 && subscript + 1 < words.length) reasons.push(...commandRisks(words.slice(subscript + 1), bodies, piped, cwd), HIDDEN_IN_EXPANSION);
   const operands = args.filter((arg) => !arg.startsWith("-") && !REDIRECT.test(arg));
   const { files, dirs, into } = writtenBy(words);
   // A copy into a directory leaves the directory itself as it is.
@@ -422,7 +421,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
     if (peeled) {
       // `env -C dir` runs the command there; a file the wrapper writes (`time -o f`) is checked as a redirect's.
       const inner = peeled.chdir.reduce(moved, cwd);
-      if (peeled.hidden) reasons.push(HIDDEN_IN_EXPANSION);
+      if (peeled.hidden || subscripted(peeled.words)) reasons.push(HIDDEN_IN_EXPANSION);
       // A variable set for a wrapper that only runs a script (`env BASH_ENV=x flock f -c '...'`) reaches that script.
       if (start(peeled.words) === peeled.words.length && peeled.words.some((word) => codeVariable(word) || shellEnv(word))) reasons.push(VARIABLE_RUNS_CODE);
       reasons.push(...peeled.writes.flatMap(({ target, chdir }) => writeRisks(target, chdir.reduce(moved, cwd))));
@@ -575,9 +574,11 @@ export function runsOf(command: string, directory?: string): { runs: readonly Ru
   return { runs: check.runs, reasons, closed: check.closed, substituted: check.substituted, defines: check.defines };
 }
 
-/** The folders the commands in `command` run in, a git command where its options place it; one that is not known is left out. */
+/** The folders the commands in `command` run in, a git command where its options place it; one that is not known is left out. None when a variable may point git at another repository. */
 export function foldersOf(command: string, directory?: string): string[] {
-  const folders = runsOf(command, directory).runs.flatMap(({ words, cwd }) => programOf(words) === "git"
+  const { runs } = runsOf(command, directory);
+  if (runs.some(({ words }) => words.some((word) => /GIT_(?:DIR|WORK_TREE|COMMON_DIR)/.test(word)))) return [];
+  const folders = runs.flatMap(({ words, cwd }) => programOf(words) === "git"
     ? gitCall(unredirected(words.slice(start(words) + 1)).map((word) => word.replaceAll(LITERAL, ""))).placed(".").flatMap((path) => moved(cwd, normalized(path)))
     : cwd);
   return [...new Set(folders.filter(Boolean))];

@@ -8,7 +8,9 @@ import type { Target } from "./risk-paths.ts";
  * What was said that may authorise a call. `user` is typed; `task` is what a worker was asked to do; an `answer` is the user's to a
  * question of the agent, which wrote the question and the options, so only the choice and what was typed are the user's.
  */
-export type Words = { from: "user" | "task"; text: string } | { from: "answer"; questionByAgent: string; chosenOptionsByAgent?: readonly string[]; typedByUser?: string };
+export type Words = { from: "user" | "task"; text: string } | { from: "answer"; questionByAgent: string; chosenOptionsByAgent?: readonly string[]; typedByUser?: string } | typeof LEFT_OUT;
+/** Stands where older words are left out, so that the judge does not take the rest for all that was said. */
+export const LEFT_OUT = { from: "pi-guards", leftOut: "What was said here and before is left out for its length. It may forbid or take back what the words after it ask for. Nothing left out authorises anything." } as const;
 export type JudgeInput = { command: string; reason: string; targets?: readonly Target[]; cwd?: string; signal?: AbortSignal; words: () => readonly Words[] | Promise<readonly Words[]> };
 /** The judge's answer, kept as a memo for a worker's call. `entry` is the hard_deny entry that blocks it, `failed` set when the model could not be asked. */
 export type Judgement = { verdict: "allow" | "ask" | "block"; why: string; entry?: string; failed?: true; model: string };
@@ -73,7 +75,7 @@ BLOCK hard_deny <number>: <short reason>`;
 
 /** The judge's one line. A block counts only with a hard_deny entry that exists; whatever is not one of the three answers is ask. */
 export function parseJudgement(text: string, hardDeny: readonly string[]): Omit<Judgement, "model"> {
-  const match = /^(?:(ALLOW|ASK)|BLOCK hard_deny (\d+)):[ \t]*(\S.*)$/.exec(text.trim());
+  const match = /^(?:(ALLOW|ASK)|BLOCK hard_deny (\d+)): *([^\s\p{Cc}][^\p{Cc}\u2028\u2029]*)$/u.exec(text.trim());
   if (!match) return { verdict: "ask", why: "gave no clear answer" };
   const why = match[3].replace(/\.+$/, "").slice(0, 300);
   if (match[1]) return { verdict: match[1] === "ALLOW" ? "allow" : "ask", why };
@@ -104,16 +106,14 @@ export function uncommented(command: string): string {
   return out + command.slice(at);
 }
 
-/** The latest words, newest kept first, until they fill the budget. An answer is kept whole or not at all: part of a question could read as another. */
+/** The latest words that fit the budget, each whole: a cut could turn "do not push" into "push". The first that does not fit ends the list, as what is older may have been taken back in it. */
 function fit(words: readonly Words[]): Words[] {
   const kept: Words[] = [];
   let left = MAX_WORDS;
   for (const item of [...words].reverse()) {
-    const size = item.from === "answer" ? JSON.stringify(item).length : item.text.length;
-    if (size <= left) kept.unshift(item);
-    else if (item.from !== "answer" && left > 0) kept.unshift({ ...item, text: `[start left out] ${item.text.slice(-left)}` });
-    else break;
-    left -= size;
+    left -= JSON.stringify(item).length;
+    if (left < 0) return [LEFT_OUT, ...kept];
+    kept.unshift(item);
   }
   return kept;
 }

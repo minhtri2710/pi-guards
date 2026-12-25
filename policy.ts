@@ -59,7 +59,7 @@ export function loadPolicy(project: string, agentDir = getAgentDir()): Policy {
   return { ...lists, problems, broken };
 }
 
-/** Each repository's remotes when first seen, by its shared git folder, so that its worktrees count as one; `atStart` when that was as the session started. */
+/** Each repository's remotes when first seen, without user and password, by its shared git folder, so that its worktrees count as one; `atStart` when that was as the session started. */
 export type SeenRemotes = Map<string, { remotes: readonly string[]; atStart: boolean }>;
 /** The remotes of the repository at `folder` as they are now. `unknown` ones are as first seen, which was after the session started. */
 export type Remotes = { folder: string; trusted: readonly string[]; changed: readonly string[]; unknown: readonly string[] };
@@ -67,14 +67,17 @@ export type Remotes = { folder: string; trusted: readonly string[]; changed: rea
 const MAX_REPOSITORIES = 50;
 
 const git = (cwd: string, ...args: string[]): Promise<string | undefined> => new Promise((done) => {
-  execFile("git", args, { cwd, timeout: 3_000, encoding: "utf8" }, (error, out) => done(error ? undefined : out));
+  // A folder that is a file throws at once.
+  try { execFile("git", args, { cwd, timeout: 3_000, encoding: "utf8" }, (error, out) => done(error ? undefined : out)); } catch { done(undefined); }
 });
-/** The repository `folder` is in and its remotes as `git remote -v` lists them, without credentials; undefined when git cannot say. */
+/** The repository `folder` is in and its remotes as `git remote -v` lists them, without user and password; undefined when git cannot say. */
 async function repositoryAt(folder: string) {
   const [key, list] = await Promise.all([git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir"), git(folder, "remote", "-v")]);
   if (!key || list === undefined) return undefined;
-  return { folder, key: key.trim(), remotes: [...new Set(list.split("\n").map((item) => line(item.replace(/(\/\/)[^/@\s]*@/, "$1"))).filter(Boolean))] };
+  return { folder, key: key.trim(), remotes: [...new Set(list.split("\n").map((item) => line(item.replace(/(:\/\/)[^/?#]*@/, "$1"))).filter(Boolean))] };
 }
+/** A remote as the judge sees it: what follows `?` or `#` in its address may be a token, and what stands for a port but is no number a password. */
+const shown = (remotes: readonly string[]) => remotes.map((remote) => remote.replace(/(:\/\/(?:[^/?#:[]*:(?!\d*(?:[/?# ]|$))|[^?#]*[?#])).*(?= \((?:fetch|push)\))/, "$1[left out]"));
 /** The remotes of the project's repository and of those directly below it, as the session starts. */
 export async function remotesAtStart(project: string): Promise<SeenRemotes> {
   let below: string[] = [];
@@ -89,7 +92,7 @@ export async function remotesNow(folders: readonly string[], seen: SeenRemotes):
     const first = seen.get(key) ?? { remotes, atStart: false };
     seen.set(key, first);
     const same = remotes.filter((remote) => first.remotes.includes(remote));
-    return { folder, trusted: first.atStart ? same : [], changed: remotes.filter((remote) => !same.includes(remote)), unknown: first.atStart ? [] : same };
+    return { folder, trusted: first.atStart ? shown(same) : [], changed: shown(remotes.filter((remote) => !same.includes(remote))), unknown: first.atStart ? [] : shown(same) };
   });
 }
 

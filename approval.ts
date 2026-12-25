@@ -7,7 +7,7 @@ import { CHECK_TOOLS, READ_TOOLS, SHELL_TOOLS, TEST_COMMAND_TOOLS, callOf, isMcp
 import { cascade, type Cascaded, type Memory } from "./cascade.ts";
 import type { CalibrationInput } from "./calibration.ts";
 import { classifierLabel, type Decider, type Verdict } from "./decision.ts";
-import { textOf, uncommented, type Judge, type Judgement, type Words } from "./judge.ts";
+import { LEFT_OUT, textOf, uncommented, type Judge, type Judgement, type Words } from "./judge.ts";
 import { JUDGE_ONLY, MCP_REASON, PERSON_ONLY, needsExactText, strongest } from "./risk-reasons.ts";
 import { fileRisk, FILE_TOOLS, type Target } from "./risk-paths.ts";
 import { deletionTargets, reasonsOf, riskOf } from "./risk.ts";
@@ -138,8 +138,11 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           const slot = <T extends JsonValue>(memo: string) => ({ read: () => api.memo<T>(memo + key, context), write: (value: T) => api.memo<T>(memo + key, value, context) });
           const memory: Memory = { decision: slot<Verdict>(VERDICT_MEMO), judgement: slot<Judgement>(JUDGEMENT_MEMO) };
           // What the worker was asked to do, read when a model needs it.
-          const words = async (): Promise<Words[]> => (await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context)).items
-            .flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse().map((text) => ({ from: "task", text }));
+          const words = async (): Promise<Words[]> => {
+            const { items } = await api.entries({ order: "descending" }, INTENT_ENTRIES, undefined, context);
+            const tasks = items.flatMap((entry) => (entry.model ?? []).filter((message) => message.role === "user").map(textOf)).filter((text) => text && !untrustedPrefixes.some((prefix) => text.startsWith(prefix))).reverse().map((text): Words => ({ from: "task", text }));
+            return items.length < INTENT_ENTRIES ? tasks : [LEFT_OUT, ...tasks];
+          };
           const said: Cascaded = asked || ruling || found?.person
             ? {}
             : await cascade(

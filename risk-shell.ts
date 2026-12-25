@@ -393,6 +393,10 @@ function heredocDelimiter(s: string, at: number): { delimiter: string; strip: bo
 
 /** A redirect operator whose target is the next word, as `>` in `> out.txt`. */
 export const BARE_REDIRECT = /^(?:\d*|&)[<>]+(?:&[|!]?|[|!])?$/;
+/** The start of an assignment to an array element, `name[0]=x`. */
+export const SUBSCRIPT = /^[A-Za-z_]\w*\[/;
+/** Where the assignment `name[0]=x` at `index` ends, -1 when none starts there; spaces in the subscript split it (`a[ 0 ]=x`). */
+const subscriptEnd = (words: readonly string[], index: number) => SUBSCRIPT.test(words[index]) ? words.findIndex((word, at) => at >= index && /\]\+?=/.test(word)) : -1;
 export const start = (words: readonly string[]) => {
   let index = 0;
   while (index < words.length) {
@@ -405,6 +409,7 @@ export const start = (words: readonly string[]) => {
     else if (/^\{\w+\}$/.test(word) && REDIRECT.test(words[index + 1] ?? "")) index++;
     else if (word === "coproc" && words[index + 2] === "{") index += 2;
     else if (KEYWORDS.has(word) || ASSIGNMENT.test(word)) index++;
+    else if (subscriptEnd(words, index) >= 0) index = subscriptEnd(words, index) + 1;
     else break;
   }
   return index;
@@ -481,7 +486,9 @@ function unwrap(name: string, args: readonly string[]): Unwrapped | undefined {
     const word = words[index];
     // env takes any `name=value` before its command as a variable; one named like a shell variable stays with the
     // command, so a variable that runs code is still seen there.
-    if (name === "env" && /^[^=-][^=]*=/.test(word) && !computed(word.slice(0, word.indexOf("=")))) { if (ASSIGNMENT.test(word)) assignments.push(word); options = false; continue; }
+    if (name === "env" && /^[^=-][^=]*=/.test(word) && !computed(word.slice(0, word.indexOf("=")).replace(/\[\w*\]\+?$/, ""))) { if (ASSIGNMENT.test(word) || SUBSCRIPT.test(word)) assignments.push(word); options = false; continue; }
+    // `time` is a word of the shell, so an assignment may follow it.
+    if (name === "time" && subscriptEnd(words, index) >= 0) return { ...result, command: words.slice(index) };
     if ((options || positional > 0) && computed(word)) return undefined;
     if (options && word === "--") { options = false; continue; }
     if (options && ((name === "env" && word === "-") || (name === "nice" && /^-\d+$/.test(word)))) continue;
@@ -513,6 +520,7 @@ function unwrap(name: string, args: readonly string[]): Unwrapped | undefined {
     if (positional > 0) { positional--; continue; }
     return { ...result, command: [...assignments, ...words.slice(index)] };
   }
+  if (assignments.some((word) => SUBSCRIPT.test(word))) result.hidden = true;
   return result;
 }
 
@@ -529,7 +537,11 @@ export function peel(command: readonly string[]): { words: readonly string[]; sc
   let xargs = false, hidden = false;
   for (let depth = 0; depth < 32; depth++) {
     const at = start(words), name = programOf(words);
-    assignments.push(...words.slice(0, at).filter((word) => ASSIGNMENT.test(word)));
+    for (let index = 0; index < at; index++) {
+      const end = subscriptEnd(words, index);
+      if (end >= 0) { assignments.push(words.slice(index, end + 1).join(" ")); index = end; }
+      else if (ASSIGNMENT.test(words[index])) assignments.push(words[index]);
+    }
     if (!WRAPPERS.has(name)) return { words: [...assignments, ...words.slice(at)], scripts, writes, chdir, xargs, hidden };
     const inner = unwrap(name, words.slice(at + 1));
     if (!inner) return undefined;
@@ -558,8 +570,8 @@ export const stdinFrom = (words: readonly string[]) => {
 };
 /** The bodies of `<<< body`, which the command reads as its input, as a heredoc's. */
 export const hereStrings = (words: readonly string[]) => words.flatMap((word, index) => /^0*<<<$/.test(word) && index + 1 < words.length ? [words[index + 1]] : []);
-/** Whether `name[0]=x` stands where the program would: ASSIGNMENT leaves it out, so what follows it is not read as the command it is. */
-export const subscripted = (words: readonly string[]) => /^[A-Za-z_]\w*\[/.test(words[start(words)] ?? "");
+/** Whether `name[0]=x` stands before the program; ASSIGNMENT leaves it out. */
+export const subscripted = (words: readonly string[]) => words.slice(0, start(words)).some((word) => SUBSCRIPT.test(word));
 export const programOf = (words: readonly string[]) => baseName(words[start(words)] ?? "");
 /**
  * The long options of `longs` that `arg` may name, as getopt_long and git read it: the exact one, else every one it is a
