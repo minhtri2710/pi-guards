@@ -120,8 +120,8 @@ export function loadRules(project: string, agentDir = getAgentDir(), trusted = f
   };
   const isAccepted = () => {
     let texts: unknown;
-    try { const folder = realpathSync(resolve(project)); texts = isTable(accepted) && Object.hasOwn(accepted, folder) ? accepted[folder] : isTable(accepted) ? undefined : accepted; } catch { return false; }
-    if (texts !== undefined && !(Array.isArray(texts) && texts.every((text) => typeof text === "string"))) problems.push(`${ACCEPTED} in ${join(agentDir, CONFIG_FILE)} must hold a list of rules for each folder; it accepts nothing`);
+    try { const folder = realpathSync(resolve(project)); texts = isTable(accepted) && Object.hasOwn(accepted, folder) ? accepted[folder] : undefined; } catch { return false; }
+    if ((accepted !== undefined && !isTable(accepted)) || (texts !== undefined && !(Array.isArray(texts) && texts.every((text) => typeof text === "string")))) problems.push(`${ACCEPTED} in ${join(agentDir, CONFIG_FILE)} must hold a list of rules for each folder; it accepts nothing`);
     return JSON.stringify(texts) === JSON.stringify(textsOf(offered));
   };
   const loadSaved = () => {

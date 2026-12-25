@@ -3175,7 +3175,7 @@ test("rules: a project's allow holds only while the user accepted exactly these 
     assert.equal(await holds(), false, "trust given up");
     for (const changed of [[...allow, "Bash(npm *)"], allow.slice(0, 2), allow.toReversed(), ["Bash(git push  *)", ...allow.slice(1)]]) { await writeFile(own, JSON.stringify({ permissions: { allow: changed } })); await reload("reload", true); assert.equal(await holds(), false, String(changed)); }
     await writeFile(own, JSON.stringify({ permissions: { allow } }));
-    for (const bad of [{ [join(project, "..")]: allow }, { [realpathSync(project)]: true }, { [realpathSync(project)]: allow.join() }, true, [allow]]) { await writeFile(user, JSON.stringify({ ...before, acceptedAllow: bad })); await reload("reload", true); assert.equal(await holds(), false, JSON.stringify(bad)); }
+    for (const bad of [{ [join(project, "..")]: allow }, { [realpathSync(project)]: true }, { [realpathSync(project)]: allow.join() }, true, [allow], allow]) { await writeFile(user, JSON.stringify({ ...before, acceptedAllow: bad })); await reload("reload", true); assert.equal(await holds(), false, JSON.stringify(bad)); }
     assert.ok(notices.some((notice) => /acceptedAllow in .* it accepts nothing/.test(notice)));
     // A save that fails accepts nothing.
     await open(accept);
