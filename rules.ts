@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
+import { carriesCredential } from "./calibration.ts";
 import { callOf, mcpServerOf } from "./calls.ts";
 import { GIT_VALUED, codeRunner, downloadFiles, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
 import { CONFIG_FILE, FILE_CHANGERS, FOLDS, TRUST_FILE, type Cwd, type Run, changesRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
@@ -16,8 +17,9 @@ import { settingsFile, updateConfig } from "./settings.ts";
 type Kind = "bash" | "edit" | "read" | "mcp";
 type Rule = { kind: Kind; pattern: string; text: string; file: string };
 /** `problems` are told to the user. `doubts` are the deny and ask entries nobody can read: what they were to catch is unknown, so every call asks.
- * `offered` are the allow rules of the project's own file, which are in `allow` only when `held`. */
-export type PermissionRules = { project: string; offered: readonly Rule[]; held: boolean; deny: readonly Rule[]; ask: readonly Rule[]; allow: readonly Rule[]; problems: readonly string[]; doubts: readonly string[] };
+ * `offered` are the allow rules of the project's own file, which are in `allow` only when `held`, and
+ * `saved` those the user always allowed in this project, which are in `allow` too. */
+export type PermissionRules = { project: string; offered: readonly Rule[]; held: boolean; saved: readonly Rule[]; deny: readonly Rule[]; ask: readonly Rule[]; allow: readonly Rule[]; problems: readonly string[]; doubts: readonly string[] };
 export type Ruling = { kind: "deny" | "ask"; why: string } | { kind: "allow" };
 
 const LISTS = ["deny", "ask", "allow"] as const;
@@ -59,15 +61,31 @@ const missesRoot = ({ kind, pattern }: Rule, project: string) => {
 const textsOf = (rules: readonly Rule[]) => rules.map((rule) => rule.text);
 /** The key of the user's file that holds, for each real project folder, the allow rules of that project the user accepted. */
 const ACCEPTED = "acceptedAllow";
+/** The key of the user's file that holds, for each real project folder, the commands the user always allows there. */
+const SAVED = "projectAllow";
 const isTable = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-/** Saves that the user accepted exactly the rules `offered` for exactly the folder `project`. */
-export async function acceptAllow(project: string, offered: readonly Rule[]): Promise<void> {
+/** Saves what `change` makes of the list that `key` of the user's file holds for exactly the folder `project`. */
+async function saveFor(key: string, project: string, change: (now: unknown) => readonly string[]): Promise<void> {
   const folder = realpathSync(resolve(project)), file = settingsFile();
   await updateConfig(file, (raw) => {
-    const table = raw[ACCEPTED] ?? {};
-    if (!isTable(table)) throw new Error(`${ACCEPTED} in ${file} must be an object of folders`);
-    raw[ACCEPTED] = { ...table, [folder]: textsOf(offered) };
+    const table = raw[key] ?? {};
+    if (!isTable(table)) throw new Error(`${key} in ${file} must be an object of folders`);
+    raw[key] = { ...table, [folder]: change(Object.hasOwn(table, folder) ? table[folder] : undefined) };
   });
+}
+/** Saves that the user accepted exactly the rules `offered` of `project`. */
+export const acceptAllow = (project: string, offered: readonly Rule[]) => saveFor(ACCEPTED, project, () => textsOf(offered));
+/** Saves that the user always allows what `rule` says in `project`. */
+export const saveAllow = (project: string, rule: Rule) => saveFor(SAVED, project, (now = []) => {
+  if (!Array.isArray(now)) throw new Error(`${SAVED} in ${rule.file} must hold a list of rules for each folder`);
+  return now.includes(rule.text) ? now : [...now, rule.text];
+});
+/** The rule that clears exactly this command from now on; undefined when no single rule says just that, or the command may carry a credential. */
+export function exactRule(rules: PermissionRules, tool: string, args: unknown, cwd: string | undefined, reason: string): Rule | undefined {
+  const texts = callOf(tool, args, cwd)?.shell?.texts;
+  if (texts?.length !== 1 || texts[0].includes("*") || /[\p{C}\p{Zl}\p{Zp}\p{DI}\u2800]|(?! )\p{Zs}/u.test(texts[0]) || carriesCredential(texts[0])) return undefined;
+  const rule = parse(`Bash(${texts[0]})`, settingsFile());
+  return typeof rule !== "string" && rule.pattern === texts[0] && rulingOn({ ...rules, allow: [...rules.allow, rule] }, tool, args, cwd, reason)?.kind === "allow" ? rule : undefined;
 }
 
 /**
@@ -76,12 +94,12 @@ export async function acceptAllow(project: string, offered: readonly Rule[]): Pr
  * for exactly this folder: a pull may change them, and Pi can save its trust without asking.
  */
 export function loadRules(project: string, agentDir = getAgentDir(), trusted = false): PermissionRules {
-  const lists = { deny: [] as Rule[], ask: [] as Rule[], allow: [] as Rule[] }, offered: Rule[] = [], problems: string[] = [], doubts: string[] = [];
-  let accepted: unknown;
+  const lists = { deny: [] as Rule[], ask: [] as Rule[], allow: [] as Rule[] }, offered: Rule[] = [], saved: Rule[] = [], problems: string[] = [], doubts: string[] = [];
+  let accepted: unknown, always: unknown;
   const doubt = (problem: string) => { problems.push(`${problem}; every call asks until it is fixed`); doubts.push(problem); };
   const load = (file: string, own: boolean) => {
     let raw: unknown;
-    try { const content = readJsonObject(file); raw = content?.permissions; if (own) accepted = content?.[ACCEPTED] ?? undefined; } catch (error) { doubt(error instanceof Error ? error.message : String(error)); return; }
+    try { const content = readJsonObject(file); raw = content?.permissions; if (own) { accepted = content?.[ACCEPTED] ?? undefined; always = content?.[SAVED] ?? undefined; } } catch (error) { doubt(error instanceof Error ? error.message : String(error)); return; }
     if (raw === undefined || raw === null) return;
     if (typeof raw !== "object" || Array.isArray(raw)) { doubt(`permissions in ${file} must be an object of deny, ask and allow`); return; }
     for (const [name, entries] of Object.entries(raw)) {
@@ -106,6 +124,21 @@ export function loadRules(project: string, agentDir = getAgentDir(), trusted = f
     if (texts !== undefined && !(Array.isArray(texts) && texts.every((text) => typeof text === "string"))) problems.push(`${ACCEPTED} in ${join(agentDir, CONFIG_FILE)} must hold a list of rules for each folder; it accepts nothing`);
     return JSON.stringify(texts) === JSON.stringify(textsOf(offered));
   };
+  const loadSaved = () => {
+    const file = join(agentDir, CONFIG_FILE), wrong = `${SAVED} in ${file} must hold a list of rules for each folder; it allows nothing`;
+    if (always === undefined) return;
+    if (!isTable(always)) { problems.push(wrong); return; }
+    let folder: string;
+    try { folder = realpathSync(resolve(project)); } catch { return; }
+    const entries = Object.hasOwn(always, folder) ? always[folder] : [];
+    if (!Array.isArray(entries)) { problems.push(wrong); return; }
+    for (const entry of entries) {
+      const rule = parse(entry, file);
+      if (typeof rule === "string") problems.push(`${SAVED} rule ${JSON.stringify(entry)} in ${file} cannot be read: ${rule}; it allows nothing`);
+      else saved.push(rule);
+    }
+    lists.allow.push(...saved);
+  };
   load(join(agentDir, CONFIG_FILE), true);
   // Pi run in the home directory may name one file twice; the user's own reading of it stands.
   const file = join(project, CONFIG_DIR_NAME, CONFIG_FILE);
@@ -113,7 +146,8 @@ export function loadRules(project: string, agentDir = getAgentDir(), trusted = f
   rulesFiles.paths = [join(agentDir, CONFIG_FILE), join(agentDir, TRUST_FILE), file];
   const held = trusted && offered.length > 0 && isAccepted();
   if (held) lists.allow.push(...offered);
-  return { project, offered, held, ...lists, problems, doubts };
+  loadSaved();
+  return { project, offered, held, saved, ...lists, problems, doubts };
 }
 
 /**

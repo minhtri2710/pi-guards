@@ -65,7 +65,9 @@ export const adviceOf = ({ decision, judgement }: Cascaded) => [
   ...(decision ? [`${classifierLabel(decision.model)} did not clear it (routine ${decision.probability.toFixed(2)}, clear of the lists ${decision.clear.toFixed(2)})`] : []),
   ...(judgement ? [`Judge: ${judgement.why}`] : []),
 ];
-export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; at: number; advice?: string };
+export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; at: number; advice?: string;
+  /** The tool and the folder of a shell call, to tell whether a rule could allow it. */
+  tool?: string; cwd?: string };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
 export type Decision = { allow: boolean; note?: string };
@@ -164,7 +166,7 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
             return verdict === "allow" ? undefined : { block: blockedBy(said.judgement!) };
           }
           const advice = adviceOf(said).join("; ") || undefined;
-          if (!asked) await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(advice ? { advice } : {}) }, context);
+          if (!asked) await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(sessionKind(call.name) ? { tool: call.name, ...(cwd ? { cwd } : {}) } : {}), ...(advice ? { advice } : {}) }, context);
           return { sleep: { signals: [ApprovalDecision.key(key)] } };
         },
       }),

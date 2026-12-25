@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir, loadProjectContextFiles, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { defineSignal, Extension, Harness, SignalToken } from "@earendil-works/pi-durable";
@@ -14,7 +15,7 @@ import { askPerson } from "./prompt.ts";
 import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
 import { commandKeys, foldersOf, riskOf } from "./risk.ts";
 import { callOf } from "./calls.ts";
-import { type PermissionRules, acceptAllow, loadRules, rulingOn, savedTrust } from "./rules.ts";
+import { type PermissionRules, acceptAllow, exactRule, loadRules, rulingOn, saveAllow, savedTrust } from "./rules.ts";
 import { DEFAULT_JUDGE, readSetting, type SettingKey, type Settings, writeSetting } from "./settings.ts";
 
 const MESSAGE_TYPE = "guards-pending";
@@ -37,6 +38,7 @@ const MAX_PROJECT_RULES = 20_000;
 const cut = (command: string) => { const flat = replaceControlCharacters(command).replace(/\s+/g, " "); return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat; };
 /** A model's text for the terminal, the judge's reason or advice built from it: one line, no control characters. */
 const plain = (text: string) => replaceControlCharacters(text);
+const sameFolder = (a: string, b: string) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
 /** `text` with every character that does not show, or that moves others, spelled out: a person accepts what stands there. */
 const visible = (text: string) => text.replace(/[\p{C}\p{Zl}\p{Zp}\p{DI}\u2800]|(?! )\p{Zs}/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
 const count = (rules: readonly unknown[]) => `${rules.length} allow ${rules.length === 1 ? "rule" : "rules"} of this project`;
@@ -106,6 +108,14 @@ export default function (pi: ExtensionAPI) {
   // The permission rules of the session's project, for its workers too, wherever they run. Kept past a shutdown: a worker running until the next session starts keeps them.
   let permissions: PermissionRules | undefined;
   const ruling: Rules["ruling"] = (tool, args, cwd, reason) => rulingOn(permissions ??= loadRules(process.cwd()), tool, args, cwd, reason);
+  type Rule = PermissionRules["allow"][number];
+  const alwaysText = (rule: Rule) => `Always allow in this project: ${rule.text}`;
+  /** Saves `rule` for `project` and lets it hold at once, for workers too; the call it was chosen for runs either way. */
+  const always = async (project: string, rule: Rule, notify: (text: string, level: "info" | "error") => void) => {
+    try { await saveAllow(project, rule); } catch (error) { notify(`pi-guards: not saved, so this call alone is allowed: ${plain((error as Error).message)}`, "error"); return; }
+    if (permissions?.project === project && !permissions.saved.some((item) => item.text === rule.text)) permissions = { ...permissions, saved: [...permissions.saved, rule], allow: [...permissions.allow, rule] };
+    notify(`pi-guards: always allowed in this project: ${rule.text}. /guards tells how many there are.`, "info");
+  };
   const STATE = "pi-guards-state";
   const show = (ctx: ExtensionContext) => { if (ctx.hasUI) ctx.ui.setStatus("pi-guards", off ? "guards off" : undefined); };
   pi.registerFlag("guards-off", { description: "Start this session with the guards off", type: "boolean", default: false });
@@ -206,13 +216,16 @@ export default function (pi: ExtensionAPI) {
       prompting.set(key, own);
       try {
         // Deny is first, so preselected: a stray Enter blocks. Esc (undefined) is Deny, with no note; only the signal (answered elsewhere, left the list, shutdown) answers nothing.
+        const { tool, cwd = process.cwd(), command, reason } = item.request, project = permissions?.project;
+        const rule = tool && project !== undefined ? exactRule(permissions!, tool, { command }, cwd, reason) : undefined;
+        const elsewhere = rule && !sameFolder(cwd, project!) ? [`The worker runs in ${plain(cwd)}. "Always allow" saves the rule for ${plain(project!)}, the project of this session, and its workers.`] : [];
         const choice = await askPerson(
           { ui: prompts, mode },
           {
             title: `${item.host} worker asks to run ${item.request.reason}`,
             command: shown(item.request.command),
-            advice: item.request.advice ? [plain(item.request.advice)] : [],
-            options: [DENY, ALLOW, DENY_NOTE]
+            advice: [...(item.request.advice ? [plain(item.request.advice)] : []), ...elsewhere],
+            options: [DENY, ALLOW, ...(rule ? [alwaysText(rule)] : []), DENY_NOTE]
           },
           signal);
         if (signal.aborted) return;
@@ -223,8 +236,10 @@ export default function (pi: ExtensionAPI) {
         }
         const note = rawNote?.trim();
         // An answer, expiry or cancel landing after the prompt shows in the result (duplicate, closed, not_found).
-        const result = await answerCall(item, choice === ALLOW, note || undefined);
-        prompts.notify(`${choice === ALLOW ? "Allowed" : "Denied"} ${id(item)}: ${result}.`, result === "delivered" ? "info" : "warning");
+        const allowed = choice === ALLOW || (rule !== undefined && choice === alwaysText(rule));
+        if (allowed && choice !== ALLOW) await always(project!, rule!, (text, level) => prompts.notify(text, level));
+        const result = await answerCall(item, allowed, note || undefined);
+        prompts.notify(`${allowed ? "Allowed" : "Denied"} ${id(item)}: ${result}.`, result === "delivered" ? "info" : "warning");
       } finally {
         if (prompting.get(key) === own) prompting.delete(key);
       }
@@ -448,7 +463,7 @@ export default function (pi: ExtensionAPI) {
     if (judgement?.verdict === "allow") { record("allow", "judge"); notify(`Judge allowed ${reason}: ${plain(judgement.why)}: ${brief}`, "info"); return undefined; }
     if (judgement?.verdict === "block") { record("deny", "judge"); notify(`Judge blocked ${reason}: ${plain(judgement.why)}: ${brief}`, "warning"); return { block: true, reason: plain(blockedBy(judgement)) }; }
     if (!ctx.hasUI) { record("deny", "no ui"); return { block: true, reason: `Blocked without a UI to confirm (${reason}).` }; }
-    const advice = adviceOf(said).map(plain);
+    const advice = adviceOf(said).map(plain), project = permissions?.project, exactly = asking || !permissions ? undefined : exactRule(permissions, event.toolName, event.input, ctx.cwd, reason);
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
     const turn = queue(async (signal) => {
       if (ctx.signal?.aborted) return undefined;
@@ -458,16 +473,17 @@ export default function (pi: ExtensionAPI) {
           title: `Allow ${reason}?`,
           command: shown(command),
           advice,
-          options: [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), DENY_SESSION]
+          options: [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), ...(exactly ? [alwaysText(exactly)] : []), DENY_SESSION]
         },
         ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal
     ); });
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await untilAborted(turn, ctx.signal);
     // An aborted turn is no one's answer: the calibration log keeps only what a person chose.
-    if (!ctx.signal?.aborted) record(choice === ALLOW || choice === allowSession ? "allow" : "deny", "person");
+    if (!ctx.signal?.aborted) record(choice === ALLOW || choice === allowSession || (exactly && choice === alwaysText(exactly)) ? "allow" : "deny", "person");
     if (choice === ALLOW) return undefined;
     if (choice === allowSession) { if (keySet) keySet.forEach((key) => allowedKeys.add(key)); else allowedForSession.add(command); return undefined; }
+    if (exactly && choice === alwaysText(exactly)) { await always(project!, exactly, notify); return undefined; }
     if (choice === DENY_SESSION) {
       deniedForSession.add(command);
       return { block: true, reason: `The user denied this command for the rest of this session (${reason}). Do not retry it; ask the user how to proceed.` };
@@ -510,6 +526,7 @@ Decision model (a classifier that may clear a routine call before the judge): ${
 It clears a call when at least this sure: ${current.decisionThreshold}\n\
 Calibration log (${CALIBRATION_FILE} in the agent directory): ${current.calibrationLog ? "on" : "off"}\n\
 ${offered.length ? `${count(offered)}: ${state}\n` : ""}\
+Commands always allowed in this project (projectAllow in the file): ${now.saved.length}\n\
 Saved to ${file}. Set with /guards judge provider/id|default|off, /guards decision on|off|provider/id,\
  /guards threshold 0.1-1 and /guards calibration on|off. /guards off|on switches every guard for this session.`;
       const set = async <K extends SettingKey>(key: K, value: Settings[K] | undefined, then: string, level: "info" | "warning" = "info") => {
@@ -532,7 +549,7 @@ Saved to ${file}. Set with /guards judge provider/id|default|off, /guards decisi
           if (choice !== accept || now.held || !trusted) return;
           try { await acceptAllow(project, offered); } catch (error) { ctx.ui.notify(`pi-guards: not saved: ${plain((error as Error).message)}`, "error"); return; }
           // Only these are added: the deny and ask rules stay as the session started with them.
-          if (permissions) permissions = { ...permissions, offered, held: true, allow: [...permissions.allow.filter((rule) => rule.file !== offered[0].file), ...offered] };
+          if (permissions?.project === project) permissions = { ...permissions, offered, held: true, allow: [...permissions.allow.filter((rule) => rule.file !== offered[0].file), ...offered] };
           ctx.ui.notify(`pi-guards: ${count(offered)} ${offered.length === 1 ? "holds" : "hold"} now, for workers too.`, "info");
           return;
         }

@@ -125,9 +125,12 @@ Your main Pi session offers these choices:
 - **Allow** runs it once.
 - **Allow `git push` for this session** runs that program again without asking, whatever its arguments. It covers one reason only: if the same program is flagged for another reason, you are asked again.
 - **Allow this exact command for this session** appears instead when the call is risky enough, names a protected file, or cannot be read as a simple program.
+- **Always allow in this project: `Bash(git push -f origin main)`** runs it and saves exactly this command as a [rule](#your-own-rules) for this project.
 - **Deny for this session** blocks this exact command until the session ends.
 
-File changes offer no "allow for this session". There is no time limit on a question, and only one is open at a time.
+"Always allow" appears only when one rule can say just that command and would clear it. So it is missing for a command with quotes, `*`, a pipe or a second command, for the gravest reasons and sensitive files, for a call that an `ask` rule asks about, and for a command that seems to hold a password or token.
+
+File changes offer neither "for this session" nor "always". There is no time limit on a question, and only one is open at a time.
 
 Without the interactive screen (print or JSON mode), a flagged call that no model allows is blocked.
 
@@ -137,7 +140,7 @@ Without the interactive screen (print or JSON mode), a flagged call that no mode
 
 ![A list of waiting workers above the question about one of them](images/worker.png)
 
-A flagged call from a worker waits before it runs. A list above the editor shows every waiting call, and Pi asks about them one at a time: **Deny**, **Allow** or **Deny with a reason**. Esc denies.
+A flagged call from a worker waits before it runs. A list above the editor shows every waiting call, and Pi asks about them one at a time: **Deny**, **Allow**, **Always allow in this project** when a rule can do that, or **Deny with a reason**. Esc denies.
 
 - The call waits as long as needed, also after you close Pi and open the session again.
 - The question closes by itself when the call is answered elsewhere, for example on pi-swarm's board, or when the worker is stopped.
@@ -315,6 +318,14 @@ A rule shows the command, not what the command reads from its input, its files o
 What you accept is saved in your own `pi-guards.json` under `acceptedAllow`, for that exact folder. Remove the folder there to take it back; that counts from the next session. A script the agent runs that writes this file in a hidden way is not seen, as for any file.
 
 Workers follow the rules of the project your session is open in, whatever folder they work in.
+
+**Always allow** saves its rules in your own `pi-guards.json`, each for one exact project folder:
+
+```json
+{ "projectAllow": { "/Users/me/shop": ["Bash(git push -f origin main)"] } }
+```
+
+They hold at once in this session and its workers, also for a worker in another folder, where the rule still has to clear the call. Other open sessions read them at their next start. `/guards` shows how many this project has. To remove one, edit the file.
 
 **A mistake never loosens the guards.** You are told about every rule or file that cannot be read, a rule over 500 characters included. If it might have denied something, every call asks until you fix it. A broken `allow` rule allows nothing.
 
