@@ -542,8 +542,9 @@ export function fetchesRemote(command: readonly string[], upload = false) {
   const index = peeled ? (FETCHERS.test(baseName(words[at] ?? "")) ? at : -1) : words.findIndex((word, position) => position >= at && FETCHERS.test(baseName(word)));
   if (index < 0) return false;
   // Their options are not modelled: any use may fetch from anywhere.
-  if (!/^(?:curl|wget)$/.test(baseName(words[index]))) return true;
-  const program = baseName(words[index]), valued = FETCH_VALUED[program], unknown = FETCH_UNKNOWN[program], args = words.slice(index + 1), operands: string[] = [];
+  const program = baseName(words[index]);
+  if (!Object.hasOwn(FETCH_VALUED, program) || !Object.hasOwn(FETCH_UNKNOWN, program)) return true;
+  const valued = FETCH_VALUED[program], unknown = FETCH_UNKNOWN[program], args = words.slice(index + 1), operands: string[] = [];
   // wget follows redirects unless its last --max-redirect is 0, so a local address may still send it anywhere.
   let redirects = program === "wget" && !upload;
   for (let position = 0; position < args.length; position++) {

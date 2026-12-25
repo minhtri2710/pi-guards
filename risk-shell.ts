@@ -1,6 +1,7 @@
 /** Shell text as simple commands: the lexer, and the helpers that read a command's words, wrappers and redirections. */
 /** One simple command: its words with quotes removed, the heredoc bodies it reads, whether `|` feeds it, and whether it runs inside a substitution, whose output another command reads. */
-export type Command = { words: string[]; heredocs: string[]; piped: boolean; substituted?: true };
+/** `piped`: it may read a pipe, its group's too. `joined`: a `|` stands right before it, whatever group it is in. */
+export type Command = { words: string[]; heredocs: string[]; piped: boolean; joined: boolean; substituted?: true };
 
 /**
  * Programs that run the command in their later words, as `xargs kill` or `timeout 5 rm -rf x`, with their options:
@@ -73,8 +74,8 @@ const WRAPPER_SPECS: Readonly<Record<string, WrapperSpec>> = {
 };
 export const WRAPPERS: ReadonlySet<string> = new Set(Object.keys(WRAPPER_SPECS));
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "coproc"]);
-/** The words that open and close a compound command, and those that may follow a complete one with no `;` (`if ((1)) then`, `fi done`). */
-const OPENERS = new Set(["{", "if", "while", "until", "for", "select", "case"]), CLOSERS = new Set(["}", "fi", "done", "esac"]);
+/** The words that open a compound command, each with the one that closes it, and those that may follow a complete one with no `;` (`if ((1)) then`, `fi done`). */
+const OPENERS = new Map([["{", "}"], ["if", "fi"], ["while", "done"], ["until", "done"], ["for", "done"], ["select", "done"], ["case", "esac"]]), CLOSERS = new Set(OPENERS.values());
 const FOLLOWERS = new Set([...CLOSERS, "then", "else", "elif", "do", "{"]);
 // `+=` appends, and is an assignment prefix as `=` is.
 export const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
@@ -113,12 +114,13 @@ function assignable(words: readonly string[]): boolean {
 export function lex(s: string, from: number, until?: ")", spans?: [number, number][]): { commands: Command[]; end: number; closed: boolean; complex: boolean; defines: boolean; unread: boolean } {
   const commands: Command[] = [], nested: Command[] = [];
   const pending: { delimiter: string; strip: boolean; expand: boolean; into: string[] }[] = [];
-  let words: string[] = [], heredocs: string[] = [], word: string | undefined, piped = false, closed = true, depth = 0, complex = false, defines = false, unread = false;
+  let words: string[] = [], heredocs: string[] = [], word: string | undefined, piped = false, pipeBefore = false, closed = true, depth = 0, complex = false, defines = false, unread = false;
   // Whether the word so far began quoted or escaped: a quoted `>` is data, so its word is marked LITERAL, and an unquoted
   // `<` or `>` after it starts a redirect of its own (`''>x`, `"2">x`).
   let literal = false;
-  // Groups and compound commands opened as a pipe's reader: every command in them may read that pipe, `( true; sh )` and `{ true; sh; }`.
-  const groups: boolean[] = [];
+  // The open groups and compound commands, each with the word that closes it and whether it is a pipe's reader: every command
+  // in such a one may read that pipe, `( true; sh )` and `{ true; sh; }`. `head` is true until its `do` or `then`, `loop` for a `for` or `select`.
+  const groups: { end: string; reads: boolean; head: boolean; loop: boolean }[] = [];
   // Depths at which a `case` is open: a `)` at that depth ends a pattern, it closes no substitution or subshell.
   // `head` is where its `case` word stands until its `in` is read; `from` is where the words of the pattern being read start.
   const cases: { depth: number; head: number; from?: number }[] = [];
@@ -136,11 +138,13 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   // The command around a `name=(...)` being read, whose elements are data, and the open parentheses of a `[[ x =~ (a|b) ]]`.
   let array: { words: string[]; word: string } | undefined, regex = 0;
   const atStart = () => words.every((item) => KEYWORDS.has(item));
-  const grouped = () => groups.includes(true);
+  const grouped = () => groups.some((group) => group.reads);
+  // Closes the innermost group that ends with `end`, and what was left open in it.
+  const close = (end: string) => { const at = groups.findLastIndex((group) => group.end === end); if (at >= 0) groups.length = at; };
   const quoting = () => { if (/^(?:\d*|&)$/.test(word ?? "")) literal = true; };
   const endWord = () => {
     if (word !== undefined) {
-      const bare = quoted ? undefined : word;
+      const bare = quoted ? undefined : word, behindHead = complete;
       // Behind a loop's name only those words do; behind the others any word but a redirect, though a shell refuses most.
       if (complete && (bare !== undefined && FOLLOWERS.has(bare) || (name !== words.length - 1 && (literal || !REDIRECT.test(word))))) { if (words.at(-1) === "]]" && !words.includes("[[")) whole ??= [...words]; const next = word, data = literal, marked = quoted; word = undefined; endCommand(false, true); word = next; literal = data; quoted = marked; }
       if (bare !== undefined && words.length > 1 && words.at(-2) === "coproc" && !array && (OPENERS.has(bare) || bare === "[[")) {
@@ -154,8 +158,15 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       const starts = plain && !pattern(), last = words.at(-1), named = name === words.length;
       complete = (named && last !== "function") || (bare === "]]" && test);
       if (starts && bare !== undefined) {
-        if (OPENERS.has(bare)) groups.push(piped);
-        if (CLOSERS.has(bare)) { groups.pop(); complete = bare !== "}"; }
+        const end = OPENERS.get(bare), group = groups.at(-1);
+        // The braces of `for ((;;)) { ...; }` and `for i in 1; { ...; }` are the loop's body, and in zsh those of `if [[ a ]] { ...; }`.
+        if (bare === "{" && group?.head && (behindHead || group.loop)) { group.end = "}"; group.head = false; }
+        else if (end) groups.push({ end, reads: piped, head: bare !== "{" && bare !== "case", loop: bare === "for" || bare === "select" });
+        // In zsh the braces of the branch before it have closed the `if`.
+        if (bare === "elif" && group?.end !== "fi") groups.push({ end: "fi", reads: piped, head: true, loop: false });
+        else if (bare === "elif") group!.head = true;
+        if (group && (bare === "do" || bare === "then")) group.head = false;
+        if (CLOSERS.has(bare)) { close(bare); complete = bare !== "}"; }
         if (/^(?:for|select|function)$/.test(bare)) name = words.length + 1;
         if (bare === "[[") test = true;
       }
@@ -171,11 +182,12 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     endWord();
     const empty = !words.length && !heredocs.length;
     if (!empty) {
-      commands.push({ words, heredocs, piped });
+      commands.push({ words, heredocs, piped, joined: pipeBefore });
     }
-    if (whole && !joined) { commands.push({ words: whole, heredocs, piped }); whole = undefined; }
+    if (whole && !joined) { commands.push({ words: whole, heredocs, piped, joined: pipeBefore }); whole = undefined; }
     // A line ending in `|` continues the pipeline on the next line.
     const continued = empty && piped;
+    pipeBefore = nextPiped || (empty && pipeBefore);
     words = []; heredocs = []; plain = true; complete = false; name = -1; piped = nextPiped || continued || grouped();
     const open = pattern();
     if (open) open.from = 0;
@@ -384,8 +396,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     // zsh's `>!` and `>&!` write over a file as `>|` does; `!` ends no word, so only the redirect word is checked here.
     else if (c === "!" && word !== undefined && !literal && /^(?:\d*|&)>>?&?$/.test(word)) word += c;
     else if (c === "|") { const pipe = s[i + 1] !== "|"; if (s[i + 1] === "|" || s[i + 1] === "&") i++; endCommand(pipe); }
-    else if (c === "(") { defines ||= word !== undefined || !atStart(); depth++; const reads: boolean = piped && !words.length && word === undefined; endCommand(); groups.push(reads); piped = piped || reads || grouped(); }
-    else if (c === ")") { depth = Math.max(0, depth - 1); endCommand(); groups.pop(); piped = grouped(); }
+    else if (c === "(") { defines ||= word !== undefined || !atStart(); depth++; const reads: boolean = piped && !words.length && word === undefined; endCommand(); groups.push({ end: ")", reads, head: false, loop: false }); piped = piped || reads || grouped(); }
+    else if (c === ")") { depth = Math.max(0, depth - 1); endCommand(); close(")"); piped = grouped(); }
     else if (c === ";" || c === "&") {
       const open = cases.at(-1), next = c === ";" && /[;&]/.test(s[i + 1] ?? "") && open?.depth === depth && open.head < 0;
       if (s[i + 1] === c) i++;
@@ -509,7 +521,7 @@ type Unwrapped = { command?: readonly string[]; scripts: string[]; writes: strin
  * may be an option or its value is computed (`timeout $opt 1 cmd`): the caller then checks every tail.
  */
 function unwrap(name: string, args: readonly string[]): Unwrapped | undefined {
-  const spec = WRAPPER_SPECS[name];
+  const spec = Object.hasOwn(WRAPPER_SPECS, name) ? WRAPPER_SPECS[name] : undefined;
   if (!spec) return undefined;
   const words = [...args], result: Unwrapped = { scripts: [], writes: [], chdir: [] }, assignments: string[] = [];
   let positional = spec.positional ?? 0, options = true, script = false;

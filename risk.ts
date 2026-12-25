@@ -461,15 +461,17 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
   // saved first (`curl -o a.sh x && sh a.sh`), or read through a substitution (`python3 <(curl x)`).
   // Only inspect text written to a file this command also runs. Match by basename across directory changes.
   const scripts = new Set(commands.map((item) => scriptFile(item.words)).filter((file) => file !== undefined).map((file) => baseName(normalized(file))));
-  let pipeline: Command[] = [], here = cwd;
+  // `chain` is the commands joined to this one by `|` alone: what a miscounted group adds to `pipeline` must hide no download.
+  let pipeline: Command[] = [], chain: Command[] = [], here = cwd;
   for (const item of commands) {
     if (!item.piped) pipeline = [];
+    if (!item.joined) chain = [];
     const runner = codeRunner(item.words);
     if (runner) {
       const fed = pipeline.some((other) => fetches(other.words));
       const file = scriptFile(item.words), sourcing = runner.program === "source" || runner.program === ".";
       const elsewhere = commands.some((other) => {
-        if (other === item || pipeline.includes(other) || !fetches(other.words) || discarded(other)) return false;
+        if (other === item || chain.includes(other) || !fetches(other.words) || discarded(other)) return false;
         if (!sourcing) return true;
         return file !== undefined && ((file.includes(SUBSTITUTED) && other.substituted)
           || downloadFiles(other.words).some((target) => baseName(normalized(target)) === baseName(normalized(file))));
@@ -485,6 +487,7 @@ function risks(text: string, cwd: Cwd, inherited = false): string[] {
       if ((fed && (readsCode(item.words) || saved)) || elsewhere) reasons.push(DOWNLOAD_INTO_SHELL);
     }
     pipeline.push(item);
+    chain.push(item);
     // Text an earlier `echo`/`printf` of the pipeline, or a `<(...)`, feeds in is input as a heredoc body is.
     const feeds = commands
       .filter((
