@@ -3118,7 +3118,8 @@ test("rules: allow runs what would be flagged before any model, only when every 
     assert.equal(await main("bash", { command: `${command} 2>&1 | tail -5 && timeout 9 git push -f` }), undefined);
     assert.deepEqual(judged, [], "no model was asked");
     const asks = async (text: string) => { judged.length = 0; await main("bash", { command: text }); return judged.length > 0; };
-    for (const text of [`${command}; git reset --hard`, "git push --force origin $(git reset --hard)", "git push -f origin $BRANCH", "bash -c 'git push -f'", "./git push -f; git push -f; /tmp/git push -f", "GIT_SSH_COMMAND=x git push -f", "git push -f > ~/.zshrc", "sudo ls", `cp x ${join(AGENT_DIR, "pi-guards.json")}`, `cp x ${project}/.pi/pi-guards.json`]) assert.equal(await asks(text), true, text);
+    for (const text of [`${command}; git reset --hard`, "git push --force origin $(git reset --hard)", "git push -f origin $BRANCH", "bash -c 'git push -f'", "./git push -f; git push -f; /tmp/git push -f", "GIT_SSH_COMMAND=x git push -f", "git push -f > ~/.zshrc", "sudo ls", `cp x ${project}/.pi/pi-guards.json`]) assert.equal(await asks(text), true, text);
+    assert.equal((await main("bash", { command: `cp x ${join(AGENT_DIR, "pi-guards.json")}` }))?.block, true);
   });
 });
 
@@ -3135,7 +3136,8 @@ test("rules: paths match where they lead, for file tools and for files a command
     await writeFile(join(elsewhere, "b"), "x");
     assert.equal(await main("edit", { path: join(elsewhere, "b") }), undefined);
     assert.deepEqual(judged, []);
-    for (const path of [join(AGENT_DIR, "pi-guards.json"), ".pi/pi-guards.json", "/etc/hosts"]) { judged.length = 0; await main("edit", { path }); assert.equal(judged.length, 1, path); }
+    for (const path of [".pi/pi-guards.json", "/etc/hosts"]) { judged.length = 0; await main("edit", { path }); assert.equal(judged.length, 1, path); }
+    assert.equal((await main("edit", { path: join(AGENT_DIR, "pi-guards.json") }))?.block, true);
   });
 });
 
@@ -3163,7 +3165,8 @@ test("rules: a project's allow holds only while the user accepted exactly these 
     assert.deepEqual(await saved(), { ...before, acceptedAllow: { [realpathSync(project)]: allow } });
     assert.equal((await main("bash", { command: "make deploy" }))?.block, true);
     // No more than a user's own allow.
-    for (const [tool, input] of [["edit", { path: user }], ["edit", { path: own }], ["edit", { path: join(AGENT_DIR, "trust.json") }], ["bash", { command: "git push -f; sudo ls" }], ["bash", { command: "echo x > " + user }]] as const) { judged.length = 0; await main(tool, input); assert.deepEqual(judged, ["model"], JSON.stringify(input)); }
+    for (const [tool, input] of [["edit", { path: own }], ["bash", { command: "git push -f; sudo ls" }]] as const) { judged.length = 0; await main(tool, input); assert.deepEqual(judged, ["model"], JSON.stringify(input)); }
+    for (const [tool, input] of [["edit", { path: user }], ["edit", { path: join(AGENT_DIR, "trust.json") }], ["bash", { command: "echo x > " + user }]] as const) { judged.length = 0; assert.equal((await main(tool, input))?.block, true); assert.deepEqual(judged, [], JSON.stringify(input)); }
     assert.equal((await main("bash", { command: "npm publish" }))?.block, true, "the user's ask");
     await reload("reload", true);
     assert.equal(await holds(), true);
@@ -3677,7 +3680,7 @@ test("a worker whose task is too far back to be read has its judge told that wor
 });
 
 test("a rules file named alone in a directory that is not known asks; the same name in a known folder does not", () => {
-  for (const command of ['cd "$d" && echo x > pi-guards.json', 'cd "$d" && rm ./pi-guards.json', 'cd "$d"; cp x pi-guards.json', "cd - && mv x pi-guards.json", 'cd "$d" && git checkout evil -- pi-guards.json', 'cd "$d" && sed -i s/a/b/ pi-guards.json']) assert.equal(riskOf(command, "/w"), "changing VCS metadata or agent config", command);
+  for (const command of ['cd "$d" && echo x > pi-guards.json', 'cd "$d" && rm ./pi-guards.json', 'cd "$d"; cp x pi-guards.json', "cd - && mv x pi-guards.json", 'cd "$d" && git checkout evil -- pi-guards.json', 'cd "$d" && sed -i s/a/b/ pi-guards.json']) assert.equal(riskOf(command, "/w"), command.includes("git") ? "changing VCS metadata or agent config" : "changing your permission rules or trusted folders", command);
   for (const command of ["echo x > pi-guards.json", "cd docs && echo x > pi-guards.json", 'cd "$d" && echo x > guards.json', 'cd "$d" && cat pi-guards.json', 'cd "$d" && echo x > docs/pi-guards.json']) assert.equal(riskOf(command, "/w"), undefined, command);
 });
 
@@ -3761,8 +3764,8 @@ test("rules: a rules file is protected by its path and by the file it leads to, 
       const paths = [".pi/pi-guards.json", "./src/../.pi/pi-guards.json", policy, "dir/policy.json", "../elsewhere/policy.json", "dir/hard.json", user, own, "own.json", join(AGENT_DIR, "trust.json"), "trusted.json"];
       for (const path of paths) for (const [tool, input] of [["edit", { path }], ["write", { path }], ["bash", { command: "echo x > " + path }], ["bash", { command: "rm " + path }], ["bash", { command: "cp a " + path }], ["bash", { command: "sed -i s/a/b/ " + path }]] as const) {
         judged.length = 0;
-        await main(tool, input);
-        assert.ok(judged.length > 0, tool + JSON.stringify(input));
+        const result = await main(tool, input), granting = paths.indexOf(path) >= 6;
+        assert.deepEqual([result?.block === true, judged.length > 0], granting ? [true, false] : [false, true], tool + JSON.stringify(input));
       }
       judged.length = 0;
       await worker("edit", { path: policy });
@@ -3771,6 +3774,42 @@ test("rules: a rules file is protected by its path and by the file it leads to, 
       assert.equal(await main("edit", { path: join(elsewhere, "other.json") }), undefined);
       assert.deepEqual(judged, []);
     } finally { await rm(user); await writeFile(user, text); }
+  });
+});
+
+test("only a person answers a change to the files that grant permission: no rule, decision model or judge, in both gates", async () => {
+  const GRANTS = "changing your permission rules or trusted folders", user = join(AGENT_DIR, "pi-guards.json"), trust = join(AGENT_DIR, "trust.json");
+  await withRules({ user: { allow: ["Edit(//**)", "Bash(*)"] } }, async ({ main, worker, judged, prompts, answers, project, elsewhere, reload }) => {
+    await reload("reload", true);
+    await symlink(AGENT_DIR, join(project, "dir"));
+    await symlink(user, join(project, "way.json"));
+    await link(trust, join(project, "hard.json"));
+    await mkdir(join(project, "evil"));
+    const edits = [user, user + ".lock", trust, "way.json", "dir/trust.json", "hard.json", ...(process.platform === "darwin" ? [join(AGENT_DIR, "PI-GUARDS.JSON")] : [])].map((path) => ["edit", { path }] as const);
+    const commands = ["echo x > " + trust, "rm " + user + ".lock", "cp a dir/trust.json", "cp evil/trust.json dir/", "cp -r evil/. dir", "cp * dir", "sed -i s/a/b/ way.json", "tee hard.json < a", "tar xf a.tar -C dir", "rm dir/*.json", "rm dir/{trust,x}.json", "rm -rf " + AGENT_DIR, "mv dir/trust.json x", "cd dir && echo x > trust.json", "echo x > dir/$name", "bash -c 'echo x > dir/trust.json'",
+      "find dir/ -name 'trust*' -delete", "git -C dir checkout x -- trust.json", "git push -f; echo x > " + trust].map((command) => ["bash", { command }] as const);
+    for (const [tool, input] of [...edits, ...commands]) {
+      judged.length = 0;
+      assert.match((await main(tool, input))?.reason ?? "", new RegExp("without a UI.*" + GRANTS), JSON.stringify(input));
+      assert.deepEqual(judged, [], JSON.stringify(input));
+    }
+    for (const [tool, input] of [edits[0], commands[0], commands[3]]) {
+      const { ran, parked } = await worker(tool, input);
+      assert.deepEqual([ran, parked?.reason, parked?.advice, judged], [false, GRANTS, undefined, []], JSON.stringify(input));
+    }
+    // A graver reason names the call, and still no model may clear it.
+    for (const command of ["sudo cp a " + trust, "echo x > " + trust + "; sudo ls"]) {
+      assert.equal((await main("bash", { command }))?.block, true, command);
+      const { ran, parked } = await worker("bash", { command });
+      assert.deepEqual([ran, parked?.reason, judged], [false, "privilege escalation", []], command);
+    }
+    // The answer holds for this exact call, and no option saves it as a rule.
+    answers.push("Allow");
+    assert.equal(await main("bash", { command: "echo x > " + trust }, true), undefined);
+    assert.ok(!prompts.at(-1)!.some((option) => /Always allow|whatever the arguments/.test(option)));
+    // The project's own rules, other files beside these and reads go as before.
+    for (const [tool, input] of [["edit", { path: ".pi/pi-guards.json" }], ["bash", { command: "echo x > .pi/pi-guards.json" }]] as const) { judged.length = 0; assert.equal(await main(tool, input), undefined); assert.deepEqual(judged, ["model"], JSON.stringify(input)); }
+    for (const command of ["cp notes.txt dir/", "cp *.md dir/", "rm dir/*.jsonl", "cat " + trust, "cp " + user + " " + join(elsewhere, "b"), "chmod 755 dir", "echo x > trust.json", "find dir/ -name '*.log' -delete"]) assert.ok(!reasonsOf(command, project).includes(GRANTS), command);
   });
 });
 

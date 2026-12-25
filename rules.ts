@@ -8,8 +8,8 @@ import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-path
 import { carriesCredential } from "./calibration.ts";
 import { callOf, mcpServerOf } from "./calls.ts";
 import { GIT_VALUED, codeRunner, downloadFiles, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
-import { CONFIG_FILE, FILE_CHANGERS, FOLDS, TRUST_FILE, type Cwd, type Run, changesRules, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
-import { ALWAYS_ASK, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
+import { CONFIG_FILE, FILE_CHANGERS, FOLDS, type Cwd, type Run, changesRules, grantingFiles, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
+import { ALWAYS_ASK, GRANTS, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
 import { ASSIGNMENT, LITERAL, XARGS_INPUT, baseName, computed, peel, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
 import { runsOf } from "./risk.ts";
 import { settingsFile, updateConfig } from "./settings.ts";
@@ -143,7 +143,8 @@ export function loadRules(project: string, agentDir = getAgentDir(), trusted = f
   // Pi run in the home directory may name one file twice; the user's own reading of it stands.
   const file = join(project, CONFIG_DIR_NAME, CONFIG_FILE);
   if (resolve(file) !== resolve(agentDir, CONFIG_FILE)) load(file, false);
-  rulesFiles.paths = [join(agentDir, CONFIG_FILE), join(agentDir, TRUST_FILE), file];
+  rulesFiles.user = grantingFiles(agentDir);
+  rulesFiles.project = [file];
   const held = trusted && offered.length > 0 && isAccepted();
   if (held) lists.allow.push(...offered);
   loadSaved();
@@ -253,7 +254,7 @@ function readings(words: readonly string[]): string[] | undefined {
 }
 
 /** Reasons no bash rule clears: a person's alone, text that cannot be fully read, code the command does not show, and changes to config that steers later runs, the rules files among them. */
-const NEVER: ReadonlySet<string> = new Set([...ALWAYS_ASK, TOO_COMPLEX, UNREAD_INDEX, HIDDEN_IN_EXPANSION, VARIABLE_RUNS_CODE, TEXT_INTO_SHELL, HOME_CONFIG, INLINE_CODE, METADATA_REASON]);
+const NEVER: ReadonlySet<string> = new Set([...ALWAYS_ASK, TOO_COMPLEX, UNREAD_INDEX, HIDDEN_IN_EXPANSION, VARIABLE_RUNS_CODE, TEXT_INTO_SHELL, HOME_CONFIG, INLINE_CODE, METADATA_REASON, GRANTS]);
 
 /** What an allow may let through: a sensitive file read, a path written, and the directories a command may run in. */
 type Reach = { reads(path: string, run: Run): boolean; writes(path: string, run: Run): boolean; inside(cwd: Cwd): boolean };

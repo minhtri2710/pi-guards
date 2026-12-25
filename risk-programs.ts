@@ -608,14 +608,17 @@ export function copyOperands(name: string, args: readonly string[]) {
   }
   return kept;
 }
+/** The options of each copying program that leave its sources' names, and a directory it copies into, as they are. */
+const KEEPING: Readonly<Record<string, RegExp>> = { cp: /^(?:-[RrapfinvLHPcX]+|--verbose)$/, mv: /^(?:-[finv]+|--verbose)$/, ln: /^-[sfiv]+$/, rsync: /^(?:-[avzrlptgoDPhnu]+|--(?:progress|dry-run|verbose))$/ };
 /**
  * The files `words` writes: its redirects wherever they stand, tee's files, a copy's or link's destination (and the
  * source's name inside it, as `cp .zshrc ~` writes), `sed -i`'s files, a download's output; and the directories it
  * writes into (`tar -C`, `unzip -d`, `cp -t`). `into` is the destination of a plain cp or mv: where it is a directory,
  * only the named files inside it are written. A source given by its content (`s/`, `.`), a home (`~`), a glob or an option not listed
- * here may write other names, so there it is absent.
+ * here may write other names, so there it is absent. `keeps` is the destination, when a directory, of any copy that writes only entries named
+ * like its sources, a glob's among them.
  */
-export function writtenBy(words: readonly string[]): { files: string[]; dirs: string[]; into?: string } {
+export function writtenBy(words: readonly string[]): { files: string[]; dirs: string[]; into?: string; keeps?: string } {
   const name = programOf(words), args = unredirected(words.slice(start(words) + 1));
   const operands = args.filter((arg) => !arg.startsWith("-") && !REDIRECT.test(arg));
   const files = words.flatMap((word, index) => { const output = OUTPUT.exec(word); return output ? [output[1] || (words[index + 1] ?? "")] : []; });
@@ -626,13 +629,14 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
   const tarReads = /^(?:bsd|g)?tar$/.test(name) && (/[ct]/.test(tarModes(args)) || args.some((arg) => names(arg, "--create", "--list"))) && !tarExtracts(args);
   const file = Object.hasOwn(WRITER_FILES, name) ? WRITER_FILES[name] : undefined, dir = !tarReads && Object.hasOwn(WRITER_DIRS, name) ? WRITER_DIRS[name] : undefined;
   const dirs = dir ? optionValues(args, ...dir) : [];
-  let into: string | undefined;
+  let into: string | undefined, keeps: string | undefined;
   if (/^(?:cp|mv|ln|install|rsync)$/.test(name)) {
     if (dirs.length > 0 && name !== "rsync") {
       for (const to of dirs) for (const from of copied) files.push(`${to.replace(/\/+$/, "")}/${baseName(from.replace(/\/+$/, ""))}`);
     } else if (copied.length > 1) {
       const to = copied.at(-1)!;
       if (/^(?:cp|mv)$/.test(name) && args.every((arg) => !arg.startsWith("-") || /^-[RrapfinvLHPcX]+$/.test(arg)) && copied.slice(0, -1).every((from) => !computed(from) && !/(?:^|\/)\.{0,2}$|^~[^/]*$/.test(from))) into = to;
+      if (Object.hasOwn(KEEPING, name) && args.every((arg) => !arg.startsWith("-") || KEEPING[name].test(arg)) && copied.slice(0, -1).every((from) => !/[$`{]|(?:^|\/)\.{0,2}$|^~[^/]*$/.test(from))) keeps = to;
       files.push(to, ...copied.slice(0, -1).map((from) => `${to}/${baseName(from.replace(/\/+$/, ""))}`));
     }
   }
@@ -647,7 +651,7 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
     files.push(
       ...optionValues(/^[a-zA-Z]+$/.test(args[0] ?? "") ? ["-" + args[0], ...args.slice(1)] : args, "f", ["--file"]).filter((
         target) => target !== "-"));
-  return { files, dirs, ...(into === undefined ? {} : { into }) };
+  return { files, dirs, ...(into === undefined ? {} : { into }), ...(keeps === undefined ? {} : { keeps }) };
 }
 /** Options by their short letters and long names, as optionValues reads them. */
 type Options = readonly [string, readonly string[]];

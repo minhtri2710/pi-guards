@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
-import { DISK_SYSTEM, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
+import { DISK_SYSTEM, GRANTS, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, optionValues, peel, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected } from "./risk-shell.ts";
-import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, changesRules, check, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
+import { BUDGET, type Cwd, FILE_CHANGERS, FOLDS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
   writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   DELETING_STDIN,
@@ -241,9 +241,10 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
     exportsEnv(name, args))
     reasons.push(VARIABLE_RUNS_CODE);
   const operands = args.filter((arg) => !arg.startsWith("-") && !REDIRECT.test(arg));
-  const { files, dirs, into } = writtenBy(words);
+  const { files, dirs, into, keeps } = writtenBy(words);
   // A copy into a directory leaves the directory itself as it is.
-  reasons.push(...files.flatMap((target) => writeRisks(target, cwd).filter((reason) => reason !== OUTSIDE || target !== into || !isDirectory(target, cwd))));
+  const stays = (target: string, to: string | undefined) => target === to && isDirectory(target, cwd);
+  reasons.push(...files.flatMap((target) => writeRisks(target, cwd).filter((reason) => !(reason === OUTSIDE && stays(target, into)) && !(reason === GRANTS && stays(target, keeps)))));
   if (name === "shred" && operands.some((arg) => writesDevice(arg, cwd))) reasons.push(DISK_SYSTEM);
   // Extracting into a directory may write any file there: home itself counts as its config.
   // macOS paths compare without case, as everywhere else in this file.
@@ -264,8 +265,8 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   reasons.push(...dirs.flatMap((dir) => writesProtected(dir, cwd)));
   // Removing ssh keys or a shell's startup file changes what later programs do as much as writing one.
   if (FILE_CHANGERS.test(name) && operands.some((target) => writesHome(target, cwd))) reasons.push(HOME_CONFIG);
-  // Every operand: a mode or owner word (`755`, `u+x`, `root:wheel`) names no protected path, and `chmod -x f` or `--reference` leave the files first.
-  if (FILE_CHANGERS.test(name)) reasons.push(...operands.flatMap((target) => writesProtected(target, cwd)));
+  // A folder's mode or owner is not what its files say. Every operand: a mode or owner word (`755`, `u+x`, `root:wheel`) names no protected path, and `chmod -x f` or `--reference` leave the files first.
+  if (FILE_CHANGERS.test(name)) reasons.push(...operands.flatMap((target) => writesProtected(target, cwd).filter((reason) => reason !== GRANTS || !(stays(target, keeps) || (/^ch/.test(name) && isDirectory(target, cwd))))));
   // What `rm` removes and `mv` takes away is gone from where it was, as a write over it would be.
   const mvSources = name === "mv" ? (optionValues(args, "t", ["--target-directory"]).length > 0 ? copyOperands("mv", args) : copyOperands("mv", args).slice(0, -1)) : [];
   if ((name === "mv" ? mvSources : /^(?:rm|rmdir|unlink|truncate|shred)$/.test(name) ? operands : []).some((target) => writesOutside(target, cwd))) reasons.push(OUTSIDE);
@@ -277,6 +278,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   else if (name === "git") {
     reasons.push(...gitRisk(args, cwd));
     if (gitWrites(args).some((path) => changesRules(path, cwd))) reasons.push(METADATA_REASON);
+    if (gitWrites(args).some((path) => grants(path, cwd))) reasons.push(GRANTS);
   }
   if (/^(?:psql|mysql|mariadb|sqlite3|redis-cli)$/.test(name) && heredocs.some((body) => DELETING_STDIN.test(body))) reasons.push("deleting data");
   if (/^mongo(?:sh)?$/.test(name) && [...args, ...heredocs].some((body) => /\.\s*(?:dropDatabase|drop|deleteMany)\s*\(/.test(body))) reasons.push("deleting data");
@@ -348,6 +350,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
     const expression = args.findIndex((arg) => /^[-!(]/.test(arg) && !/^-[HLP]$/.test(arg));
     const starts = (expression < 0 ? args : args.slice(0, expression)).filter((arg) => !/^-[HLP]$/.test(arg));
     if (args.includes("-delete")) noteDeletion(starts.length > 0 ? starts : ["."], cwd);
+    if (args.includes("-delete") && starts.some((target) => grants(target, cwd, args.filter((_, index) => /^-i?name$/.test(args[index - 1] ?? ""))))) reasons.push(GRANTS);
     if (args.includes("-delete") && !(starts.length > 0 && starts.every((target) => inWorkspace(target, cwd)))) reasons.push("recursive or forced rm");
     // `{}` becomes each path found, so the command acts on paths nobody listed, as a substitution's output does.
     for (let index = 0; index < args.length; index++)
@@ -363,7 +366,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
       )); }
   }
   // What these run is already a person's to answer; it is walked for the permission rules, which may forbid it.
-  if (/^(?:sudo|doas|pkexec|run0)$/.test(name)) for (let index = 0; index < args.length; index++) reasons.push(...commandRisks(args.slice(index), [], false, [...cwd, ""]).filter((reason) => reason === SENSITIVE_READ));
+  if (/^(?:sudo|doas|pkexec|run0)$/.test(name)) for (let index = 0; index < args.length; index++) reasons.push(...commandRisks(args.slice(index), [], false, [...cwd, ""]).filter((reason) => reason === SENSITIVE_READ || reason === GRANTS));
   const interpreter = interpreterOf(name);
   // Code on the command line, in a heredoc or from the input, or a script nobody can read first (`<(...)`, a found path).
   // Only the interpreter's own options hand it code; words after the script are the script's (`python3 a.py -c x`).

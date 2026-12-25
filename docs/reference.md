@@ -95,6 +95,7 @@ This covers Pi's `edit` and `write` tools.
 | A new file elsewhere | Runs, unless it or its folder is hidden |
 | An existing file elsewhere | Asks |
 | `.git`, `.jj`, `.hg`, or Pi's own settings (`.pi`, `~/.pi/agent`) | Asks |
+| The files that [grant permission](#files-that-grant-permission) | Asks you, never a model |
 | A project file in a worker's worktree, under `.pi/worktrees` | Runs |
 | A hidden file or folder in your home folder | Asks |
 | A system folder such as `/etc`, or a macOS startup item | Asks, also with an `allow` rule |
@@ -150,7 +151,7 @@ Workers have no "for this session" choices.
 
 ## Who answers first
 
-[Your own rules](#your-own-rules) come first. A worker's [MCP call](#mcp-calls), the read of a [sensitive file](#sensitive-files), and a command behind an array index that pi-guards cannot surely read (`a[1|0]=x cmd`, or one with a blank: `a[ 0 ]=x cmd`) then go straight to you, since no model should see what may be a secret read. Every other flagged call goes through these steps:
+[Your own rules](#your-own-rules) come first. A worker's [MCP call](#mcp-calls), the read of a [sensitive file](#sensitive-files), a change to a [file that grants permission](#files-that-grant-permission), and a command behind an array index that pi-guards cannot surely read (`a[1|0]=x cmd`, or one with a blank: `a[ 0 ]=x cmd`) then go straight to you, since no model should see what may be a secret read, or let an agent give itself rights. Every other flagged call goes through these steps:
 
 1. **The decision model** may clear a routine call. It is off unless you turn it on, with `/guards decision on` for TypeSafe's Jev (it needs `TYPESAFE_API_KEY`). It clears a call only when it is sure that the call is routine and that no entry of your [lists](#what-the-judge-goes-by) fits. It never blocks, and it does not see flagged pushes, publishing, deploys, changes to `.git` or Pi's settings, [the gravest reasons](#the-gravest-reasons), or a command that pi-guards could not read: hidden in an expansion, given as text to a shell, too complex, or run with a variable that runs code.
 2. **The judge**, a chat model, reads the call, what you said and the lists. It allows the call, asks you, or blocks it. The default is `claude-code/claude-sonnet-5-6`.
@@ -236,6 +237,17 @@ No `allow` rule clears these and the decision model does not see them. The judge
 - piping a download into a shell
 - sending secrets to another machine
 
+## Files that grant permission
+
+Only you answer a change to these files, in your main session and for workers. No model sees the call and no `allow` rule clears it:
+
+- your own `~/.pi/agent/pi-guards.json`, and `pi-guards.json.lock` beside it, which exists while it is saved
+- Pi's list of trusted folders, `~/.pi/agent/trust.json`
+
+This covers `edit` and `write`, and shell commands that visibly change them: `echo x >`, `cp`, `rm`, `sed -i`, `find -delete`, a git command that names them, also through a link, a wildcard or another spelling. A command that replaces or removes their folder, or may write any name into it (`tar -C ~/.pi/agent`), counts too. A copy into the folder counts by the names it copies. A script that writes them without naming them, such as `node -e` with a computed path, is not seen, and neither is a link that the same command makes first.
+
+Without the interactive screen your main session's call is blocked, and a worker's waits. A project's own `.pi/pi-guards.json` goes to the judge, as other project settings do. `/guards` and **Always allow** save as before.
+
 ## MCP calls
 
 Only you answer a worker's MCP call. No model sees or clears it. An `allow` in [your own rules](#your-own-rules) can answer it for good, for a server from your own `mcp.json`.
@@ -307,7 +319,7 @@ The rules are written as in [Claude Code](https://code.claude.com/docs/en/permis
 - the read of a [sensitive file](#sensitive-files), unless a `Read` rule allows it. A `Bash` rule is not enough
 - a shell command that changes a home config file, Pi's project settings or `.git`. Use an `Edit` rule for those files
 - a change to a `pi-guards.json` that holds rules, also through a link, in the file it links to, or by a git command that names it or its folder. A git command for the whole tree is not seen as such a change: `git checkout branch`, `git checkout -f`, `git reset --hard` and `git clean` may remove or replace the file
-- a change to Pi's `trust.json`, in the same ways. A script that writes it, such as `node -e` with a computed path, is not seen as such a change
+- a change to a [file that grants permission](#files-that-grant-permission)
 - a call to an MCP server that a project defines or replaces
 - a command whose steering file another command in the same call visibly changes: `echo x > .npmrc && npm publish`, or a new `Makefile` before `make deploy`. This covers a list of known files per program (`package.json`, `Dockerfile`, `*.tf` and similar), `.env` files, the files the command names, and the script it runs
 

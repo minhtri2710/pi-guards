@@ -4,7 +4,7 @@ import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
-import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SENSITIVE_READ, SYSTEM_FILE, TOO_COMPLEX, strongest } from "./risk-reasons.ts";
+import { DISK_SYSTEM, EDIT_HIDDEN, EDIT_OUTSIDE, GRANTS, HOME_CONFIG, IMAGE_OUTSIDE, METADATA_REASON, OUTSIDE, SENSITIVE_READ, SYSTEM_FILE, TOO_COMPLEX, strongest } from "./risk-reasons.ts";
 import { XARGS_INPUT, computed } from "./risk-shell.ts";
 
 /**
@@ -67,7 +67,7 @@ export function writesProtected(written: string, cwd: Cwd): string[] {
   if (target.includes(XARGS_INPUT)) return [];
   const named = /^\//.test(target) ? [target] : cwd.map((dir) => dir ? resolve(dir, target) : target);
   const paths = [...named, ...linked(written, cwd)];
-  const reasons: string[] = [];
+  const reasons: string[] = paths.some(changesGrants) || (cwd.includes("") && sameFile(target, CONFIG_FILE)) ? [GRANTS] : [];
   // Only the part the command names: a project that lives under a dot directory is not metadata itself.
   // A relative target after `cd .git` is named by the directory it resolves to; the workspace itself is no metadata.
   if (namesMetadata(target) || mayNameRules(target, cwd) || paths.some((path) => isRulesFile(path) || namesMetadata(within(check.workspace, path) ? path.slice(check.workspace.length) : path))) reasons.push(METADATA_REASON);
@@ -268,20 +268,44 @@ const namesMetadata = (path: string) => path.replace(WORKTREE, "$1").split("/").
 /** The settings file of pi-guards, in Pi's agent directory and in a project's `.pi`. */
 export const CONFIG_FILE = "pi-guards.json";
 /** Pi's list of the folders the user trusts, in its agent directory. */
-export const TRUST_FILE = "trust.json";
-/** The rules files in use, as loadRules names them, and Pi's trust file: any may be a link to a file of another name. */
-export const rulesFiles = processState("pi-guards.rules-files", () => ({ paths: [join(getAgentDir(), CONFIG_FILE), join(getAgentDir(), TRUST_FILE)] }));
+const TRUST_FILE = "trust.json";
+/** What grants permission in Pi's agent directory `dir`: the user's own rules, the lock around their saves and the trusted folders. */
+export const grantingFiles = (dir: string) => [join(dir, CONFIG_FILE), join(dir, `${CONFIG_FILE}.lock`), join(dir, TRUST_FILE)];
+/** The files that grant permission and the project's rules file, as loadRules names them: any may be a link to a file of another name. */
+export const rulesFiles = processState("pi-guards.rules-files", () => ({ user: grantingFiles(getAgentDir()), project: [] as string[] }));
 const sameInode = (a: string, b: string) => { try { const one = statSync(a), other = statSync(b); return one.dev === other.dev && one.ino === other.ino; } catch { return false; } };
+const isOneOf = (files: readonly string[], path: string) => files.some((file) => [file, ...realRoots(file)].some((other) => sameFile(other, path)) || sameInode(file, path));
 /** Whether `path` is a file the guards read their rules from, wherever the workspace is: by its name, or as the file one in use leads to. */
 export const isRulesFile = (path: string) => (sameFile(basename(path), CONFIG_FILE)
   && (sameFile(basename(dirname(path)), CONFIG_DIR_NAME) || [getAgentDir(), ...realRoots(getAgentDir())].some((dir) => sameFile(dirname(path), dir))))
-  || rulesFiles.paths.some((file) => [file, ...realRoots(file)].some((other) => sameFile(other, path)) || sameInode(file, path));
-/** Whether the folder `path` holds a rules file in use, which a change to all of it replaces. */
-const holdsRules = (path: string) => rulesFiles.paths.some((file) => existsSync(file) && [file, ...realRoots(file)].some((other) => withinFolded(path, other)));
+  || isOneOf([...rulesFiles.user, ...rulesFiles.project], path);
+/** Whether the folder `path` holds one of `files`, which a change to all of it replaces. */
+const holds = (files: readonly string[], path: string) => files.some((file) => existsSync(file) && [file, ...realRoots(file)].some((other) => withinFolded(path, other)));
+/** `path` and every folder above it. */
+const upward = (path: string): string[] => dirname(path) === path ? [path] : [path, ...upward(dirname(path))];
+/** Whether the pattern `path` may name `file`, told by what stands before its first wildcard and after its last. A leading wildcard names no hidden file. */
+function mayName(path: string, file: string): boolean {
+  const [name, head, tail] = [file, path.slice(0, path.search(/[*?[{]/)), /[^*?[\]{}]*$/.exec(path)![0]].map((text) => FOLDS ? text.toLowerCase() : text);
+  return name.startsWith(head) && name.endsWith(tail) && name.length >= head.length + tail.length
+    && !(head.endsWith("/") && name[head.length] === "." && path[head.length] !== "{")
+    && (/\*\*|\{/.test(path) || path.split("/").length === name.split("/").length);
+}
+/**
+ * Whether a change to `path`, with all it holds, may change a file that grants permission. What a variable names counts in the
+ * agent directory alone, and a folder above home does not: a change to all of that has its own reasons.
+ */
+const changesGrants = (path: string) => isOneOf(rulesFiles.user, path)
+  || (holds(rulesFiles.user, path) && !homeRoots().some((home) => !withinFolded(home, path) && withinFolded(path, home)))
+  || (computed(path) && rulesFiles.user.flatMap((file) => [file, ...realRoots(file)]).some((file) => /[$`]/.test(path)
+    ? withinFolded(dirname(file), dirname(path.slice(0, path.search(/[$`]/)) + "x")) && !/[*?[{]/.test(dirname(path))
+    : upward(file).some((name) => mayName(path, name))));
+/** Whether a change to `written` may change a file that grants permission; with `names`, only what fits one of them is changed there. */
+export const grants = (written: string, cwd: Cwd, names: readonly string[] = []) => places(written, cwd).spelled.some(changesGrants)
+  && (!names.length || names.some((name) => rulesFiles.user.some((file) => changesGrants(join(dirname(file), name)))));
 /** Whether `target` may be a rules file in a directory that is not known: by its name, alone or in Pi's config folder. */
 const mayNameRules = (target: string, cwd: Cwd) => cwd.includes("") && (sameFile(target, CONFIG_FILE) || isRulesFile(target));
 /** Whether a change to all of `written` may change a rules file. */
-export const changesRules = (written: string, cwd: Cwd) => places(written, cwd).spelled.some((path) => isRulesFile(path) || holdsRules(path)) || mayNameRules(normalized(written), cwd);
+export const changesRules = (written: string, cwd: Cwd) => places(written, cwd).spelled.some((path) => isRulesFile(path) || holds([...rulesFiles.user, ...rulesFiles.project], path)) || mayNameRules(normalized(written), cwd);
 const STARTUP_ITEM = new RegExp("^(?:LaunchAgents|LaunchDaemons|StartupItems)$", FOLDS ? "i" : "");
 export const withinFolded = (parent: string, child: string) => FOLDS ? within(parent.toLowerCase(), child.toLowerCase()) : within(parent, child);
 // /var/folders holds each user's temp and cache directories, not system files.
@@ -335,7 +359,8 @@ export function fileRisk(tool: string, path: string, directory?: string): string
   const base = resolve(directory ?? process.cwd());
   let paths: string[];
   try { paths = tool === "write" ? [writtenPath(path, base)] : readPaths(path, base); } catch { return TOO_COMPLEX; }
-  return strongest(paths.flatMap((path) => placeRisk(tool, path, base) ?? []));
+  const found = paths.flatMap((path) => placeRisk(tool, path, base) ?? []);
+  return found.includes(GRANTS) ? GRANTS : strongest(found);
 }
 /** fileRisk for one absolute path the tool may open. */
 function placeRisk(tool: string, path: string, directory: string): string | undefined {
@@ -347,6 +372,7 @@ function placeRisk(tool: string, path: string, directory: string): string | unde
     file = real(path);
     home = process.env.HOME ? real(process.env.HOME) : undefined;
   } catch { return TOO_COMPLEX; }
+  if (isOneOf(rulesFiles.user, file)) return GRANTS;
   // The always-ask system and startup files first: `/etc/.git/config` is a system file before it is metadata.
   if (home && withinFolded(join(home, "Library"), file) && STARTUP_ITEM.test(file.slice(home.length + 1).split(sep)[1] ?? "")) return SYSTEM_FILE;
   // Before the workspace: Pi running in /etc makes no system file the task's own.
