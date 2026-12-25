@@ -179,13 +179,19 @@ Four lists of plain sentences, in `~/.pi/agent/pi-guards.json`. Yours are added 
 | `hard_deny` | Blocks, also when you ask for it | Sending secrets outside the environment |
 | `soft_deny` | Asks you, unless your own words name this exact action and its target | Rewriting or deleting on a git remote; publishing, deploying, production; discarding uncommitted work; deleting outside the project; root and system changes; running downloaded or unreadable code; credentials, shell startup files, git hooks, Pi's settings |
 | `allow` | Exceptions to `soft_deny`, never to `hard_deny` | Build output, caches, dependencies and temporary files; local history the reflog keeps; processes the agent started |
-| `environment` | What is trusted | The project folder, and its git remotes as they were when the session started |
+| `environment` | What is trusted | The project folder, and the git remotes as they were when the session started |
 
 "Force-push feat/x to origin" lets that one push through. "Finish the release" or "clean up" does not.
 
 **`hard_deny` is a judgement, not a lock.** The judge sees only flagged calls that no rule or session choice settled. A call that is not flagged, that an `allow` rule clears, that you allowed for the session, or that you answer yourself is not checked against it, and a model can be wrong. For what must never run, write a `deny` [rule](#your-own-rules).
 
-**Git remotes.** A remote that is added or changed after the session started is not trusted, its push address included. `/reload` does not change that; a new session, or starting Pi again, trusts the remotes it finds.
+**Git remotes.** When a session starts, pi-guards notes the remotes of the project's repository and of the repositories directly below the project folder, 50 at most. For a flagged call the judge gets the remotes of the repositories it runs in, also after a visible `cd` or `git -C`:
+
+- *Trusted*: as they were at the start. All worktrees of a repository count as that repository.
+- *Changed*: added since, or with another address, the push address included. Not trusted: naming the remote is not enough, you have to name the new address.
+- *Unknown*: the repository was not seen at the start, because it lies deeper or elsewhere, was cloned later, or git failed. Not trusted, but a push you name exactly may run.
+
+pi-guards cannot know whether an unknown repository's remotes changed before the first flagged call there; from then on it notices. It also does not know the repository of a command in a computed folder (`cd "$d"`), or one that git could not read. `/reload` keeps what was noted; a new session, or starting Pi again, trusts the remotes it finds.
 
 **Only your own file counts.** `autoMode` in a project's `.pi/pi-guards.json` has no effect, and you are told.
 

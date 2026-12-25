@@ -20,6 +20,7 @@ import {
   exportsEnv,
   fetches,
   fetchesRemote,
+  gitCall,
   gitShellValues,
   hostMountPattern,
   inputIsData,
@@ -572,6 +573,14 @@ export function reasonsOf(command: string, directory?: string): string[] {
 export function runsOf(command: string, directory?: string): { runs: readonly Run[]; reasons: readonly string[]; closed: boolean; substituted: boolean; defines: boolean } {
   const reasons = reasonsOf(command, directory);
   return { runs: check.runs, reasons, closed: check.closed, substituted: check.substituted, defines: check.defines };
+}
+
+/** The folders the commands in `command` run in, a git command where its options place it; one that is not known is left out. */
+export function foldersOf(command: string, directory?: string): string[] {
+  const folders = runsOf(command, directory).runs.flatMap(({ words, cwd }) => programOf(words) === "git"
+    ? gitCall(unredirected(words.slice(start(words) + 1)).map((word) => word.replaceAll(LITERAL, ""))).placed(".").flatMap((path) => moved(cwd, normalized(path)))
+    : cwd);
+  return [...new Set(folders.filter(Boolean))];
 }
 
 /** Programs whose first word after the name picks what they do (`git push`, `npm publish`): that word belongs to the key. */

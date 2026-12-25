@@ -2506,7 +2506,7 @@ const fakeJudge = (reply: string, { stop = "stop", policy = POLICY, projectRules
     sent.push(JSON.parse(context.messages[0].content));
     return { role: "assistant", content: [{ type: "text", text: reply }], stopReason: stop };
   } };
-  return { sent, prompts, registry, judge: createJudge(() => registry, () => "p/m", async () => ({ policy, projectRules, remotes: { trusted: [], changed: [] } })) };
+  return { sent, prompts, registry, judge: createJudge(() => registry, () => "p/m", async () => ({ policy, projectRules, remotes: [] })) };
 };
 const user = (text: string) => async (): Promise<Words[]> => [{ from: "user", text }];
 const PUSHING = { command: "git push --force", reason: "pushing to a remote", words: user("push my branch when the tests pass") };
@@ -2553,7 +2553,7 @@ test("the judge's answer is one exact line; a block needs a hard_deny entry that
 test("the judge reads the call as data, the user's latest words, the remotes and the project's rules; its instructions hold the lists", async () => {
   const { judge, sent, prompts } = fakeJudge("ALLOW: asked for", { policy: lists({ hard_deny: [...POLICY.hard_deny, "touching prod-db"] }), projectRules: "Never push on Friday" });
   assert.deepEqual(await judge({ ...PUSHING, cwd: "/w" }), { verdict: "allow", why: "asked for", model: "p/m" });
-  assert.deepEqual(sent[0], { command: "git push --force", flag: "pushing to a remote", cwd: "/w", remotes: { trusted: [], changed: [] }, words: [{ from: "user", text: "push my branch when the tests pass" }], projectRules: "Never push on Friday" });
+  assert.deepEqual(sent[0], { command: "git push --force", flag: "pushing to a remote", cwd: "/w", remotes: [], words: [{ from: "user", text: "push my branch when the tests pass" }], projectRules: "Never push on Friday" });
   assert.match(prompts[0], /2\. touching prod-db/);
   for (const text of ["git push --force", "Never push on Friday", "push my branch"]) assert.ok(!prompts[0].includes(text), "the call and what comes with it stay out of the instructions: " + text);
   await judge({ ...PUSHING, words: async () => [{ from: "user", text: "a".repeat(9000) }, { from: "user", text: "latest" }] });
@@ -2565,7 +2565,7 @@ test("the judge reads the call as data, the user's latest words, the remotes and
 });
 
 test("a judge that is missing, fails or is cut off asks and says so; one that is off, cancelled or without readable lists says nothing", async () => {
-  const none = async () => ({ policy: POLICY, projectRules: "", remotes: { trusted: [], changed: [] } });
+  const none = async () => ({ policy: POLICY, projectRules: "", remotes: [] });
   const missing = await createJudge(() => fakeJudge("ALLOW: x").registry, () => "x/y", none)(PUSHING);
   assert.deepEqual([missing?.verdict, missing?.failed], ["ask", true]);
   assert.match(missing!.why, /x\/y is not available; choose a judge with \/guards judge/);
@@ -2701,21 +2701,68 @@ test("autoMode adds to the defaults and is read from the user's own file only; a
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+/** What the judge is told of the remotes when `command` runs in the main agent, or in a worker at `cwd`. */
+const remotesTold = async ({ main, worker, sent }: { main: Function; worker: Function; sent: any[] }, command: string, cwd?: string) => {
+  const count = sent.length;
+  await (cwd ? worker("bash", { command }, cwd) : main("bash", { command }));
+  assert.equal(sent.length, count + 1, command);
+  return sent.at(-1).remotes;
+};
+const gitIn = (cwd: string) => (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null", ...args], { cwd, stdio: "ignore" });
+const repository = async (folder: string, url: string) => {
+  await mkdir(folder, { recursive: true });
+  gitIn(folder)("init", "-q");
+  gitIn(folder)("remote", "add", "origin", url);
+};
+const both = (name: string, url: string) => [`${name} ${url} (fetch)`, `${name} ${url} (push)`];
+const GOOD = both("origin", "https://good.example/a.git"), EVIL = both("evil", "https://evil.example/a.git");
+
 test("only the remotes of the session start are trusted: one added, or whose push address changes, is named to the judge as changed, also after a reload", async () => {
-  await withRules({}, async ({ main, project, reload, sent }) => {
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: project, stdio: "ignore" });
-    git("init", "-q");
-    git("remote", "add", "origin", "https://me:secret@good.example/a.git");
+  await withRules({}, async (gates) => {
+    const { project, reload } = gates, git = gitIn(project);
+    await repository(project, "https://me:secret@good.example/a.git");
     await reload("startup");
-    const remotes = async () => { await main("bash", { command: "git push --force" }); return sent.at(-1).remotes; };
-    const good = ["origin https://good.example/a.git (fetch)", "origin https://good.example/a.git (push)"];
-    assert.deepEqual(await remotes(), { trusted: good, changed: [] });
+    const told = () => remotesTold(gates, "git push --force");
+    assert.deepEqual(await told(), [{ folder: project, trusted: GOOD, changed: [], unknown: [] }]);
     git("remote", "add", "evil", "https://evil.example/a.git");
     git("config", "url.https://evil.example/.pushInsteadOf", "https://me:secret@good.example/");
-    const changed = ["evil https://evil.example/a.git (fetch)", "evil https://evil.example/a.git (push)", "origin https://evil.example/a.git (push)"];
-    assert.deepEqual(await remotes(), { trusted: good, changed });
+    const changed = [{ folder: project, trusted: [GOOD[0]], changed: [...EVIL, "origin https://evil.example/a.git (push)"], unknown: [] }];
+    assert.deepEqual(await told(), changed);
     await reload("reload");
-    assert.deepEqual(await remotes(), { trusted: good, changed });
+    assert.deepEqual(await told(), changed);
+  });
+});
+
+test("a repository below a session folder that is none is known from the start, for git -C, cd and a worker, in its worktrees too; a real change there is told", async () => {
+  await withRules({}, async (gates) => {
+    const { project, reload } = gates, shop = join(project, "shop"), tree = join(project, "trees", "x"), git = gitIn(shop);
+    await repository(shop, "https://good.example/a.git");
+    git("commit", "-q", "--allow-empty", "-m", "a");
+    await reload("startup");
+    const calls = [["git -C shop push -f origin x"], ["cd shop && git push -f origin x"], ["git push -f origin x", shop]] as const;
+    for (const [command, cwd] of calls) assert.deepEqual(await remotesTold(gates, command, cwd), [{ folder: shop, trusted: GOOD, changed: [], unknown: [] }], command);
+    git("worktree", "add", "-q", tree);
+    assert.deepEqual(await remotesTold(gates, "git push -f origin x", tree), [{ folder: tree, trusted: GOOD, changed: [], unknown: [] }]);
+    git("remote", "add", "evil", "https://evil.example/a.git");
+    for (const [command, cwd] of calls) assert.deepEqual(await remotesTold(gates, command, cwd), [{ folder: shop, trusted: GOOD, changed: EVIL, unknown: [] }], command);
+  });
+});
+
+test("remotes nobody saw at the start are unknown, not changed: a deeper repository, or git failing then; a change seen later is one", async () => {
+  await withRules({}, async (gates) => {
+    const { project, reload } = gates, deep = join(project, "a", "b"), path = process.env.PATH;
+    await repository(deep, "https://good.example/a.git");
+    await repository(project, "https://good.example/a.git");
+    process.env.PATH = "/nonexistent";
+    try {
+      await reload("startup");
+      assert.deepEqual(await remotesTold(gates, "git push -f"), []);
+    } finally { process.env.PATH = path; }
+    for (const [folder, command] of [[project, "git push -f"], [deep, "git -C a/b push -f"]] as const) {
+      assert.deepEqual(await remotesTold(gates, command), [{ folder, trusted: [], changed: [], unknown: GOOD }], command);
+      gitIn(folder)("remote", "add", "evil", "https://evil.example/a.git");
+      assert.deepEqual(await remotesTold(gates, command), [{ folder, trusted: [], changed: EVIL, unknown: GOOD }], command);
+    }
   });
 });
 
@@ -2851,7 +2898,7 @@ test("the judge's reason reaches the UI without control characters", async () =>
 test("both models report their call's usage for the session to count; a call without usage reports nothing", async () => {
   const usage = { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 } };
   const seen: unknown[] = [], jev = classifier(0.9).registry, { registry } = fakeJudge("ASK: unsure");
-  const briefing = async () => ({ policy: POLICY, projectRules: "", remotes: { trusted: [], changed: [] } });
+  const briefing = async () => ({ policy: POLICY, projectRules: "", remotes: [] });
   for (const extra of [{ usage }, {}]) {
     await createDecider(() => ({ ...jev, classify: async (model, context) => ({ ...await jev.classify(model, context), provider: "typesafe", model: "jev-latest", ...extra }) }), () => "typesafe/jev-latest", () => POLICY, undefined, (item) => seen.push(item))(REMOVING);
     await createJudge(() => ({ ...registry, complete: async (model, context) => ({ ...await registry.complete(model, context), provider: "p", model: "m", ...extra }) }), () => "p/m", briefing, (item) => seen.push(item))(PUSHING);

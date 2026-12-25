@@ -9,10 +9,10 @@ import { adviceOf, APPROVAL_SIGNAL, blockedBy, createApprovalExtension, decide, 
 import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from "./calibration.ts";
 import { classifierLabel, createDecider, DEFAULT_THRESHOLD, JEV } from "./decision.ts";
 import { createJudge, type RecordUsage, textOf, type Words } from "./judge.ts";
-import { agentSection, loadPolicy, type Policy, remotesOf } from "./policy.ts";
+import { agentSection, loadPolicy, type Policy, remotesAtStart, remotesNow, type SeenRemotes } from "./policy.ts";
 import { askPerson } from "./prompt.ts";
 import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
-import { commandKeys, riskOf } from "./risk.ts";
+import { commandKeys, foldersOf, riskOf } from "./risk.ts";
 import { callOf } from "./calls.ts";
 import { type PermissionRules, loadRules, rulingOn } from "./rules.ts";
 import { DEFAULT_JUDGE, readSetting, type SettingKey, type Settings, writeSetting } from "./settings.ts";
@@ -26,9 +26,9 @@ const DENY = "Deny", DENY_NOTE = "Deny with a reason";
 const REGISTRY = Symbol.for("pi-guards.registry");
 // And for the risk rules and the models: a kept gate checks with the code the live instance loaded, not its own.
 const RULES = Symbol.for("pi-guards.rules");
-// The git remotes when the session started: a /reload must not make trusted what the agent added since.
+// The git remotes as each repository was first seen: a /reload must not make trusted what the agent added since.
 const REMOTES = Symbol.for("pi-guards.remotes");
-const slot = globalThis as { [REGISTRY]?: ExtensionContext["modelRegistry"]; [RULES]?: Rules; [REMOTES]?: Promise<string[]> };
+const slot = globalThis as { [REGISTRY]?: ExtensionContext["modelRegistry"]; [RULES]?: Rules; [REMOTES]?: Promise<SeenRemotes> };
 /** The tool that asks the user a question; its result holds what the user answered. */
 const QUESTION_TOOL = "ask_user_question";
 /** The project's instruction files are cut to this for the judge. */
@@ -92,9 +92,9 @@ export default function (pi: ExtensionAPI) {
   let policy: Policy | undefined, projectRules = "";
   const policyNow = () => policy ??= loadPolicy(process.cwd());
   const decider = createDecider(() => slot[REGISTRY], () => settings.decisionModel, policyNow, () => settings.decisionThreshold, spent("guard decision"));
-  const judge = createJudge(() => slot[REGISTRY], () => settings.judgeModel, async (cwd) => {
-    const trusted = await slot[REMOTES] ?? [], now = await remotesOf(cwd ?? process.cwd());
-    return { policy: policyNow(), projectRules, remotes: { trusted, changed: now.filter((remote) => !trusted.includes(remote)) } };
+  const judge = createJudge(() => slot[REGISTRY], () => settings.judgeModel, async (command, cwd) => {
+    const seen = await (slot[REMOTES] ??= Promise.resolve<SeenRemotes>(new Map()));
+    return { policy: policyNow(), projectRules, remotes: await remotesNow(foldersOf(command, cwd), seen) };
   }, spent("guard judge"));
   // The judge's failure is told to the user once per session; each failed call still shows it as advice.
   let judgeTold = false;
@@ -361,7 +361,7 @@ export default function (pi: ExtensionAPI) {
     section = agentSection(policy, permissions, ctx.isProjectTrusted?.() ?? false);
     // The files a run loads replace these; a worker's call may come before the first run.
     readProjectRules(loadProjectContextFiles({ cwd: project, agentDir: getAgentDir() }));
-    if (event.reason !== "reload" || !slot[REMOTES]) slot[REMOTES] = remotesOf(project);
+    if (event.reason !== "reload" || !slot[REMOTES]) slot[REMOTES] = remotesAtStart(project);
     judgeTold = false;
     settings = defaults();
     const setting = <K extends SettingKey>(key: K, otherwise: Settings[K], then: string) => { try { settings[key] = readSetting(key); } catch (error) { settings[key] = otherwise; tell(`${(error as Error).message}; ${then}.`); } };

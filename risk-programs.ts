@@ -669,7 +669,7 @@ const READERS: readonly { names: RegExp; pattern?: Options; files?: Options; val
   { names: /^(?:cat|tac|nl|less|more|bat|batcat|strings|xxd|od|hexdump|cut|uniq|paste|fold|rev|column|comm|join|fmt|pr|expand|unexpand|iconv|(?:g?z|bz|xz|zstd)cat)$/ },
 ];
 /** A git command past its global options, and `placed`: a path in each directory its `-C`, `--work-tree` and `--git-dir` may place it. */
-function gitCall(args: readonly string[]) {
+export function gitCall(args: readonly string[]) {
   const within = (dir: string, path: string) => !dir || /^[/~$]/.test(path) ? path : `${dir}/${path}`;
   const bases = [""];
   let at = 0;

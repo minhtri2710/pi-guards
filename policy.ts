@@ -1,5 +1,6 @@
 /** The prose lists of `autoMode` in pi-guards.json that the judge goes by, and what the agent is told of them. */
 import { execFile } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
@@ -58,11 +59,39 @@ export function loadPolicy(project: string, agentDir = getAgentDir()): Policy {
   return { ...lists, problems, broken };
 }
 
-/** The git remotes of `cwd` as `git remote -v` lists them, without credentials; none when git cannot say. */
-export const remotesOf = (cwd: string): Promise<string[]> => new Promise((done) => {
-  execFile("git", ["remote", "-v"], { cwd, timeout: 3_000, encoding: "utf8" }, (error, out) =>
-    done(error ? [] : [...new Set(out.split("\n").map((item) => line(item.replace(/(\/\/)[^/@\s]*@/, "$1"))).filter(Boolean))]));
+/** Each repository's remotes when first seen, by its shared git folder, so that its worktrees count as one; `atStart` when that was as the session started. */
+export type SeenRemotes = Map<string, { remotes: readonly string[]; atStart: boolean }>;
+/** The remotes of the repository at `folder` as they are now. `unknown` ones are as first seen, which was after the session started. */
+export type Remotes = { folder: string; trusted: readonly string[]; changed: readonly string[]; unknown: readonly string[] };
+/** Most repositories read at once. */
+const MAX_REPOSITORIES = 50;
+
+const git = (cwd: string, ...args: string[]): Promise<string | undefined> => new Promise((done) => {
+  execFile("git", args, { cwd, timeout: 3_000, encoding: "utf8" }, (error, out) => done(error ? undefined : out));
 });
+/** The repository `folder` is in and its remotes as `git remote -v` lists them, without credentials; undefined when git cannot say. */
+async function repositoryAt(folder: string) {
+  const [key, list] = await Promise.all([git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir"), git(folder, "remote", "-v")]);
+  if (!key || list === undefined) return undefined;
+  return { folder, key: key.trim(), remotes: [...new Set(list.split("\n").map((item) => line(item.replace(/(\/\/)[^/@\s]*@/, "$1"))).filter(Boolean))] };
+}
+/** The remotes of the project's repository and of those directly below it, as the session starts. */
+export async function remotesAtStart(project: string): Promise<SeenRemotes> {
+  let below: string[] = [];
+  try { below = readdirSync(project).map((name) => join(project, name)).filter((folder) => existsSync(join(folder, ".git"))); } catch { /* A folder that cannot be listed shows no repositories. */ }
+  const found = await Promise.all([project, ...below].slice(0, MAX_REPOSITORIES).map(repositoryAt));
+  return new Map(found.flatMap((item) => item ? [[item.key, { remotes: item.remotes, atStart: true }]] : []));
+}
+/** The remotes of the repositories at `folders`, against how each was first seen; one not seen before is added to `seen`. */
+export async function remotesNow(folders: readonly string[], seen: SeenRemotes): Promise<Remotes[]> {
+  const found = new Map((await Promise.all(folders.slice(0, MAX_REPOSITORIES).map(repositoryAt))).flatMap((item) => item ? [[item.key, item]] : []));
+  return [...found.values()].map(({ folder, key, remotes }) => {
+    const first = seen.get(key) ?? { remotes, atStart: false };
+    seen.set(key, first);
+    const same = remotes.filter((remote) => first.remotes.includes(remote));
+    return { folder, trusted: first.atStart ? same : [], changed: remotes.filter((remote) => !same.includes(remote)), unknown: first.atStart ? [] : same };
+  });
+}
 
 /** Longest text the agent is given, so that a long list cannot crowd its prompt. */
 const MAX_SECTION = 6_000;
