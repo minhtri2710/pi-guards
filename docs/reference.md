@@ -246,7 +246,14 @@ Only you answer a change to these files, in your main session and for workers. N
 - your own `~/.pi/agent/pi-guards.json`, and `pi-guards.json.lock` beside it, which exists while it is saved
 - Pi's list of trusted folders, `~/.pi/agent/trust.json`
 
-This covers `edit` and `write`, and shell commands that visibly change them: `echo x >`, `cp`, `rm`, `sed -i`, `find -delete`, a git command that names them, also through a link, a wildcard or another spelling. A command that replaces or removes their folder, or may write any name into it (`tar -C ~/.pi/agent`), counts too. A copy into the folder counts by the names it copies. A script that writes them without naming them, such as `node -e` with a computed path, is not seen, and neither is a link that the same command makes first.
+This covers `edit` and `write`, and shell commands that visibly change them: `echo x >`, `cp`, `rm`, `sed -i`, `find -delete`, a git command that names them, also through a link, a wildcard or another spelling. A command that replaces or removes their folder, or may write any name into it (`tar -C ~/.pi/agent`), counts too. A copy into the folder counts by the names it copies.
+
+Not seen, so these run without a question:
+
+- a path that starts with a variable: `echo x > "$d/trust.json"`. After `cd "$d"` only the name `pi-guards.json` is seen
+- a program not known to write the files it names, such as `perl -pi`, `patch`, `awk -i inplace` or `gzip`, and `touch`, which changes no content
+- a script that writes them without naming them, such as `node -e` with a computed path
+- a link that the same command makes first
 
 Without the interactive screen your main session's call is blocked, and a worker's waits. A project's own `.pi/pi-guards.json` goes to the judge, as other project settings do. `/guards` and **Always allow** save as before.
 
