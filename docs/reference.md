@@ -65,7 +65,7 @@ A command that removes, moves or overwrites an existing file outside the workspa
 
 ### Code nobody has read
 
-- A download that is run: `curl … | sh`, or saved first and then run. An interpreter in a group or loop behind a download's pipe counts too, such as `curl … | while read -r l; do node x.js; done`
+- A download that is run: `curl … | sh`, or saved first and then run. An interpreter in or after a group or loop behind a download's pipe counts too, such as `curl … | while read -r l; do node x.js; done` or `curl … | (head -1; cat) | python3 -m json.tool`
 - Risky commands given to runners (`npx -c`, `uv run`), or visible in a script the command writes and runs
 - Text sent into a shell: `echo … | sh`
 - A program whose name is only known when it runs: `$x push`
