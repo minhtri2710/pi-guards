@@ -503,8 +503,8 @@ It clears a call when at least this sure: ${current.decisionThreshold}\n\
 Calibration log (${CALIBRATION_FILE} in the agent directory): ${current.calibrationLog ? "on" : "off"}\n\
 Saved to ${file}. Set with /guards judge provider/id|default|off, /guards decision on|off|provider/id,\
  /guards threshold 0.1-1 and /guards calibration on|off. /guards off|on switches every guard for this session.`;
-      const set = <K extends SettingKey>(key: K, value: Settings[K] | undefined, then: string, level: "info" | "warning" = "info") => {
-        try { writeSetting(key, value, file); settings[key] = readSetting(key, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
+      const set = async <K extends SettingKey>(key: K, value: Settings[K] | undefined, then: string, level: "info" | "warning" = "info") => {
+        try { await writeSetting(key, value, file); settings[key] = readSetting(key, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
         ctx.ui.notify(`pi-guards: ${then}`, level);
       };
       let [which, value]: (string | undefined)[] = args.trim().split(/\s+/);
@@ -533,17 +533,17 @@ Saved to ${file}. Set with /guards judge provider/id|default|off, /guards decisi
         const name = value === "default" ? DEFAULT_JUDGE : value;
         if (name !== "off" && !hasChatModel(ctx.modelRegistry, name)) { ctx.ui.notify(`pi-guards: ${name} is not an available model.`, "error"); return; }
         judgeTold = false;
-        set("judgeModel", value === "default" ? undefined : value, name === "off" ? "no judge: you answer flagged calls." : `judge ${name}.`);
+        await set("judgeModel", value === "default" ? undefined : value, name === "off" ? "no judge: you answer flagged calls." : `judge ${name}.`);
       } else if (which === "decision" && value) {
         const name = value === "on" ? JEV : value === "off" ? undefined : value;
         if (name && (name.indexOf("/") < 1 || !hasClassifier(ctx.modelRegistry, name))) { ctx.ui.notify(`pi-guards: ${name} is not an available classifier.`, "error"); return; }
-        set("decisionModel", name, `decision model ${name ?? "off"}.`);
+        await set("decisionModel", name, `decision model ${name ?? "off"}.`);
       } else if (which === "threshold") {
         const number = value === undefined || !/^\d*\.?\d+$/.test(value) ? NaN : Number(value);
         if (!(number > 0 && number <= 1)) { ctx.ui.notify("Usage: /guards threshold <a number above 0 and at most 1>", "warning"); return; }
-        set("decisionThreshold", number, `the decision model clears a call when at least ${number} sure.`);
+        await set("decisionThreshold", number, `the decision model clears a call when at least ${number} sure.`);
       } else if (which === "calibration" && (value === "on" || value === "off")) {
-        set("calibrationLog", value === "on", `calibration log ${value}. It records the command, scores and outcome in ${join(getAgentDir(), CALIBRATION_FILE)}, mode 0600.`, value === "on" ? "warning" : "info");
+        await set("calibrationLog", value === "on", `calibration log ${value}. It records the command, scores and outcome in ${join(getAgentDir(), CALIBRATION_FILE)}, mode 0600.`, value === "on" ? "warning" : "info");
       } else ctx.ui.notify("Usage: /guards [off|on|judge provider/id|default|off|decision on|off|provider/id|threshold 0.1-1|calibration on|off]", "warning");
     },
   });

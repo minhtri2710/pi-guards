@@ -1,5 +1,6 @@
 /** The settings of pi-guards.json that /guards changes: who judges a flagged call, how sure Jev must be, and the log. */
-import { join } from "node:path";
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { readJsonObject, updateJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_THRESHOLD } from "./decision.ts";
@@ -23,7 +24,7 @@ const SETTINGS: { [K in SettingKey]: { fallback: Settings[K]; expected: string; 
   calibrationLog: { fallback: false, expected: "true or false", valid: (value) => typeof value === "boolean" },
 };
 const KEYS = Object.keys(SETTINGS) as SettingKey[];
-const settingsFile = () => join(getAgentDir(), CONFIG_FILE);
+export const settingsFile = () => join(getAgentDir(), CONFIG_FILE);
 
 function settingIn<K extends SettingKey>(raw: Record<string, unknown> | undefined, key: K, file: string): Settings[K] {
   const value = raw?.[key], { fallback, expected, valid } = SETTINGS[key];
@@ -34,12 +35,33 @@ function settingIn<K extends SettingKey>(raw: Record<string, unknown> | undefine
 /** One setting: its default when absent or null; a value of the wrong kind throws, naming the file. */
 export const readSetting = <K extends SettingKey>(key: K, file = settingsFile()): Settings[K] => settingIn(readJsonObject(file), key, file);
 
+/** How long a writer waits for another, and the age at which a lock was left by a writer that died: one holds it for a single read and write. */
+const LOCK_WAIT_MS = 2_000, LOCK_STALE_MS = 10_000;
+/**
+ * Lets `change` edit the object in `file` while no other session writes it, so neither loses what the other saved. Rejects, with the file as it
+ * was, when the file or `change` does, or when another writer keeps it too long.
+ */
+export async function updateConfig(file: string, change: (raw: Record<string, unknown>) => void): Promise<void> {
+  const lock = `${file}.lock`, until = Date.now() + LOCK_WAIT_MS;
+  mkdirSync(dirname(file), { recursive: true });
+  for (;;) {
+    try { writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 }); break; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    // The link itself is looked at: one that leads nowhere is a lock too. Gone by now, it is free on the next try.
+    let age = 0;
+    try { age = Math.abs(Date.now() - lstatSync(lock).mtimeMs); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    if (age > LOCK_STALE_MS) rmSync(lock, { force: true });
+    else if (Date.now() > until) throw new Error(`another session is writing ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  try { updateJsonObject(file, change); } finally { rmSync(lock, { force: true }); }
+}
+
 /**
  * Sets `key`, or back to its default for undefined, and keeps the other keys. An unreadable file or any invalid setting in
- * it throws, and the file is never overwritten. A symlinked file keeps its link.
+ * it rejects, and the file is never overwritten. A symlinked file keeps its link.
  */
-export function writeSetting<K extends SettingKey>(key: K, value: Settings[K] | undefined, file = settingsFile()) {
-  updateJsonObject(file, (raw) => {
+export function writeSetting<K extends SettingKey>(key: K, value: Settings[K] | undefined, file = settingsFile()): Promise<void> {
+  return updateConfig(file, (raw) => {
     for (const other of KEYS) settingIn(raw, other, file);
     if (value !== undefined && !SETTINGS[key].valid(value)) throw new Error(`${key} must be ${SETTINGS[key].expected}`);
     raw[key] = value ?? null;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { realpathSync, rmSync } from "node:fs";
-import { link, chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { link, chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import test from "node:test";
@@ -2947,7 +2947,7 @@ test("both models report their call's usage for the session to count; a call wit
   assert.deepEqual(seen, [{ provider: "typesafe", model: "jev-latest", usage }, { provider: "p", model: "m", usage }]);
 });
 
-test("a setting has a default when absent or null, a wrong value throws and is never written over, and writing keeps the other keys and a link", async () => {
+test("a setting has a default when absent or null, a wrong value is refused and never written over, and writing keeps the other keys and a link", async () => {
   const dir = await mkdtemp(join(tmpdir(), "guards-settings-")), file = join(dir, "pi-guards.json");
   try {
     const all = () => [readSetting("judgeModel", file), readSetting("decisionModel", file), readSetting("decisionThreshold", file), readSetting("calibrationLog", file)];
@@ -2955,28 +2955,50 @@ test("a setting has a default when absent or null, a wrong value throws and is n
     assert.deepEqual(all(), none);
     await writeFile(file, JSON.stringify({ judgeModel: null, decisionModel: null, decisionThreshold: null, calibrationLog: null }));
     assert.deepEqual(all(), none);
-    writeSetting("judgeModel", "off", file);
-    writeSetting("decisionThreshold", 1, file);
+    await writeSetting("judgeModel", "off", file);
+    await writeSetting("decisionThreshold", 1, file);
     assert.deepEqual(all(), ["off", undefined, 1, false]);
-    writeSetting("judgeModel", undefined, file);
+    await writeSetting("judgeModel", undefined, file);
     assert.deepEqual(all(), [none[0], undefined, 1, false]);
     const bad = { judgeModel: ["no-slash", true, "a/ b"], decisionModel: ["off", 1], decisionThreshold: [0, -0.1, 1.01, Number.NaN, "0.5", true], calibrationLog: ["yes", 1] };
     for (const [key, values] of Object.entries(bad)) for (const value of values) {
       const saved = await readFile(file, "utf8");
-      assert.throws(() => writeSetting(key as any, value as any, file), new RegExp(key + " must be"), key + " " + value);
+      await assert.rejects(writeSetting(key as any, value as any, file), new RegExp(key + " must be"), key + " " + value);
       assert.equal(await readFile(file, "utf8"), saved);
       if (Number.isNaN(value)) continue;
       await writeFile(file, JSON.stringify({ [key]: value }));
       assert.throws(() => readSetting(key as any, file), /must be/);
-      assert.throws(() => writeSetting("calibrationLog", true, file), /must be/, "a bad file is never overwritten");
+      await assert.rejects(writeSetting("calibrationLog", true, file), /must be/, "a bad file is never overwritten");
       await writeFile(file, saved);
     }
     const target = join(dir, "dotfiles.json"), link = join(dir, "link.json");
     await writeFile(target, JSON.stringify({ permissions: { deny: ["Bash(x)"] } }));
     await symlink(target, link);
-    writeSetting("calibrationLog", true, link);
+    await writeSetting("calibrationLog", true, link);
     assert.ok((await lstat(link)).isSymbolicLink());
     assert.deepEqual(JSON.parse(await readFile(target, "utf8")), { permissions: { deny: ["Bash(x)"] }, calibrationLog: true });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("two sessions that save at once lose no key; a lock left behind is taken over, and one that is held refuses the save", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "guards-lock-")), file = join(dir, "pi-guards.json"), lock = file + ".lock";
+  try {
+    const save = "import(process.argv[1]).then(async ({ updateConfig }) => { for (let i = 0; i < 40; i++) await updateConfig(process.argv[2], (raw) => { raw[process.argv[3] + i] = i; }); })";
+    await Promise.all(["a", "b", "c"].map((name) => new Promise<void>((resolve, reject) => execFile(process.execPath, ["-e", save, join(import.meta.dirname, "settings.ts"), file, name], (error) => error ? reject(error) : resolve()))));
+    assert.equal(Object.keys(JSON.parse(await readFile(file, "utf8"))).length, 120);
+    assert.deepEqual(await readdir(dir), ["pi-guards.json"], "no lock is left");
+    await writeFile(lock, "");
+    await utimes(lock, new Date(0), new Date(0));
+    await writeSetting("calibrationLog", true, file);
+    assert.equal(readSetting("calibrationLog", file), true);
+    const saved = await readFile(file, "utf8");
+    await symlink(join(dir, "nowhere"), lock);
+    let turns = 0;
+    const timer = setInterval(() => turns++, 50);
+    await assert.rejects(writeSetting("calibrationLog", false, file), /another session is writing/);
+    clearInterval(timer);
+    assert.ok(turns > 5, "waiting blocks nothing else");
+    assert.equal(await readFile(file, "utf8"), saved);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
