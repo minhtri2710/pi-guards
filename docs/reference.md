@@ -147,7 +147,7 @@ Workers have no "for this session" choices.
 
 ## Who answers first
 
-[Your own rules](#your-own-rules) come first. A worker's [MCP call](#mcp-calls), the read of a [sensitive file](#sensitive-files), and a command behind an array index that pi-guards cannot surely read (`a[1|0]=x cmd`) then go straight to you, since no model should see what may be a secret read. Every other flagged call goes through these steps:
+[Your own rules](#your-own-rules) come first. A worker's [MCP call](#mcp-calls), the read of a [sensitive file](#sensitive-files), and a command behind an array index that pi-guards cannot surely read (`a[1|0]=x cmd`, or one with a blank: `a[ 0 ]=x cmd`) then go straight to you, since no model should see what may be a secret read. Every other flagged call goes through these steps:
 
 1. **The decision model** may clear a routine call. It is off unless you turn it on, with `/guards decision on` for TypeSafe's Jev (it needs `TYPESAFE_API_KEY`). It clears a call only when it is sure that the call is routine and that no entry of your [lists](#what-the-judge-goes-by) fits. It never blocks, and it does not see flagged pushes, publishing, deploys, changes to `.git` or Pi's settings, [the gravest reasons](#the-gravest-reasons), or a command that pi-guards could not read: hidden in an expansion, given as text to a shell, too complex, or run with a variable that runs code.
 2. **The judge**, a chat model, reads the call, what you said and the lists. It allows the call, asks you, or blocks it. The default is `claude-code/claude-sonnet-5-6`.
