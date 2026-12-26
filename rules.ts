@@ -6,22 +6,23 @@ import { CONFIG_DIR_NAME, getAgentDir, ProjectTrustStore } from "@earendil-works
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-paths";
 import { carriesCredential } from "./calibration.ts";
-import { callOf, mcpServerOf } from "./calls.ts";
+import { callOf, everyTool, mcpServerOf } from "./calls.ts";
 import { GIT_VALUED, codeRunner, downloadFiles, gitCall, gitKeeps, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
 import { CONFIG_FILE, FILE_CHANGERS, type Cwd, type Run, changesRules, grantingFiles, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
 import { ALWAYS_ASK, GRANTS, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
 import { ASSIGNMENT, FOLDS, LITERAL, XARGS_INPUT, baseName, computed, foldCase, peel, programName, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
-import { runsOf } from "./risk.ts";
+import { commandKeys, runsOf } from "./risk.ts";
 import { settingsFile, updateConfig } from "./settings.ts";
 
 export type Kind = "bash" | "edit" | "read" | "mcp";
-export type Rule = { kind: Kind; pattern: string; text: string; file: string };
+/** `server` is set for an MCP rule of `projectAllow`: it holds for that server, as it was defined then, only. */
+export type Rule = { kind: Kind; pattern: string; text: string; file: string; server?: { name: string; fingerprint: string } };
 /** One entry as a file holds it, `value`, of the user's file, of `projectAllow` there, or of the project's own file. `rule` is absent when it cannot be read; `why` says that, or what else is wrong with it, and `problem` is how the user was told. */
 export type Entry = { list: List; from: "user" | "saved" | "project"; value: unknown; rule?: Rule; why?: string; problem?: string };
 /** `problems` are told to the user. `doubts` are the deny and ask entries nobody can read: what they were to catch is unknown, so every call asks.
  * `offered` are the allow rules of the project's own file, which are in `allow` only when `held`, and
- * `saved` the commands the user always allows in this project: each clears a call whose whole text it is, and no other. `entries` is what the files held when they were read. */
-export type PermissionRules = { project: string; offered: readonly Rule[]; held: boolean; saved: readonly Rule[]; deny: readonly Rule[]; ask: readonly Rule[]; allow: readonly Rule[]; problems: readonly string[]; doubts: readonly string[]; entries: readonly Entry[] };
+ * `saved` what the user always allows in this project: a command clears a call whose whole text it is, and no other, and an MCP rule the tools of its server. `trusted` is whether Pi trusts the project. `entries` is what the files held when they were read. */
+export type PermissionRules = { project: string; trusted: boolean; offered: readonly Rule[]; held: boolean; saved: readonly Rule[]; deny: readonly Rule[]; ask: readonly Rule[]; allow: readonly Rule[]; problems: readonly string[]; doubts: readonly string[]; entries: readonly Entry[] };
 export type Ruling = { kind: "deny" | "ask"; why: string } | { kind: "allow" };
 
 export const LISTS = ["deny", "ask", "allow"] as const;
@@ -69,6 +70,14 @@ export function ruleOf(kind: Kind, content: string): Rule | string {
   if (given && kind === "bash") return "a command here has no brackets, and only these four kinds of rule exist";
   return parse(`${name}(${text})`, settingsFile());
 }
+/** One entry of `projectAllow`: a rule's text, or an MCP rule with its server. */
+function parseSaved(value: unknown, file: string): Rule | string {
+  const { rule: text, server: name, fingerprint } = isTable(value) ? value : { rule: value }, rule = parse(text, file);
+  if (typeof rule === "string" || (rule.kind !== "mcp" && !isTable(value))) return rule;
+  return rule.kind === "mcp" && typeof name === "string" && typeof fingerprint === "string" && rule.pattern.startsWith(everyTool(name).slice(0, -1)) ? { ...rule, server: { name, fingerprint } }
+    : "a rule for an MCP server holds a rule of that server, its name as server, and its fingerprint";
+}
+const sameRule = (a: Rule, b: Rule) => a.text === b.text && a.server?.name === b.server?.name && a.server?.fingerprint === b.server?.fingerprint;
 /** What to tell of the path rule `pattern` when it was probably meant from the root of the disk: its first name is there and not in `project`. */
 const missesRoot = ({ kind, pattern }: Rule, project: string) => {
   const name = kind === "edit" || kind === "read" ? /^\/([^/*]+)(?:\/|$)/.exec(pattern)?.[1] : undefined;
@@ -78,7 +87,7 @@ const missesRoot = ({ kind, pattern }: Rule, project: string) => {
 const textsOf = (rules: readonly Rule[]) => rules.map((rule) => rule.text);
 /** The key of the user's file that holds, for each real project folder, the allow rules of that project the user accepted. */
 const ACCEPTED = "acceptedAllow";
-/** The key of the user's file that holds, for each real project folder, the commands the user always allows there. */
+/** The key of the user's file that holds, for each real project folder, what the user always allows there: exact commands, and MCP rules with their server. */
 const SAVED = "projectAllow";
 const isTable = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 /** Saves what `change` makes of the list that `key` of the user's file holds for exactly the folder `project`; undefined takes the folder out. */
@@ -96,11 +105,14 @@ export const acceptAllow = (project: string, offered: readonly Rule[]) => saveFo
 /** Takes that back, whatever rules it was for. */
 export const refuseAllow = (project: string) => saveFor(ACCEPTED, project, () => undefined);
 /** Saves that the user always allows what `rule` says in `project`. */
-export const saveAllow = (project: string, rule: Rule) => saveFor(SAVED, project, (now = []) => {
-  if (!Array.isArray(now)) throw new Error(`${SAVED} in ${rule.file} must hold a list of rules for each folder`);
-  return now.includes(rule.text) ? now : [...now, rule.text];
-});
-const says = (entry: unknown, rule: Rule) => typeof entry === "string" && entry.trim() === rule.text;
+export async function saveAllow(project: string, rule: Rule): Promise<Applied> {
+  await saveFor(SAVED, project, (now = []) => {
+    if (!Array.isArray(now)) throw new Error(`${SAVED} in ${rule.file} must hold a list of rules for each folder`);
+    return now.some((entry) => says(entry, rule)) ? now : [...now, rule.server ? { rule: rule.text, server: rule.server.name, fingerprint: rule.server.fingerprint } : rule.text];
+  });
+  return (rules) => rules.saved.some((item) => sameRule(item, rule)) ? rules : { ...rules, saved: [...rules.saved, rule] };
+}
+const says = (entry: unknown, rule: Rule) => { const read = parseSaved(entry, rule.file); return typeof read !== "string" && sameRule(read, rule); };
 const editList = (list: List, change: (now: readonly unknown[]) => readonly unknown[]) => updateConfig(settingsFile(), (raw) => {
   const table = raw.permissions ?? {}, now = isTable(table) ? table[list] ?? [] : undefined;
   if (!isTable(table)) throw new Error(`permissions in ${settingsFile()} must be an object of deny, ask and allow`);
@@ -123,7 +135,7 @@ export async function removeEntry(project: string, { list, from, value, rule, pr
       const rest = left(now);
       return rest.length ? rest : undefined;
     });
-    return (rules) => rule ? { ...rules, saved: rules.saved.filter((item) => item.text !== rule.text) } : rules;
+    return (rules) => rule ? { ...rules, saved: rules.saved.filter((item) => !sameRule(item, rule)) } : rules;
   }
   if (from === "project") throw new Error("the project's own file is not changed here");
   await editList(list, left);
@@ -131,13 +143,49 @@ export async function removeEntry(project: string, { list, from, value, rule, pr
 }
 /** Whether `a` and `b` rule the same way. */
 export const sameRules = (a: PermissionRules, b: PermissionRules) => {
-  const [one, other] = [a, b].map(({ deny, ask, allow, saved, doubts }) => JSON.stringify([...[deny, ask, allow, saved].map((rules) => rules.map(({ file, text }) => `${file}\0${text}`)), doubts].map((texts) => [...new Set(texts)].sort())));
+  const [one, other] = [a, b].map(({ deny, ask, allow, saved, doubts }) => JSON.stringify([...[deny, ask, allow, saved].map((rules) => rules.map(({ file, text, server }) => JSON.stringify([file, text, server]))), doubts].map((texts) => [...new Set(texts)].sort())));
   return one === other;
 };
+/** A character that does not show, or looks like another. */
+const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\p{DI}\u2800]|(?! )\p{Zs}/u;
+/** The rules that clear the MCP call `tool` of `server` from now on: that tool, and every tool of the server. None when they would not, as under an ask rule, for another definition or without the project's trust. */
+export const mcpRules = (rules: PermissionRules, tool: string, { server: name, fingerprint }: { server: string; fingerprint: string }, reason: string): Rule[] => [tool, everyTool(name)].flatMap((text) => {
+  const rule = parseSaved({ rule: text, server: name, fingerprint }, settingsFile());
+  return typeof rule !== "string" && rulingOn({ ...rules, saved: [rule] }, tool, {}, undefined, reason)?.kind === "allow" ? [rule] : [];
+});
+/**
+ * The kind of allow rule that can settle this call alone, and what to suggest for it: the program with its subcommand or
+ * the one file, else the exact command, whichever clears the call, as `rulingOn` says. Empty when one does but the call may carry a credential, undefined when none does.
+ */
+export function suggestRule(rules: PermissionRules, tool: string, args: unknown, cwd: string | undefined, reason: string): { kind: Kind; content: string } | undefined {
+  const clears = (kind: Kind, content: string) => { const rule = ruleOf(kind, content); return typeof rule !== "string" && rulingOn({ ...rules, allow: [...rules.allow, rule] }, tool, args, cwd, reason)?.kind === "allow"; };
+  const kind = ([["bash", "*"], ["edit", "//**"], ["read", "//**"]] as const).find(([kind, all]) => clears(kind, all))?.[0], call = callOf(tool, args, cwd);
+  if (!kind || !call) return undefined;
+  const here = resolve(cwd ?? process.cwd()), texts = call.shell?.texts ?? [], runs = texts.flatMap((text) => runsOf(text, cwd).runs).filter((run) => run.reasons.length);
+  const exact: string[] = [], wide: string[] = [];
+  if (kind === "bash") {
+    if (texts.length === 1) exact.push(texts[0].trim());
+    for (const run of runs) {
+      const words = plainWords(peel(run.words)?.words ?? []), [key, more] = commandKeys(words.slice(0, 3).join(" ")) ?? [];
+      // A program alone, such as `rm`, would be too wide.
+      if (key?.includes(" ") && !more) wide.push(`${key} *`);
+      // What a runner such as npx starts is what a rule is held against.
+      if (words.every((word) => word && !/\s/.test(word))) exact.push(words.join(" "));
+    }
+  } else {
+    const paths = call.edit !== undefined ? (tool === "write" ? [writtenPath(call.edit, here)] : readPaths(call.edit, here)) : call.reads ? call.reads.flatMap((path) => readPaths(path, here))
+      : runs.flatMap((run) => (kind === "edit" ? changed(run.words) : readFiles(peel(run.words)?.words ?? [])).flatMap((path) => places(path, run.cwd).leads));
+    const home = real(homedir());
+    // This one file: a path from the project would name another in every project.
+    for (const path of paths) { const leads = real(path); exact.push(leads.startsWith(`${home}/`) ? `~${leads.slice(home.length)}` : `/${leads}`); }
+  }
+  const content = [...wide, ...exact.filter((text) => !text.includes("*"))].find((text) => !UNSEEN.test(text) && clears(kind, text));
+  return content === undefined ? undefined : { kind, content: carriesCredential(call.command) ? "" : content };
+}
 /** The rule that clears exactly this command from now on; undefined when no single rule says just that, or the command may carry a credential. */
 export function exactRule(rules: PermissionRules, tool: string, args: unknown, cwd: string | undefined, reason: string): Rule | undefined {
   const texts = callOf(tool, args, cwd)?.shell?.texts;
-  if (texts?.length !== 1 || texts[0].includes("*") || /[\p{C}\p{Zl}\p{Zp}\p{DI}\u2800]|(?! )\p{Zs}/u.test(texts[0]) || carriesCredential(texts[0])) return undefined;
+  if (texts?.length !== 1 || texts[0].includes("*") || UNSEEN.test(texts[0]) || carriesCredential(texts[0])) return undefined;
   const rule = parse(`Bash(${texts[0]})`, settingsFile());
   return typeof rule !== "string" && rule.pattern === texts[0] && rulingOn({ ...rules, saved: [rule] }, tool, args, cwd, reason)?.kind === "allow" ? rule : undefined;
 }
@@ -193,7 +241,7 @@ export function loadRules(project: string, agentDir = getAgentDir(), trusted = f
     const entries = Object.hasOwn(always, folder) ? always[folder] : [];
     if (!Array.isArray(entries)) { problems.push(wrong); return; }
     for (const entry of entries) {
-      const rule = parse(entry, file), problem = `${SAVED} rule ${JSON.stringify(entry)} in ${file} cannot be read: ${rule}`;
+      const rule = parseSaved(entry, file), problem = `${SAVED} rule ${JSON.stringify(entry)} in ${file} cannot be read: ${rule}`;
       if (typeof rule === "string") problems.push(`${problem}; it allows nothing`);
       else saved.push(rule);
       found.push({ list: "allow", from: "saved", value: entry, ...(typeof rule === "string" ? { why: rule, problem } : { rule }) });
@@ -208,7 +256,7 @@ export function loadRules(project: string, agentDir = getAgentDir(), trusted = f
   const held = trusted && offered.length > 0 && isAccepted();
   if (held) lists.allow.push(...offered);
   loadSaved();
-  return { project, offered, held, saved, ...lists, problems, doubts, entries: found };
+  return { project, trusted, offered, held, saved, ...lists, problems, doubts, entries: found };
 }
 
 /**
@@ -427,8 +475,8 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
   const call = callOf(tool, args, cwd);
   if (!call) return undefined;
   const { deny, ask, doubts } = rules, texts = call.shell?.texts ?? [];
-  const allow = [...rules.allow, ...rules.saved.filter((rule) => texts.length > 0 && texts.every((text) => rule.text === `Bash(${text.trim()})`))];
-  if (!deny.length && !ask.length && !allow.length && !doubts.length) return undefined;
+  const allow = [...rules.allow, ...rules.saved.filter((rule) => texts.length > 0 && texts.every((text) => rule.text === `Bash(${text.trim()})`))], saved = call.mcp ? rules.saved.filter((rule) => rule.server) : [];
+  if (!deny.length && !ask.length && !allow.length && !saved.length && !doubts.length) return undefined;
   const here = resolve(cwd ?? process.cwd()), bases = [...new Set([rules.project, here])];
   const walks = call.shell ? call.shell.texts.flatMap((text) => call.shell!.dirs.map((dir) => runsOf(text, dir))) : [];
   const runs = walks.flatMap((walk) => walk.runs);
@@ -474,7 +522,8 @@ export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cw
     writes: (path, run) => /^\/dev\/(?:null|stdout|stderr|tty)$/.test(normalized(path)) || (writesInside(path, run.cwd) && !writeRisks(path, run.cwd).length) || allows("edit", places(path, run.cwd)),
   };
   const server = call.mcp && mcpServerOf(tool);
-  const allowed = call.mcp ? !!server && server.server.project === undefined && allow.some(hits)
+  const allowed = call.mcp ? !!server && ((server.server.project === undefined && allow.some(hits))
+      || ((server.server.project === undefined || rules.trusted) && saved.some((rule) => rule.server!.name === server.name && rule.server!.fingerprint === server.server.fingerprint && hits(rule))))
     : call.edit !== undefined ? !unread && edits.every((file) => allows("edit", file) && ![...file.spelled, ...file.leads].some(isRulesFile))
     : call.reads ? !unread && reads.length > 0 && reads.every((file) => allows("read", file))
     : reason !== undefined && call.shell!.texts.every(onlyReads) && walks.every((walk) => walk.closed && !walk.substituted && !walk.defines && !walk.reasons.some((item) => NEVER.has(item)) && walk.runs.every((run) => plain(run, reach) && (!run.reasons.length || (covered(run, allow, reach) && !steered(run, walk.runs)))));

@@ -2828,7 +2828,7 @@ test("the agent is told what would be stopped, in its own prompt section and the
     assert.match(prompt()!, /Edit\(src\/\*\*\)/);
   });
   const rule = (index: number) => ({ kind: "bash", pattern: "x", text: "Bash(" + "x".repeat(400) + index + ")", file: "f" }) as const;
-  const long = agentSection(POLICY, { project: "/w", offered: [], held: false, saved: [], deny: Array.from({ length: 40 }, (_, index) => rule(index)), ask: [], allow: [], problems: [], doubts: [], entries: [] }, true);
+  const long = agentSection(POLICY, { project: "/w", trusted: true, offered: [], held: false, saved: [], deny: Array.from({ length: 40 }, (_, index) => rule(index)), ask: [], allow: [], problems: [], doubts: [], entries: [] }, true);
   assert.ok(long.length <= 6_000, String(long.length));
   assert.match(long, /\d+ more entries are left out here for length and still count/);
 });
@@ -3510,6 +3510,263 @@ test("rules: a worker's question offers always allow after Allow, saves it for t
     } finally { handlers.session_shutdown({}); await harness.close(C); }
   });
   await rm(root, { recursive: true, force: true });
+});
+
+/** The published extension in a terminal, with a project of its own: `main` asks as the main agent, `worker` as a worker, whose call is over once `ended` settles. */
+async function asking(config: unknown, use: (session: ReturnType<typeof terminal> & {
+  project: string; file: string; saved: () => Promise<any>; start: (trusted: boolean, cwd?: string) => void; stop: () => void; flat: () => string; quiet: () => Promise<void>; pick: (option: string) => Promise<void>; screen: () => Promise<void>;
+  main: (tool: string, input: JsonObject, signal?: AbortSignal) => Promise<{ block?: boolean; reason?: string } | undefined>;
+  worker: (tool: string, input: JsonObject) => Promise<{ ended: Promise<unknown>; done: () => boolean; answer: () => Promise<string>; harness: Harness }>;
+}) => Promise<void>) {
+  const { default: guards } = await import("./index.ts"), handlers: Record<string, Function> = {}, commands: Record<string, any> = {}, shown = terminal(), closing: (() => Promise<unknown>)[] = [];
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
+  const root = realpathSync(await mkdtemp(join(OUTSIDE, "guards-asking-"))), project = join(root, "project");
+  await mkdir(join(project, ".pi"), { recursive: true });
+  let ctx: any, hosts = 0;
+  try {
+    await withConfig(config, async (file) => {
+      const start = (trusted: boolean, cwd = project) => { ctx = { hasUI: true, mode: "tui", ui: shown.ui, cwd, isProjectTrusted: () => trusted, modelRegistry: { findOfType: () => undefined, getAvailable: () => [] }, sessionManager: { getEntries: () => [], getBranch: () => [] } }; handlers.session_start({}, ctx); };
+      const flat = () => shown.text().replace(/\s+/g, " "), quiet = () => new Promise<void>((resolve) => setTimeout(resolve, 600));
+      start(true);
+      try {
+        await use({
+          ...shown, project, file, start, flat, quiet, stop: () => handlers.session_shutdown({}), saved: async () => JSON.parse(await readFile(file, "utf8")),
+          pick: async (option) => { await quiet(); for (let left = 9; left && !flat().includes("→ " + option); left--) await shown.press("down"); assert.ok(flat().includes("→ " + option), option + " in " + shown.text()); await shown.press("enter"); },
+          screen: async () => { void commands.permissions.handler("", ctx); await shown.settled(); },
+          main: (tool, input, signal) => handlers.tool_call({ toolName: tool, input }, { ...ctx, ...(signal ? { signal } : {}) }),
+          worker: async (tool, input) => {
+            const host = (globalThis as any)[Symbol.for("pi-guards.host")], name = "asking-" + hosts++, { harness, worker } = await setup(host.extensions(name)[0], [call(tool, input), fauxAssistantMessage("done")]);
+            closing.push(() => harness.close(C));
+            host.opened(name, harness, defineSignal);
+            const conversation = await worker(), submission = await conversation.submit({ type: "input", content: "go" }, C);
+            let over = false;
+            const ended = submission.wait(C).then(() => { over = true; }, () => { over = true; });
+            while (!over && !shown.open()) await new Promise((resolve) => setTimeout(resolve, 10));
+            return { ended, done: () => over, answer: () => answerOf(harness, conversation.id), harness };
+          },
+        });
+      } finally { handlers.session_shutdown({}); for (const close of closing) await close(); }
+    });
+  } finally { publishDocs(); await rm(root, { recursive: true, force: true }); }
+}
+const LOOKUP = "mcp__docs__lookup", TOOL_ALWAYS = "Always allow this tool in this project: " + LOOKUP, SERVER_ALWAYS = "Always allow every tool of docs in this project, also those that change things";
+
+test("an MCP question can allow the tool or its server for this project, as the server is defined then, and only there", async () => {
+  await asking({ judgeModel: "off", other: 1 }, async ({ project, file, saved, start, flat, pick, press, quiet, worker, screen, open, notices, text }) => {
+    const before = await saved(), entry = (rule: string, fingerprint = "one") => ({ rule, server: "docs", fingerprint }), only = (...entries: unknown[]) => ({ ...before, projectAllow: { [project]: entries } });
+    const serve = (fingerprint = "one", own = false) => publishDocs({ server: { project: own ? undefined : project, fingerprint, config: { env: { KEY: "hunter22" } } } as any, extension: { tools: [{ name: LOOKUP }] }, readOnly: [] });
+    const asks = async (label: string) => { const parked = await worker(LOOKUP, { query: "q" }); assert.ok(!parked.done() && open() === 1, label); return parked; };
+    const runs = async (label: string) => { const ran = await worker(LOOKUP, { query: "q" }); assert.ok(ran.done(), label); assert.doesNotMatch(await ran.answer(), /denied|did not run/, label); };
+    const deny = async ({ ended }: { ended: Promise<unknown> }) => { await quiet(); await press("esc"); await ended; };
+    serve();
+    start(false);
+    let asked = await asks("not trusted");
+    assert.doesNotMatch(flat(), /Always allow|permission rule/, "a project's server needs Pi's trust");
+    await deny(asked);
+    start(true);
+    // Changed while the question is open: nothing is saved and nothing runs.
+    asked = await asks("before");
+    assert.ok(flat().includes(TOOL_ALWAYS + " " + SERVER_ALWAYS), text());
+    assert.match(flat(), /→ Deny Allow Always/);
+    serve("two");
+    mcpRan.length = 0;
+    await pick(SERVER_ALWAYS);
+    await asked.ended;
+    assert.deepEqual([await saved(), mcpRan], [before, []]);
+    assert.match(notices.join("\n"), /not saved, and the call does not run/);
+    serve();
+    asked = await asks("again");
+    await pick(TOOL_ALWAYS);
+    await asked.ended;
+    assert.deepEqual([await saved(), mcpRan], [only(entry(LOOKUP)), ["q"]]);
+    assert.doesNotMatch(await readFile(file, "utf8"), /hunter22/);
+    await runs("at once");
+    start(true);
+    await runs("after a restart");
+    serve("two");
+    await deny(await asks("another definition"));
+    await screen();
+    await press("right", "right", "down");
+    assert.match(flat(), /→ MCP mcp__docs__lookup this project This rule allows nothing now, as the definition of the server changed/);
+    await press("esc");
+    await quiet();
+    serve();
+    // The fingerprint does not hold the name.
+    const servers = (globalThis as any)[WORKER_MCP_KEY];
+    servers.entries = new Map([["docs__more", servers.entries.get("docs")]]);
+    await deny(await asks("another name with the same definition"));
+    serve();
+    start(true, join(project, ".pi"));
+    await deny(await asks("another project"));
+    start(false);
+    await deny(await asks("no trust"));
+    serve("one", true);
+    await runs("a server of the user's own needs no trust");
+    serve();
+    for (const list of ["deny", "ask"]) {
+      await writeFile(file, JSON.stringify({ ...only(entry(LOOKUP)), permissions: { [list]: ["mcp__docs__*"] } }));
+      start(true);
+      if (list === "deny") { const denied = await worker(LOOKUP, { query: "q" }); assert.match(await denied.answer(), /rule mcp__docs__\* in/); continue; }
+      asked = await asks("an ask rule");
+      assert.doesNotMatch(flat(), /Always allow/);
+      await deny(asked);
+    }
+    // One that lacks a part, or names another server than its rule, allows nothing; it is shown, and can be removed.
+    const wrong = [{ rule: LOOKUP, server: "docs" }, { rule: "mcp__docs__*", server: "other", fingerprint: "one" }, { rule: "mcp__*__lookup", server: "docs", fingerprint: "one" }, LOOKUP, { rule: "Bash(git push *)", server: "docs", fingerprint: "one" }];
+    await writeFile(file, JSON.stringify(only(...wrong)));
+    start(true);
+    await deny(await asks("unreadable"));
+    await screen();
+    await press("right", "right");
+    assert.match(flat(), /\[Allow 5\]/);
+    for (let left = wrong.length; left; left--) {
+      await press("down");
+      assert.match(flat(), /this project, cannot be read/);
+      await press("enter", "down", "enter", "up", "up", "up", "up", "up");
+    }
+    assert.deepEqual(await saved(), { ...before, projectAllow: {} });
+    await press("esc");
+    await quiet();
+    asked = await asks("removed");
+    await pick(SERVER_ALWAYS);
+    await asked.ended;
+    assert.deepEqual(await saved(), only(entry("mcp__docs__*")));
+    await runs("every tool");
+    await screen();
+    await press("right", "right", "down", "enter");
+    assert.match(flat(), /Remove this rule from Allow\?.*mcp__docs__\*.*for this project and the server docs/);
+    await press("down", "enter", "esc");
+    await quiet();
+    await deny(await asks("removed at once"));
+  });
+});
+
+test("/permissions says where an Allow for an MCP tool holds, and saves one for a server the project defines as the project's", async () => {
+  await asking({ judgeModel: "off" }, async ({ project, saved, start, flat, press, screen, worker }) => {
+    const type = async (pattern: string) => { await press("enter", "enter", "down", "down", "down", "enter", ...pattern); };
+    await screen();
+    await press("right", "right");
+    await type("mcp__docs__*");
+    assert.match(flat(), /Saves: mcp__docs__\* Allow, in all projects, only for a server of your own mcp\.json\. No such server is known now; for one a project defines, a worker's question offers to allow it/);
+    serveDocs();
+    await press("x", "\x7f");
+    assert.match(flat(), /only for a server of your own mcp\.json enter save/);
+    serveDocs({ project });
+    await press("x", "\x7f");
+    assert.match(flat(), /Allow, in this project only, for the server docs as the project defines it now enter save/);
+    await press("enter");
+    assert.match(flat(), /→ MCP mcp__docs__\* this project/);
+    assert.deepEqual(await saved(), { judgeModel: "off", projectAllow: { [project]: [{ rule: "mcp__docs__*", server: "docs", fingerprint: "docs" }] } });
+    await press("esc");
+    const ran = await worker(LOOKUP, { query: "q" });
+    assert.ok(ran.done());
+    // One of the user's list that this server's definition by the project leaves without effect says so.
+    await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ judgeModel: "off", permissions: { allow: ["mcp__docs__*"] } }));
+    start(false);
+    await screen();
+    await press("right", "right", "down");
+    assert.match(flat(), /allows nothing for the server docs, which this project defines/);
+    await press("up");
+    await type("mcp__docs__lookup");
+    assert.match(flat(), /It allows nothing until Pi trusts the project/);
+    await press("esc", "esc", "esc", "esc");
+  });
+});
+
+test("a question leads to the steps of a rule, prefilled with what clears the call, and rules on the call again once it is saved", async () => {
+  const ADD = "Add a permission rule…", PUSH = "git push -f origin main";
+  await asking({ judgeModel: "off" }, async ({ project, file, saved, start, stop, flat, pick, press, quiet, main, worker, open, text }) => {
+    const before = await readFile(file, "utf8"), reset = async () => { await writeFile(file, before); start(true); };
+    const opened = async (tool: string, input: JsonObject, signal?: AbortSignal) => { const result = main(tool, input, signal); await press(); return { result }; };
+    let { result } = await opened("bash", { command: PUSH });
+    assert.match(flat(), /→ Deny this time Allow .* Add a permission rule… Deny for this session/);
+    await pick(ADD);
+    assert.match(flat(), /Step 3 of 3.*> git push \* Saves: Bash\(git push \*\) Allow, in all projects/);
+    await press("enter");
+    assert.equal(await readFile(file, "utf8"), before, "an Enter that was still coming saves nothing");
+    // Esc through the steps leads back to the question, which is still open.
+    await quiet();
+    await press("esc");
+    assert.match(flat(), /Step 2 of 3.*→ Command/);
+    await press("esc");
+    assert.match(flat(), /Step 1 of 3.*→ Allow it/);
+    const second = main("bash", { command: "git push -f other" });
+    await press("esc");
+    assert.match(flat(), /Allow pushing to a remote\? ┃ git push -f origin main .*→ Deny this time/);
+    assert.doesNotMatch(flat(), /Saved under/);
+    assert.equal(await readFile(file, "utf8"), before);
+    await pick(ADD);
+    assert.match(flat(), /A question is waiting for you/);
+    await quiet();
+    // One that does not cover the call: said, and asked again.
+    await press("clear", ..."npm publish *", "enter");
+    assert.match(flat(), /Saved under Allow: Bash\(npm publish \*\)\. It does not cover this call\./);
+    await pick(ADD);
+    await quiet();
+    await press("enter");
+    assert.equal(await result, undefined, "saved and run");
+    assert.equal(await second, undefined, "the one that waited is ruled on when its turn comes");
+    assert.deepEqual([(await saved()).permissions, open()], [{ allow: ["Bash(npm publish *)", "Bash(git push *)"] }, 0]);
+
+    for (const [ups, list] of [[1, "ask"], [2, "deny"]] as const) {
+      await reset();
+      ({ result } = await opened("bash", { command: PUSH }));
+      await pick(ADD);
+      await quiet();
+      await press("esc", "esc", ...Array(ups).fill("up"), "enter", "enter", "enter");
+      assert.deepEqual((await saved()).permissions, { [list]: ["Bash(git push *)"] });
+      if (list === "deny") { assert.match((await result)!.reason!, /rule Bash\(git push \*\).*forbids this call/); continue; }
+      assert.match(flat(), /Saved under Ask me: Bash\(git push \*\)\. Your rules ask about this call\./);
+      assert.doesNotMatch(flat(), /permission rule…|for this session, whatever/);
+      await quiet();
+      await press("esc");
+      assert.match((await result)!.reason!, /did not allow/);
+    }
+    await reset();
+    // [the call, what is prefilled; undefined when no rule of a useful form can clear it]
+    for (const [tool, input, prefilled] of [
+      ["bash", { command: "npm publish --tag x" }, "npm publish *"], ["bash", { command: "rm -rf ../dist" }, "rm -rf ../dist"], ["bash", { command: "vercel --prod" }, "vercel --prod"], ["bash", { command: "timeout 5 git push -f" }, "git push *"],
+      ["bash", { command: "git push -f https://me:hunter22@h.example/a" }, ""], ["edit", { path: ".git/config" }, "/" + join(project, ".git", "config")], ["read", { path: ".env" }, "/" + join(project, ".env")], ["bash", { command: "cat .env" }, "/" + join(project, ".env")],
+      ["bash", { command: "npx wrangler deploy" }, undefined], ["bash", { command: "sudo ls" }, undefined], ["bash", { command: "$X push" }, undefined], ["bash", { command: "git push -f && npm publish" }, undefined], ["edit", { path: join(AGENT_DIR, "trust.json") }, undefined],
+    ] as [string, JsonObject, string | undefined][]) {
+      ({ result } = await opened(tool, input));
+      const label = JSON.stringify(input) + "\n" + text();
+      assert.equal(open(), 1, label);
+      assert.equal(flat().includes(ADD), prefilled !== undefined, label);
+      if (prefilled !== undefined) {
+        await pick(ADD);
+        // The line that tells what is saved holds a long path whole; the field scrolls it.
+        const kind = tool === "edit" ? "Edit" : prefilled.endsWith(".env") ? "Read" : "Bash";
+        assert.ok(text().replace(/\s/g, "").includes(prefilled ? ("Saves:" + kind + "(" + prefilled + ")Allow").replace(/\s/g, "") : ">Saves:nothingyet"), prefilled + "\n" + text());
+        await quiet();
+        await press("esc", "esc", "esc");
+      }
+      await quiet();
+      await press("esc");
+      assert.equal((await result)?.block, true, label);
+    }
+    // A worker's question, and what ends one while the steps are open.
+    const asked = await worker("bash", { command: PUSH });
+    await pick(ADD);
+    await quiet();
+    ran.length = 0;
+    await press("enter");
+    await asked.ended;
+    assert.deepEqual([ran, (await saved()).permissions], [[PUSH], { allow: ["Bash(git push *)"] }]);
+    await reset();
+    const own = new AbortController();
+    ({ result } = await opened("bash", { command: PUSH }, own.signal));
+    await pick(ADD);
+    own.abort();
+    assert.equal((await result)?.block, true);
+    assert.equal(open(), 0);
+    const parked = await worker("bash", { command: PUSH });
+    await pick(ADD);
+    assert.match(flat(), /Step 3 of 3/);
+    stop();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual([open(), parked.done(), await readFile(file, "utf8")], [0, false, before]);
+  });
 });
 
 test("rules: a project may deny and ask but not allow by itself, and its rules hold for a worker in another directory", async () => {

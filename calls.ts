@@ -16,9 +16,26 @@ export const READ_TOOLS: ReadonlySet<string> = new Set(["read", "grep"]);
 const NO_DIRECTORY = "/nonexistent-pi-guards-check-directory";
 /** Pi names a server's tool `mcp__<server>__<tool>`; workers reach them only through durable workers' (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) own connections. */
 export const isMcpTool = (tool: string) => tool.startsWith("mcp__");
+/** The servers workers have now, by name; one that is still connecting has no tools. */
+const mcpServers = (): ReadonlyMap<string, WorkerMcpEntry> => (globalThis as Record<symbol, WorkerMcpState | undefined>)[WORKER_MCP_KEY]?.entries ?? new Map();
+type NamedServer = WorkerMcpEntry & { name: string };
+export const mcpServerNamed = (name: string): NamedServer | undefined => { const entry = mcpServers().get(name); return entry && { name, ...entry }; };
 /** The server that gives workers `tool` now; undefined while none is connected. */
-export const mcpServerOf = (tool: string): WorkerMcpEntry | undefined => [...(globalThis as Record<symbol, WorkerMcpState | undefined>)[WORKER_MCP_KEY]?.entries?.values() ?? []]
-  .find(({ extension }) => extension.tools?.some(({ name }) => name === tool));
+export const mcpServerOf = (tool: string): NamedServer | undefined => {
+  for (const [name, entry] of mcpServers()) if (entry.extension.tools?.some((item) => item.name === tool)) return { name, ...entry };
+  return undefined;
+};
+/** The pattern of every tool of the server `name`, whose tools pi-mcp names with `_` for `-`. */
+export const everyTool = (name: string) => `mcp__${name.replaceAll("-", "_")}__*`;
+/** The server the rule `pattern` speaks of, as far as one is known now: that of the tool, or the one whose name it starts with. */
+export const mcpServerFor = (pattern: string): NamedServer | undefined => mcpServerOf(pattern)
+  ?? [...mcpServers().keys()].filter((name) => pattern.startsWith(everyTool(name).slice(0, -1))).sort((a, b) => b.length - a.length).map(mcpServerNamed)[0];
+/** What a rule needs of a file tool's arguments; undefined for another tool. The text a call writes is left out. */
+export function fileInput(tool: string, args: unknown): { path?: string; glob?: string; images?: string[] } | undefined {
+  if (!FILE_TOOLS.has(tool) && !READ_TOOLS.has(tool) && tool !== "generate_image") return undefined;
+  const { path, glob, images } = (args ?? {}) as Record<string, unknown>;
+  return { ...(typeof path === "string" ? { path } : {}), ...(typeof glob === "string" ? { glob } : {}), ...(Array.isArray(images) ? { images: images.filter((image) => typeof image === "string") } : {}) };
+}
 
 /** `command` is the call as a person reads it, whole: the approval key is made from it. `shell` holds the texts a shell runs and the directories each may run in. */
 export type Call = { command: string; shell?: { texts: readonly string[]; dirs: readonly (string | undefined)[] }; edit?: string; reads?: readonly string[]; mcp?: true };

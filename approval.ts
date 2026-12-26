@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { AgentDoc, defineExtension, defineSignal, hook, ToolTask, type Extension, type Harness, type SignalResult, type SignalToken, type TaskGraph, type TaskId } from "@earendil-works/pi-durable";
-import { CHECK_TOOLS, READ_TOOLS, SHELL_TOOLS, TEST_COMMAND_TOOLS, callOf, isMcpTool, mcpServerOf } from "./calls.ts";
+import { CHECK_TOOLS, READ_TOOLS, SHELL_TOOLS, TEST_COMMAND_TOOLS, callOf, fileInput, isMcpTool, mcpServerOf } from "./calls.ts";
 import { cascade, type Cascaded, type Memory } from "./cascade.ts";
 import type { CalibrationInput } from "./calibration.ts";
 import { classifierLabel, type Decider, type Verdict } from "./decision.ts";
@@ -66,8 +66,8 @@ export const adviceOf = ({ decision, judgement }: Cascaded) => [
   ...(judgement ? [`Judge: ${judgement.why}`] : []),
 ];
 export type ApprovalRequest = { taskId: number; conversationId: number; key: string; command: string; reason: string; at: number; advice?: string;
-  /** The tool and the folder of a shell call, to tell whether a rule could allow it. */
-  tool?: string; cwd?: string };
+  /** The tool and the folder of a shell, file or MCP call, to tell whether a rule could allow it, with the paths of a file call and the server of an MCP call as it was defined then. */
+  tool?: string; cwd?: string; input?: { path?: string; glob?: string; images?: string[] }; mcp?: { server: string; fingerprint: string } };
 /** The answer to a parked call. Hosts build their own token from it (see `decide()`). */
 export const APPROVAL_SIGNAL = { name: "guards.approval", version: 1, schema: Type.Object({ allow: Type.Boolean(), note: Type.Optional(Type.String()) }) };
 export type Decision = { allow: boolean; note?: string };
@@ -165,8 +165,8 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
             current.log?.({ source: "worker", tool: call.name, reason, command, ...said, outcome, by: said.judgement ? "judge" : "decision model" }, `${once}:${outcome}`);
             return verdict === "allow" ? undefined : { block: blockedBy(said.judgement!) };
           }
-          const advice = adviceOf(said).join("; ") || undefined;
-          if (!asked) await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(sessionKind(call.name) ? { tool: call.name, ...(cwd ? { cwd } : {}) } : {}), ...(advice ? { advice } : {}) }, context);
+          const advice = adviceOf(said).join("; ") || undefined, input = fileInput(call.name, call.arguments);
+          if (!asked) await api.memo<ApprovalRequest>(`${REQUEST_MEMO}${key}`, { taskId: api.taskId, conversationId: api.conversationId, key, command, reason, at: api.now(), ...(server || input || sessionKind(call.name) ? { tool: call.name, ...(cwd ? { cwd } : {}) } : {}), ...(input ? { input } : {}), ...(server ? { mcp: { server: server.name, fingerprint: server.server.fingerprint } } : {}), ...(advice ? { advice } : {}) }, context);
           return { sleep: { signals: [ApprovalDecision.key(key)] } };
         },
       }),

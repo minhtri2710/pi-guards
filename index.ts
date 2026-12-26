@@ -11,17 +11,18 @@ import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from ".
 import { classifierLabel, createDecider, DEFAULT_THRESHOLD, JEV } from "./decision.ts";
 import { createJudge, type RecordUsage, textOf, type Words } from "./judge.ts";
 import { agentSection, loadPolicy, type Policy, remotesAtStart, remotesNow, type SeenRemotes } from "./policy.ts";
-import { askPerson, QUIET_MS } from "./prompt.ts";
+import { afterQuiet, askPerson, type Question, QUIET_MS } from "./prompt.ts";
 import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
+import { MCP_REASON } from "./risk-reasons.ts";
 import { commandKeys, foldersOf, riskOf } from "./risk.ts";
-import { callOf } from "./calls.ts";
-import { type Applied, type Entry, LISTS, type PermissionRules, acceptAllow, addRule, exactRule, loadRules, refuseAllow, removeEntry, ruleOf, rulingOn, saveAllow, savedTrust, sameRules } from "./rules.ts";
-import { labelOf, type Row, type Rulebook, RulesScreen, settingsScreen, type Stage } from "./screens.ts";
+import { callOf, mcpServerFor, mcpServerNamed, mcpServerOf } from "./calls.ts";
+import { type Applied, type Entry, LISTS, type PermissionRules, acceptAllow, addRule, exactRule, loadRules, mcpRules, refuseAllow, removeEntry, ruleOf, type Ruling, rulingOn, saveAllow, savedTrust, sameRules, suggestRule } from "./rules.ts";
+import { type Added, type Adding, AddRule, labelOf, type Row, type Rulebook, RulesScreen, settingsScreen, type Stage } from "./screens.ts";
 import { DEFAULT_JUDGE, readSetting, type SettingKey, type Settings, settingsFile, writeSetting } from "./settings.ts";
 
 const MESSAGE_TYPE = "guards-pending";
 const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
-const DENY = "Deny", DENY_NOTE = "Deny with a reason";
+const DENY = "Deny", DENY_NOTE = "Deny with a reason", ADD_RULE = "Add a permission rule…";
 // The first option is preselected: a stray Enter never allows. A worker keeps waiting; the main agent's call is blocked.
 // A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the model
 // registry the models run on lives in a process-wide slot, and a gate kept across /reload still asks them.
@@ -111,12 +112,13 @@ export default function (pi: ExtensionAPI) {
   const ruling: Rules["ruling"] = (tool, args, cwd, reason) => rulingOn(permissions ??= loadRules(process.cwd()), tool, args, cwd, reason);
   type Rule = PermissionRules["allow"][number];
   /** The question shows the command in full already: a long one is not repeated, which would take the rows it is read in. */
-  const alwaysText = (rule: Rule) => `Always allow in this project: ${rule.text.length > 100 ? "exactly the command above" : rule.text}`;
+  const alwaysText = ({ text, server }: Rule) => !server ? `Always allow in this project: ${text.length > 100 ? "exactly the command above" : text}`
+    : text.endsWith("*") ? `Always allow every tool of ${server.name} in this project, also those that change things` : `Always allow this tool in this project: ${text}`;
   /** Saves `rule` for `project` and lets it hold at once, for workers too; the call it was chosen for runs either way. */
   const always = async (project: string, rule: Rule, notify: (text: string, level: "info" | "error") => void) => {
-    try { await saveAllow(project, rule); } catch (error) { notify(`pi-guards: not saved, so this call alone is allowed: ${plain((error as Error).message)}`, "error"); return; }
-    if (permissions?.project === project && !permissions.saved.some((item) => item.text === rule.text)) permissions = { ...permissions, saved: [...permissions.saved, rule] };
-    notify(`pi-guards: always allowed in this project: ${rule.text}. /permissions lists these rules.`, "info");
+    const problem = await changeRules(project, () => saveAllow(project, rule));
+    if (problem) notify(`pi-guards: not saved, so this call alone is allowed: ${problem}`, "error");
+    else notify(`pi-guards: always allowed in this project: ${rule.text}. /permissions lists these rules.`, "info");
   };
   const STATE = "pi-guards-state";
   const show = (ctx: ExtensionContext) => { if (ctx.hasUI) ctx.ui.setStatus("pi-guards", off ? "guards off" : undefined); };
@@ -193,20 +195,45 @@ export default function (pi: ExtensionAPI) {
     asking = turn.catch(() => {});
     return turn;
   };
-  // A screen takes its turn among the questions: one that arrives meanwhile waits until it closes, so no key typed for the screen answers it.
-  const showScreen = (ctx: ExtensionContext, message: string, build: (stage: Stage, done: () => void, signal: AbortSignal) => ReturnType<typeof settingsScreen>) => queue(async (signal) => {
+  /** A screen in Pi's editor's place, until it is done or `signal` aborts. `quiet`: the keys still coming were typed for the question before it. */
+  const openScreen = async <T>(ui: ExtensionContext["ui"], message: string, build: (stage: Stage, done: (value?: T) => void) => ReturnType<typeof settingsScreen>, signal: AbortSignal, quiet = false): Promise<T | undefined> => {
     let close = () => {};
     try {
-      await ctx.ui.custom<void>((tui, theme, keys, done) => {
-        close = () => done();
+      return await ui.custom<T | undefined>((tui, theme, keys, done) => {
+        close = () => done(undefined);
         signal.addEventListener("abort", close, { once: true });
+        if (signal.aborted) close();
         redraw = () => tui.requestRender();
         const waiting = () => { const count = [...queued].filter((open) => open()).length; return count ? `${count === 1 ? "A question is" : `${count} questions are`} waiting for you. Close this screen to answer.` : undefined; };
-        return build({ theme, keys, rows: () => tui.terminal.rows, redraw: () => redraw(), waiting }, close, signal);
+        const view = build({ theme, keys, rows: () => tui.terminal.rows, redraw: () => redraw(), waiting }, done);
+        if (quiet) view.handleInput = afterQuiet(view.handleInput!.bind(view));
+        return view;
       }, { blocked: { kind: "question", message } });
     } finally { signal.removeEventListener("abort", close); redraw = () => {}; closedAt = Date.now(); }
-  }, () => false);
+  };
+  // A screen takes its turn among the questions: one that arrives meanwhile waits until it closes, so no key typed for the screen answers it.
+  const showScreen = (ctx: ExtensionContext, message: string, build: (stage: Stage, done: () => void, signal: AbortSignal) => ReturnType<typeof settingsScreen>) =>
+    queue((signal) => openScreen<void>(ctx.ui, message, (stage, done) => build(stage, () => done(), signal), signal), () => false);
   const settle = () => Date.now() - closedAt < QUIET_MS;
+  type Answer = { choice?: string | undefined; ruled?: Ruling };
+  /**
+   * Asks about a call in its turn, and opens the steps of a rule from there, until it is answered or the rules settle it: one saved meanwhile, here
+   * or for the question before, may. `build` gives the question, told whether a rule asks for it.
+   */
+  const askCall = async (asker: Pick<ExtensionContext, "ui" | "mode">, call: { tool?: string | undefined; args: unknown; cwd: string | undefined; reason: string | undefined }, build: (asking: boolean) => Question, signal: AbortSignal): Promise<Answer> => {
+    const { tool, args, cwd, reason } = call;
+    for (let added: Added | undefined; ;) {
+      const now = tool && !off ? ruling!(tool, args, cwd, reason) : undefined;
+      if (now && now.kind !== "ask") return { ruled: now };
+      const question = build(now?.kind === "ask"), about = asker.mode === "tui" && tool && !off && permissions && reason !== undefined ? suggestRule(permissions, tool, args, cwd, reason) : undefined;
+      const told = added ? [`Saved under ${LIST[LISTS[added.list]].name}: ${visible(added.text)}. ${now ? "Your rules ask about this call." : "It does not cover this call."}`] : [];
+      const choice = await askPerson(asker, { ...question, advice: [...told, ...question.advice], options: about ? [...question.options.slice(0, -1), ADD_RULE, ...question.options.slice(-1)] : question.options, settle: settle() }, signal);
+      if (choice !== ADD_RULE || !about) return { choice };
+      added = await openScreen<Added>(asker.ui, "Add a permission rule", (stage, done) => new AddRule(stage, adding, { action: LISTS.indexOf("allow"), kind: KINDS.findIndex(({ kind }) => kind === about.kind), text: about.content }, done), signal, true);
+      if (signal.aborted) return {};
+      if (added) asker.ui.notify(`pi-guards: saved under ${LIST[LISTS[added.list]].name}: ${visible(added.text)}. /permissions lists these rules.`, "info");
+    }
+  };
   // Still parked here, as the task graph now shows it: a call answered or cancelled meanwhile is not asked.
   const stillParked = (item: Pending) => hosts.get(item.host)?.parked.some((request) => request.taskId === item.request.taskId && request.key === item.request.key) ?? false;
   // Headless notices already in this session, so a reload or reopen does not add the same message again.
@@ -239,19 +266,21 @@ export default function (pi: ExtensionAPI) {
       prompting.set(key, own);
       try {
         // Deny is first, so preselected: a stray Enter blocks. Esc (undefined) is Deny, with no note; only the signal (answered elsewhere, left the list, shutdown) answers nothing.
-        const { tool, cwd = process.cwd(), command, reason } = item.request, project = permissions?.project;
-        const rule = tool && project !== undefined ? exactRule(permissions!, tool, { command }, cwd, reason) : undefined;
-        const elsewhere = rule && !sameFolder(cwd, project!) ? [`The worker runs in ${plain(cwd)}. "Always allow" saves the rule for ${plain(project!)}, the project of this session, and its workers.`] : [];
-        const choice = await askPerson(
-          { ui: prompts, mode },
-          {
+        const { tool, cwd = process.cwd(), command, input, mcp } = item.request, project = permissions?.project, args = input ?? { command };
+        // Read again: the request tells the ask rule instead, when one asked.
+        const reason = mcp ? MCP_REASON : tool && flagged({ riskOf, fileRisk }, tool, args, cwd)?.reason;
+        let lasting: Rule[] = [];
+        const { choice, ruled } = await askCall({ ui: prompts, mode }, { tool, args, cwd, reason }, () => {
+          const exact = tool && permissions && reason && !mcp ? exactRule(permissions, tool, args, cwd, reason) : undefined;
+          lasting = tool && permissions && mcp ? mcpRules(permissions, tool, mcp, MCP_REASON) : exact ? [exact] : [];
+          const elsewhere = lasting.length && !sameFolder(cwd, project!) ? [`The worker runs in ${plain(cwd)}. "Always allow" saves the rule for ${plain(project!)}, the project of this session, and its workers.`] : [];
+          return {
             title: `${item.host} worker asks to run ${item.request.reason}`,
             command: shown(item.request.command),
             advice: [...(item.request.advice ? [plain(item.request.advice)] : []), ...elsewhere],
-            options: [DENY, ALLOW, ...(rule ? [alwaysText(rule)] : []), DENY_NOTE],
-            settle: settle()
-          },
-          signal);
+            options: [DENY, ALLOW, ...lasting.map(alwaysText), DENY_NOTE]
+          };
+        }, signal);
         if (signal.aborted) return;
         let rawNote: string | undefined;
         if (choice === DENY_NOTE) {
@@ -260,9 +289,13 @@ export default function (pi: ExtensionAPI) {
         }
         const note = rawNote?.trim();
         // An answer, expiry or cancel landing after the prompt shows in the result (duplicate, closed, not_found).
-        const allowed = choice === ALLOW || (rule !== undefined && choice === alwaysText(rule));
-        if (allowed && choice !== ALLOW) await always(project!, rule!, (text, level) => prompts.notify(text, level));
-        const result = await answerCall(item, allowed, note || undefined);
+        const kept = lasting.find((rule) => choice === alwaysText(rule)), server = kept?.server && mcpServerOf(tool!);
+        // The answer was for the server as the question showed it. The gate refuses the call by itself then; the denial holds should the definition change back first.
+        const changed = !!kept?.server && (server?.name !== kept.server.name || server.server.fingerprint !== kept.server.fingerprint);
+        if (changed) prompts.notify(`pi-guards: not saved, and the call does not run: the MCP server ${kept.server!.name} is not as it was when the question opened.`, "error");
+        else if (kept) await always(project!, kept, (text, level) => prompts.notify(text, level));
+        const allowed = ruled ? ruled.kind === "allow" : choice === ALLOW || (!!kept && !changed);
+        const result = await answerCall(item, allowed, changed ? "The definition of its MCP server changed while the question was open." : note || undefined);
         prompts.notify(`${allowed ? "Allowed" : "Denied"} ${id(item)}: ${result}.`, result === "delivered" ? "info" : "warning");
       } finally {
         if (prompting.get(key) === own) prompting.delete(key);
@@ -489,26 +522,27 @@ export default function (pi: ExtensionAPI) {
     if (judgement?.verdict === "allow") { record("allow", "judge"); notify(`Judge allowed ${reason}: ${plain(judgement.why)}: ${brief}`, "info"); return undefined; }
     if (judgement?.verdict === "block") { record("deny", "judge"); notify(`Judge blocked ${reason}: ${plain(judgement.why)}: ${brief}`, "warning"); return { block: true, reason: plain(blockedBy(judgement)) }; }
     if (!ctx.hasUI) { record("deny", "no ui"); return { block: true, reason: `Blocked without a UI to confirm (${reason}).` }; }
-    const advice = adviceOf(said).map(plain), project = permissions?.project, exactly = asking || !permissions ? undefined : exactRule(permissions, event.toolName, event.input, ctx.cwd, reason);
+    const advice = adviceOf(said).map(plain), project = permissions?.project;
+    let exactly: Rule | undefined;
     // Queued behind worker prompts; an aborted turn drops its prompt instead of asking later.
     const turn = queue(async (signal) => {
       if (ctx.signal?.aborted) return undefined;
-      return askPerson(
-        ctx,
-        {
+      return askCall(ctx, { tool: event.toolName, args: event.input, cwd: ctx.cwd, reason: found?.reason }, (asking) => {
+        exactly = asking || !permissions ? undefined : exactRule(permissions, event.toolName, event.input, ctx.cwd, reason);
+        return {
           title: `Allow ${reason}?`,
           command: shown(command),
           advice,
-          options: [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), ...(exactly ? [alwaysText(exactly)] : []), DENY_SESSION],
-          settle: settle()
-        },
-        ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal
-    ); }, () => !ctx.signal?.aborted);
+          options: [DENY_ONCE, ALLOW, ...(kind && !asking ? [allowSession] : []), ...(exactly ? [alwaysText(exactly)] : []), DENY_SESSION]
+        };
+      }, ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal);
+    }, () => !ctx.signal?.aborted);
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
-    const choice = await untilAborted(turn, ctx.signal);
+    const { choice, ruled } = await untilAborted(turn, ctx.signal) ?? {} as Answer;
     // An aborted turn is no one's answer: the calibration log keeps only what a person chose.
-    if (!ctx.signal?.aborted) record(choice === ALLOW || choice === allowSession || (exactly && choice === alwaysText(exactly)) ? "allow" : "deny", "person");
-    if (choice === ALLOW) return undefined;
+    if (!ctx.signal?.aborted) record(ruled?.kind === "allow" || choice === ALLOW || choice === allowSession || (exactly && choice === alwaysText(exactly)) ? "allow" : "deny", "person");
+    if (ruled?.kind === "deny") return { block: true, reason: deniedBy(plain(ruled.why)) };
+    if (ruled || choice === ALLOW) return undefined;
     if (choice === allowSession) { if (keySet) keySet.forEach((key) => allowedKeys.add(key)); else allowedForSession.add(command); return undefined; }
     if (exactly && choice === alwaysText(exactly)) { await always(project!, exactly, notify); return undefined; }
     if (choice === DENY_SESSION) {
@@ -597,7 +631,7 @@ export default function (pi: ExtensionAPI) {
   const LIST = {
     deny: { name: "Block", choice: "Block it", color: "error", about: "Always blocked, whatever anyone says." },
     ask: { name: "Ask me", choice: "Ask me", color: "warning", about: "You are asked every time." },
-    allow: { name: "Allow", choice: "Allow it", color: "success", about: "Runs without a question and without a model." },
+    allow: { name: "Allow", choice: "Allow it", color: "success", about: "Runs without asking. The gravest, such as sudo, still ask." },
   } as const;
   const FROM = { user: "all projects", saved: "this project", project: "project file" };
   const WHERE = { user: "in your own file, for all projects", saved: "in your own file, for exactly this command in this project", project: "in the project's own file, which is not changed here" };
@@ -621,7 +655,7 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     } catch (error) { return plain((error as Error).message); }
   };
-  const keyOfRule = (from: Entry["from"], text: string) => `${from}\0${text}`;
+  const keyOfRule = (from: Entry["from"], { text, server }: Rule) => JSON.stringify([from, text, server]);
   /** The rules as the files hold them now. The session keeps those it started with, and what was changed here since. */
   const rulebook = (ctx: ExtensionContext, signal: AbortSignal): Rulebook => {
     const rules = permissions ??= loadRules(ctx.cwd ?? process.cwd());
@@ -631,15 +665,19 @@ export default function (pi: ExtensionAPI) {
     const own = (rules: PermissionRules) => rules.allow.filter((rule) => rule.file === settingsFile());
     const texts = (rules: PermissionRules["offered"]) => rules.map((rule) => visible(rule.text)).join("\n");
     const row = (list: Entry["list"], entry: Entry): Row => {
-      const { from, value, rule, why } = entry, text = visible(rule ? rule.text : typeof value === "string" ? value : JSON.stringify(value)), waits = list === "allow" && from === "project" && !held;
+      const { from, value, rule } = entry, served = rule?.server && mcpServerNamed(rule.server.name)?.server.fingerprint;
+      const known = list === "allow" && rule?.kind === "mcp" && !rule.server ? mcpServerFor(rule.pattern) : undefined;
+      const why = served !== undefined && served !== rule!.server!.fingerprint ? "allows nothing now, as the definition of the server changed since you allowed it"
+        : known && known.server.project !== undefined ? `allows nothing for the server ${known.name}, which this project defines: add it again here, or from a worker's question` : entry.why, where = rule?.server ? `in your own file, for this project and the server ${visible(rule.server.name)} as it was defined then` : WHERE[from];
+      const text = visible(rule ? rule.text : typeof value === "string" ? value : JSON.stringify(value)), waits = list === "allow" && from === "project" && !held;
       return {
-        ...(rule ? { key: keyOfRule(from, rule.text), kind: KIND[rule.kind] } : {}), text: rule && rule.kind !== "mcp" ? text.slice(text.indexOf("(") + 1, -1) : text,
+        ...(rule ? { key: keyOfRule(from, rule), kind: KIND[rule.kind] } : {}), text: rule && rule.kind !== "mcp" ? text.slice(text.indexOf("(") + 1, -1) : text,
         from: FROM[from] + (!rule ? ", cannot be read" : waits ? ", waiting" : ""), warn: !!why || waits,
-        about: `${why ? `${rule ? "This rule " : "Cannot be read: "}${visible(why)}. ` : ""}Saved ${rule && text.length <= 100 ? `as ${text} ` : ""}${WHERE[from]}.`,
+        about: `${why ? `${rule ? "This rule " : "Cannot be read: "}${visible(why)}. ` : ""}Saved ${rule && text.length <= 100 ? `as ${text} ` : ""}${where}.`,
         pick: async () => {
           if (from === "project") { await ask(`A rule of this project, under ${LIST[list].name}`, text, `It stands in ${visible(join(project, ".pi", CONFIG_FILE))}, which is not changed here.`, ["Close"]); return; }
           const remove = "Remove";
-          if (await ask(`Remove this rule from ${LIST[list].name}?`, text, `Saved ${WHERE[from]}. ${rule ? "It stops counting at once, for workers too." : `It cannot be read: ${visible(why!)}.`}`, ["Keep", remove]) === remove) await change(() => removeEntry(project, entry));
+          if (await ask(`Remove this rule from ${LIST[list].name}?`, text, `Saved ${where}. ${rule ? "It stops counting at once, for workers too." : `It cannot be read: ${visible(why!)}.`}`, ["Keep", remove]) === remove) await change(() => removeEntry(project, entry));
         },
       };
     };
@@ -676,17 +714,27 @@ export default function (pi: ExtensionAPI) {
   const rulesIn = ({ rows }: Rulebook["lists"][number]) => rows.filter((row) => row.from);
   /** How many rules the lists of /permissions show. */
   const ruleCount = (ctx: ExtensionContext) => { const count = rulebook(ctx, life.signal).lists.flatMap(rulesIn).length; return `${count} ${count === 1 ? "rule" : "rules"}`; };
-  const rulesScreen = (ctx: ExtensionContext, stage: Stage, done: () => void, signal: AbortSignal) => new RulesScreen(stage, () => rulebook(ctx, signal), {
+  /** The rule a text of the add steps makes for the list `action`, and where it holds. An Allow for an MCP server that this project defines is saved for the project, as in the user's list it would allow nothing. */
+  const drafted = (action: number, kind: number, text: string): { rule: Rule; where: string } | string => {
+    const rule = ruleOf(KINDS[kind].kind, text), list = LISTS[action];
+    if (typeof rule === "string" || rule.kind !== "mcp" || list !== "allow") return typeof rule === "string" ? rule : { rule, where: "in all projects" };
+    const known = mcpServerFor(rule.pattern);
+    if (known && known.server.project !== undefined) return { rule: { ...rule, server: { name: known.name, fingerprint: known.server.fingerprint } }, where: `in this project only, for the server ${known.name} as the project defines it now${permissions?.trusted ? "" : ". It allows nothing until Pi trusts the project"}` };
+    return { rule, where: `in all projects, only for a server of your own mcp.json${known ? "" : ". No such server is known now; for one a project defines, a worker's question offers to allow it"}` };
+  };
+  const adding: Adding = {
     actions: LISTS.map((list) => ({ label: LIST[list].choice, hint: LIST[list].about })),
     kinds: KINDS,
     about: (action, kind) => patterns(LISTS[action], KINDS[kind].kind),
-    preview: (action, kind, text) => { const rule = ruleOf(KINDS[kind].kind, text); return typeof rule === "string" ? ["Saves: nothing yet"] : [`Saves: ${visible(rule.text)}`, `${LIST[LISTS[action]].name}, in all projects`]; },
+    preview: (action, kind, text) => { const draft = drafted(action, kind, text); return typeof draft === "string" ? ["Saves: nothing yet"] : [`Saves: ${visible(draft.rule.text)}`, `${LIST[LISTS[action]].name}, ${draft.where}`]; },
     save: async (action, kind, text) => {
-      const rule = ruleOf(KINDS[kind].kind, text);
-      const problem = typeof rule === "string" ? visible(rule) : await changeRules(permissions!.project, () => addRule(LISTS[action], rule));
-      return typeof rule === "string" || problem ? { refused: `Not saved: ${problem}.` } : { key: keyOfRule("user", rule.text) };
+      const draft = drafted(action, kind, text), project = permissions!.project;
+      if (typeof draft === "string") return { refused: `Not saved: ${visible(draft)}.` };
+      const { rule } = draft, problem = await changeRules(project, () => rule.server ? saveAllow(project, rule) : addRule(LISTS[action], rule));
+      return problem ? { refused: `Not saved: ${problem}.` } : { key: keyOfRule(rule.server ? "saved" : "user", rule), text: rule.text };
     },
-  }, done);
+  };
+  const rulesScreen = (ctx: ExtensionContext, stage: Stage, done: () => void, signal: AbortSignal) => new RulesScreen(stage, () => rulebook(ctx, signal), adding, done);
   pi.registerCommand("permissions", {
     description: "List, add and remove the rules that block, ask about or allow calls",
     handler: async (_args, ctx) => {

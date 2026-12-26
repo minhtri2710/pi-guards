@@ -103,15 +103,17 @@ export type Rulebook = { lists: readonly RuleList[]; notes: readonly string[] };
 export type Adding = {
   actions: readonly Choice[]; kinds: readonly (Choice & { question: string })[];
   about: (action: number, kind: number) => string; preview: (action: number, kind: number, text: string) => readonly string[];
-  save: (action: number, kind: number, text: string) => Promise<{ refused: string } | { key: string }>;
+  save: (action: number, kind: number, text: string) => Promise<{ refused: string } | Omit<Added, "list">>;
 };
 type Choice = { label: string; hint: string };
+/** A saved rule: the list it is in, its row there and its text. */
+export type Added = { list: number; key: string; text: string };
 const ADD = "+ Add a rule", KIND_WIDTH = 9;
 /** A rule as the list shows it: its kind and its content. */
 export const labelOf = ({ kind = "", text }: Row) => kind.padEnd(KIND_WIDTH) + text;
 
-/** Adds a rule in three steps: what should happen, for what kind of call, and for which. Esc goes back one step and keeps what was typed. */
-class AddRule implements Screen {
+/** Adds a rule in three steps: what should happen, for what kind of call, and for which. Esc goes back one step and keeps what was typed. With a `kind` it starts at the third. */
+export class AddRule implements Screen {
   private step = 0;
   private readonly at: [number, number];
   private text = "";
@@ -119,12 +121,14 @@ class AddRule implements Screen {
   private focus = false;
   private readonly stage: Stage;
   private readonly adding: Adding;
-  private readonly done: (added?: { list: number; key: string }) => void;
-  constructor(stage: Stage, adding: Adding, action: number, done: (added?: { list: number; key: string }) => void) {
+  private readonly done: (added?: Added) => void;
+  constructor(stage: Stage, adding: Adding, start: { action: number; kind?: number; text?: string }, done: (added?: Added) => void) {
     this.stage = stage;
     this.adding = adding;
-    this.at = [action, 0];
+    this.at = [start.action, start.kind ?? 0];
+    this.text = start.text ?? "";
     this.done = done;
+    if (start.kind !== undefined) { this.step = 1; this.type(); }
   }
   get focused() { return this.focus; }
   set focused(value: boolean) { this.focus = value; if (this.field) this.field.focused = value; }
@@ -134,7 +138,7 @@ class AddRule implements Screen {
     this.field = new Field(stage, adding.about(action, kind), this.text, async (text) => {
       const saved = await adding.save(action, kind, text);
       if ("refused" in saved) return saved.refused;
-      this.done({ list: action, key: saved.key });
+      this.done({ list: action, ...saved });
       return undefined;
     }, (text) => { this.text = text; this.field = undefined; }, (text) => adding.preview(action, kind, text));
     this.field.focused = this.focus;
@@ -185,7 +189,7 @@ export class RulesScreen implements Screen {
   private move(by: number) { this.at = Math.max(0, Math.min(this.book.lists[this.list].rows.length, this.at + by)); }
   private refresh() { this.book = this.read(); this.move(0); this.stage.redraw(); }
   private add() {
-    this.adder = new AddRule(this.stage, this.adding, this.list, (added) => {
+    this.adder = new AddRule(this.stage, this.adding, { action: this.list }, (added) => {
       this.adder = undefined;
       if (!added) return;
       this.list = added.list;

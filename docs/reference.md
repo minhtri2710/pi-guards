@@ -129,7 +129,11 @@ Your main Pi session offers these choices:
 - **Always allow in this project: `Bash(git push -f origin main)`** runs it and saves [exactly this command](#your-own-rules) for this project.
 - **Deny for this session** blocks this exact command until the session ends.
 
-"Always allow" appears only when one rule can say just that command and would clear it. So it is missing for a command with quotes, `*`, a pipe or a second command, for the gravest reasons and sensitive files, for a call that an `ask` rule asks about, and for a command that seems to hold a password or token.
+- **Add a permission rule…** opens the steps of [**Add a rule**](#your-own-rules) at the last one, filled in with a rule that clears this call: the program with its subcommand, such as `git push *`, or else exactly this command or file. Change it as you like; nothing is saved until you press Enter. Esc goes back step by step, to choose **Block** or **Ask me**, and then to the question. Once saved, the rule holds in all projects, and the call is checked again: it runs, is blocked, or asks again and says that the rule does not cover it.
+
+**Add a permission rule…** is missing when no such rule can clear the call, as for `sudo` or `npx wrangler deploy`, or when an `ask` rule asks about it. For a command that seems to hold a password or token nothing is filled in.
+
+"Always allow" for a command appears only when one rule can say just that command and would clear it. So it is missing for a command with quotes, `*`, a pipe or a second command, for the gravest reasons and sensitive files, for a call that an `ask` rule asks about, and for a command that seems to hold a password or token.
 
 A question that does not fit the window is shown in pages, and says so. Page Down and Page Up turn them. Until you have seen the end, only the first answer, which allows nothing, can be picked. When a command is long, "Always allow" says "exactly the command above" instead of repeating it.
 
@@ -143,7 +147,7 @@ Without the interactive screen (print or JSON mode), a flagged call that no mode
 
 ![A list of waiting workers above the question about one of them](images/worker.png)
 
-A flagged call from a worker waits before it runs. A list above the editor shows every waiting call, and Pi asks about them one at a time: **Deny**, **Allow**, **Always allow in this project** when a rule can do that, or **Deny with a reason**. Esc denies.
+A flagged call from a worker waits before it runs. A list above the editor shows every waiting call, and Pi asks about them one at a time: **Deny**, **Allow**, **Always allow in this project** when a rule can do that, **Add a permission rule…**, or **Deny with a reason**. Esc denies.
 
 - The call waits as long as needed, also after you close Pi and open the session again.
 - The question closes by itself when the call is answered elsewhere, for example on pi-swarm's board, or when the worker is stopped.
@@ -259,9 +263,16 @@ Without the interactive screen your main session's call is blocked, and a worker
 
 ## MCP calls
 
-Only you answer a worker's MCP call. No model sees or clears it. An `allow` in [your own rules](#your-own-rules) can answer it for good, for a server from your own `mcp.json`.
+Only you answer a worker's MCP call. No model sees or clears it. Its question can answer it for good, in this project:
 
-A tool its server marks as read-only runs without asking, but only when the server is defined in `mcp.json` in your Pi agent folder (`~/.pi/agent`). A server that a project's `.pi/mcp.json` defines, or replaces under the same name, is always asked about. A project entry that only changes `enabled`, `exposure` or `toolExposure` of your server does not replace it.
+- **Always allow this tool in this project**
+- **Always allow every tool of** the server **in this project**, also the tools that change things
+
+Such an answer holds for this project folder, this server name and the server's definition at that time. With another definition you are asked again. For a server that the project's `.pi/mcp.json` defines or replaces, Pi must trust the project too. Your `pi-guards.json` keeps a hash of the definition, not the definition. `/permissions` lists these rules under **Allow** and removes them.
+
+An `allow` in [your own rules](#your-own-rules) holds in all projects, but only for a server from your own `mcp.json`. For a server that this project defines, **Add a rule** saves it for this project instead, and says so.
+
+A tool its server marks as read-only runs without asking, but only when the server is defined in `mcp.json` in your Pi agent folder (`~/.pi/agent`). A server that a project's `.pi/mcp.json` defines, or replaces under the same name, is asked about unless you allowed it as above. A project entry that only changes `enabled`, `exposure` or `toolExposure` of your server does not replace it.
 
 Your answer holds for the server as it is defined when you give it. If its definition in `mcp.json` changes while a call waits, the old answer does not count. The waiting call ends without running, and you are asked again when the worker repeats it. A call to a server that is not connected does not run and asks nothing.
 
@@ -331,7 +342,7 @@ The rules are written as in [Claude Code](https://code.claude.com/docs/en/permis
 - a shell command that changes a home config file, Pi's project settings or `.git`. Use an `Edit` rule for those files
 - a change to a `pi-guards.json` that holds rules, also through a link, in the file it links to, or by a git command that names it or its folder. A git command for the whole tree is not seen as such a change: `git checkout branch`, `git checkout -f`, `git reset --hard` and `git clean` may remove or replace the file
 - a change to a [file that grants permission](#files-that-grant-permission)
-- a call to an MCP server that a project defines or replaces
+- a call to an MCP server that a project defines or replaces, unless you [allowed it for that project](#mcp-calls)
 - a command whose steering file another command in the same call visibly changes: `echo x > .npmrc && npm publish`, or a new `Makefile` before `make deploy`. This covers a list of known files per program (`package.json`, `Dockerfile`, `*.tf` and similar), `.env` files, the files the command names, and the script it runs. For a `git push`, every other git command in the call must be one known to leave its remote, git's settings, the upstream and the current branch alone: `add`, `commit`, `status`, `log`, `diff`, `show`, `tag`, `reset`, `merge`, `rebase`, `fetch`, `pull`, `stash`, another `push` and a few more, in their plain forms, the reading forms of `remote`, `branch` and `config`, and a setting such as `user.name`. So `git add . && git commit -m x && git push -f` runs, and `git remote set-url origin … && git push -f`, `git checkout fix && git push -f` or an alias before the push asks
 
 A rule shows the command, not what the command reads from its input, its files or its settings. An allowed `make deploy` or `npm publish` follows the `Makefile` or `.npmrc` it finds, also when an earlier call changed it, or when the same call did so in a way that is not visible: an unpacked archive, a program that writes files, or a script the package runs. The same goes for a git remote, a kubectl or docker context and a terraform workspace.
@@ -345,10 +356,17 @@ Workers follow the rules of the project your session is open in, whatever folder
 <a id="always-allow"></a>**Always allow** saves its rules in your own `pi-guards.json`, each for one exact project folder:
 
 ```json
-{ "projectAllow": { "/Users/me/shop": ["Bash(git push -f origin main)"] } }
+{
+  "projectAllow": {
+    "/Users/me/shop": [
+      "Bash(git push -f origin main)",
+      { "rule": "mcp__docs__*", "server": "docs", "fingerprint": "9f2c…" }
+    ]
+  }
+}
 ```
 
-Each clears a call only when its whole text is that command, blanks at the ends aside. With anything before, after or around it, or other quotes, you are asked again: `git push -f origin main | cat`, `timeout 5 git push -f origin main`. A `*` is no pattern here. Deny and ask rules still win, and what no `allow` clears stays so.
+The second is for an [MCP server](#mcp-calls), as it was defined when you allowed it. A command clears a call only when its whole text is that command, blanks at the ends aside. With anything before, after or around it, or other quotes, you are asked again: `git push -f origin main | cat`, `timeout 5 git push -f origin main`. A `*` is no pattern here. Deny and ask rules still win, and what no `allow` clears stays so.
 
 They hold at once in this session and its workers, also for a worker in another folder, where the command still has to be one an `allow` may clear. Other open sessions read them at their next start. `/permissions` lists those of this project and removes them.
 

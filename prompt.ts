@@ -9,6 +9,16 @@ const ANY_ARGUMENTS = ", whatever the arguments";
 const AROUND = 18;
 /** A question that opens as a screen closes takes no key until this long passed without one: the keys still coming were typed for the screen. */
 export const QUIET_MS = 500;
+/** `input` without the keys that came before that pause; false for those. */
+export const afterQuiet = (input: (data: string) => void) => {
+  let typed = Date.now();
+  return (data: string) => {
+    if (Date.now() - typed < QUIET_MS) { typed = Date.now(); return false; }
+    typed = -Infinity;
+    input(data);
+    return true;
+  };
+};
 /** The fewest rows of a text worth paging through. */
 const MIN_PAGE = 3;
 
@@ -82,14 +92,8 @@ export async function askPerson({ ui, mode }: Pick<ExtensionContext, "ui" | "mod
       close = () => done(undefined);
       signal.addEventListener("abort", close, { once: true });
       if (signal.aborted) close();
-      const view = questionView(question, theme, keys, done, () => ui.setToolsExpanded(!ui.getToolsExpanded()), () => tui.terminal.rows - (overlay ? 0 : AROUND)), input = view.handleInput!;
-      let typed = question.settle ? Date.now() : -Infinity;
-      view.handleInput = (data) => {
-        if (Date.now() - typed < QUIET_MS) { typed = Date.now(); return; }
-        typed = -Infinity;
-        input(data);
-        tui.requestRender();
-      };
+      const view = questionView(question, theme, keys, done, () => ui.setToolsExpanded(!ui.getToolsExpanded()), () => tui.terminal.rows - (overlay ? 0 : AROUND)), handle = view.handleInput!, input = (data: string) => { handle(data); tui.requestRender(); };
+      view.handleInput = question.settle ? afterQuiet(input) : input;
       return view;
     }, { blocked: { kind: "permission", message: question.title }, ...(overlay ? { overlay, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "bottom-center" } } : {}) });
   } finally { signal.removeEventListener("abort", close); }
