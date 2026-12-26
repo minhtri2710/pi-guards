@@ -9,7 +9,7 @@ const theme = { fg: (_color: string, text: string) => text, bold: (text: string)
 const KEYS: Record<string, string> = { up: "tui.select.up", down: "tui.select.down", enter: "tui.select.confirm", esc: "tui.select.cancel", pageDown: "tui.select.pageDown", pageUp: "tui.select.pageUp" };
 const keys = { matches: (data: string, id: string) => KEYS[data] === id } as unknown as KeybindingsManager;
 const room = () => 100;
-const question = { title: "Allow pushing to a remote?", command: `git push --force origin ${"branch-".repeat(20)}end\nsecond line`, advice: ["Jev says ask (allow 0.32)"], options: ["Deny this time", "Allow", "Deny for this session"] };
+const question = { title: "Allow pushing to a remote?", command: `git push --force origin ${"branch-".repeat(20)}end\nsecond line`, advice: ["Jev says ask (allow 0.32)"], options: ["Deny once", "Allow once", "Deny for this session"] };
 
 test("the question shows the whole command and fits any width", () => {
   const view = questionView(question, theme, keys, () => {}, () => {}, room);
@@ -27,7 +27,7 @@ test("the first option is preselected, the arrows move within the list, and Esc 
   view.render(80);
   const press = (...inputs: string[]) => { for (const input of inputs) view.handleInput!(input); };
   press("up", "enter", "down", "enter", "down", "down", "enter", "esc");
-  assert.deepEqual(picked, ["Deny this time", "Allow", "Deny for this session", undefined]);
+  assert.deepEqual(picked, ["Deny once", "Allow once", "Deny for this session", undefined]);
 });
 
 test("a question that does not fit is read page by page, and only the safe answer can be picked before its end was shown", () => {
@@ -79,5 +79,5 @@ test("in the terminal the question is Pi's custom component, closed by the signa
   assert.deepEqual(blocked, { kind: "permission", message: question.title });
   assert.equal(await askPerson({ mode: "tui", ui: {} as never }, question, abort.signal), undefined, "an aborted signal opens nothing");
   const select = async (title: string, options: string[]) => { assert.ok(title.endsWith(question.command)); return options[1]; };
-  assert.equal(await askPerson({ mode: "rpc", ui: { select } as never }, question, new AbortController().signal), "Allow");
+  assert.equal(await askPerson({ mode: "rpc", ui: { select } as never }, question, new AbortController().signal), "Allow once");
 });

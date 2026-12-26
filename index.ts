@@ -11,7 +11,7 @@ import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from ".
 import { classifierLabel, createDecider, DEFAULT_THRESHOLD, JEV } from "./decision.ts";
 import { createJudge, type RecordUsage, textOf, type Words } from "./judge.ts";
 import { agentSection, loadPolicy, type Policy, remotesAtStart, remotesNow, type SeenRemotes } from "./policy.ts";
-import { afterQuiet, askPerson, type Question, QUIET_MS } from "./prompt.ts";
+import { afterQuiet, ANY_ARGUMENTS, askPerson, type Question, QUIET_MS } from "./prompt.ts";
 import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
 import { MCP_REASON } from "./risk-reasons.ts";
 import { commandKeys, foldersOf, riskOf } from "./risk.ts";
@@ -21,8 +21,8 @@ import { type Added, type Adding, AddRule, labelOf, type Row, type Rulebook, Rul
 import { DEFAULT_JUDGE, readSetting, type SettingKey, type Settings, settingsFile, writeSetting } from "./settings.ts";
 
 const MESSAGE_TYPE = "guards-pending";
-const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
-const DENY = "Deny", DENY_NOTE = "Deny with a reason", ADD_RULE = "Add a permission rule…";
+const ALLOW = "Allow once", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny once", DENY_SESSION = "Deny for this session";
+const DENY = "Deny", DENY_NOTE = "Deny with a reason", ADD_RULE = "Create a rule…";
 // The first option is preselected: a stray Enter never allows. A worker keeps waiting; the main agent's call is blocked.
 // A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the model
 // registry the models run on lives in a process-wide slot, and a gate kept across /reload still asks them.
@@ -111,9 +111,9 @@ export default function (pi: ExtensionAPI) {
   let permissions: PermissionRules | undefined;
   const ruling: Rules["ruling"] = (tool, args, cwd, reason) => rulingOn(permissions ??= loadRules(process.cwd()), tool, args, cwd, reason);
   type Rule = PermissionRules["allow"][number];
-  /** The question shows the command in full already: a long one is not repeated, which would take the rows it is read in. */
-  const alwaysText = ({ text, server }: Rule) => !server ? `Always allow in this project: ${text.length > 100 ? "exactly the command above" : text}`
-    : text.endsWith("*") ? `Always allow every tool of ${server.name} in this project, also those that change things` : `Always allow this tool in this project: ${text}`;
+  /** The question shows the command, or the tool's name, in full already. */
+  const alwaysText = ({ text, server }: Rule) => !server ? "Always allow this exact command in this project"
+    : text.endsWith("*") ? `Always allow all ${visible(server.name)} tools in this project, even those that change data` : "Always allow this tool in this project";
   /** Saves `rule` for `project` and lets it hold at once, for workers too; the call it was chosen for runs either way. */
   const always = async (project: string, rule: Rule, notify: (text: string, level: "info" | "error") => void) => {
     const problem = await changeRules(project, () => saveAllow(project, rule));
@@ -226,10 +226,10 @@ export default function (pi: ExtensionAPI) {
       const now = tool && !off ? ruling!(tool, args, cwd, reason) : undefined;
       if (now && now.kind !== "ask") return { ruled: now };
       const question = build(now?.kind === "ask"), about = asker.mode === "tui" && tool && !off && permissions && reason !== undefined ? suggestRule(permissions, tool, args, cwd, reason) : undefined;
-      const told = added ? [`Saved under ${LIST[LISTS[added.list]].name}: ${visible(added.text)}. ${now ? "Your rules ask about this call." : "It does not cover this call."}`] : [];
+      const told = added ? [now ? `Rule saved: ${visible(added.text)}. Your rules ask about this call.` : `Rule saved, but it does not cover this call: ${visible(added.text)}.`] : [];
       const choice = await askPerson(asker, { ...question, advice: [...told, ...question.advice], options: about ? [...question.options.slice(0, -1), ADD_RULE, ...question.options.slice(-1)] : question.options, settle: settle() }, signal);
       if (choice !== ADD_RULE || !about) return { choice };
-      added = await openScreen<Added>(asker.ui, "Add a permission rule", (stage, done) => new AddRule(stage, adding, { action: LISTS.indexOf("allow"), kind: KINDS.findIndex(({ kind }) => kind === about.kind), text: about.content }, done), signal, true);
+      added = await openScreen<Added>(asker.ui, "Create a rule", (stage, done) => new AddRule(stage, adding, { action: LISTS.indexOf("allow"), kind: KINDS.findIndex(({ kind }) => kind === about.kind), text: about.content }, done), signal, true);
       if (signal.aborted) return {};
       if (added) asker.ui.notify(`pi-guards: saved under ${LIST[LISTS[added.list]].name}: ${visible(added.text)}. /permissions lists these rules.`, "info");
     }
@@ -275,7 +275,7 @@ export default function (pi: ExtensionAPI) {
           lasting = tool && permissions && mcp ? mcpRules(permissions, tool, mcp, MCP_REASON) : exact ? [exact] : [];
           const elsewhere = lasting.length && !sameFolder(cwd, project!) ? [`The worker runs in ${plain(cwd)}. "Always allow" saves the rule for ${plain(project!)}, the project of this session, and its workers.`] : [];
           return {
-            title: `${item.host} worker asks to run ${item.request.reason}`,
+            title: `${item.host} worker ${item.request.reason === MCP_REASON ? "wants to use an MCP tool" : `wants approval: ${item.request.reason}`}`,
             command: shown(item.request.command),
             advice: [...(item.request.advice ? [plain(item.request.advice)] : []), ...elsewhere],
             options: [DENY, ALLOW, ...lasting.map(alwaysText), DENY_NOTE]
@@ -508,7 +508,7 @@ export default function (pi: ExtensionAPI) {
     const keys = kind && !exact ? commandKeys(text) : undefined;
     const keySet = keys?.map((key) => `${kind}\0${reason}\0${key}`);
     if (!asking && (allowedForSession.has(command) || (keySet && keySet.every((key) => allowedKeys.has(key))) || off)) return undefined;
-    const allowSession = keys ? `Allow ${keys.join(", ")} for this session, whatever the arguments` : EXACT_SESSION;
+    const allowSession = keys ? `Allow ${keys.join(", ")} for this session${ANY_ARGUMENTS}` : EXACT_SESSION;
     const said: Cascaded = asking || found?.person
       ? {}
       : await cascade(

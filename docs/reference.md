@@ -122,20 +122,19 @@ The path is read as Pi reads it. `~` and `file://` are expanded, and a leading `
 
 Your main Pi session offers these choices:
 
-- **Deny this time** blocks this call. Esc does the same.
-- **Allow** runs it once.
-- **Allow `git push` for this session** runs that program again without asking, whatever its arguments. It covers one reason only: if the same program is flagged for another reason, you are asked again.
+- **Deny once** blocks this call. Esc does the same.
+- **Allow once** runs this call only.
+- **Allow git push for this session, any arguments** runs that program again without asking. It covers one reason only: if the same program is flagged for another reason, you are asked again.
 - **Allow this exact command for this session** appears instead when the call is risky enough, names a protected file, or cannot be read as a simple program.
-- **Always allow in this project: `Bash(git push -f origin main)`** runs it and saves [exactly this command](#your-own-rules) for this project.
+- **Always allow this exact command in this project** runs it and saves [exactly this command](#your-own-rules) for this project.
 - **Deny for this session** blocks this exact command until the session ends.
+- **Create a rule…** opens the steps of [**Add a rule**](#your-own-rules) at the last one, filled in with a rule that clears this call: the program with its subcommand, such as `git push *`, or else exactly this command or file. Change it as you like; nothing is saved until you press Enter. Esc goes back step by step, to choose **Block** or **Ask me**, and then to the question. Once saved, the rule holds in all projects, and the call is checked again: it runs, is blocked, or asks again and says that the rule does not cover it.
 
-- **Add a permission rule…** opens the steps of [**Add a rule**](#your-own-rules) at the last one, filled in with a rule that clears this call: the program with its subcommand, such as `git push *`, or else exactly this command or file. Change it as you like; nothing is saved until you press Enter. Esc goes back step by step, to choose **Block** or **Ask me**, and then to the question. Once saved, the rule holds in all projects, and the call is checked again: it runs, is blocked, or asks again and says that the rule does not cover it.
-
-**Add a permission rule…** is missing when no such rule can clear the call, as for `sudo` or `npx wrangler deploy`, or when an `ask` rule asks about it. For a command that seems to hold a password or token nothing is filled in.
+**Create a rule…** is missing when no such rule can clear the call, as for `sudo` or `npx wrangler deploy`, or when an `ask` rule asks about it. For a command that seems to hold a password or token nothing is filled in.
 
 "Always allow" for a command appears only when one rule can say just that command and would clear it. So it is missing for a command with quotes, `*`, a pipe or a second command, for the gravest reasons and sensitive files, for a call that an `ask` rule asks about, and for a command that seems to hold a password or token.
 
-A question that does not fit the window is shown in pages, and says so. Page Down and Page Up turn them. Until you have seen the end, only the first answer, which allows nothing, can be picked. When a command is long, "Always allow" says "exactly the command above" instead of repeating it.
+A question that does not fit the window is shown in pages, and says so. Page Down and Page Up turn them. Until you have seen the end, only the first answer, which allows nothing, can be picked.
 
 File changes offer neither "for this session" nor "always". There is no time limit on a question, and only one is open at a time.
 
@@ -147,7 +146,7 @@ Without the interactive screen (print or JSON mode), a flagged call that no mode
 
 ![A list of waiting workers above the question about one of them](images/worker.png)
 
-A flagged call from a worker waits before it runs. A list above the editor shows every waiting call, and Pi asks about them one at a time: **Deny**, **Allow**, **Always allow in this project** when a rule can do that, **Add a permission rule…**, or **Deny with a reason**. Esc denies.
+A flagged call from a worker waits before it runs. A list above the editor shows every waiting call, and Pi asks about them one at a time: **Deny**, **Allow once**, **Always allow this exact command in this project** when a rule can do that, **Create a rule…**, or **Deny with a reason**. Esc denies.
 
 - The call waits as long as needed, also after you close Pi and open the session again.
 - The question closes by itself when the call is answered elsewhere, for example on pi-swarm's board, or when the worker is stopped.
@@ -266,7 +265,7 @@ Without the interactive screen your main session's call is blocked, and a worker
 Only you answer a worker's MCP call. No model sees or clears it. Its question can answer it for good, in this project:
 
 - **Always allow this tool in this project**
-- **Always allow every tool of** the server **in this project**, also the tools that change things
+- **Always allow all shop tools in this project, even those that change data**, for a server named `shop`
 
 Such an answer holds for this project folder, this server name and the server's definition at that time. With another definition you are asked again. For a server that the project's `.pi/mcp.json` defines or replaces, Pi must trust the project too. Your `pi-guards.json` keeps a hash of the definition, not the definition. `/permissions` lists these rules under **Allow** and removes them.
 

@@ -3,7 +3,8 @@ import { type Component, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 /** One approval question. `title` names who asks and why, `command` is what would run, `advice` what the models said of it; all without control characters. `window` opens it over the whole window, however short it is; `cancel` says what Esc does when that is not to deny; `settle` is for one that opens as a screen closes. */
 export type Question = { title: string; command: string; advice: readonly string[]; options: readonly string[]; window?: true; cancel?: string; settle?: boolean };
-const ANY_ARGUMENTS = ", whatever the arguments";
+/** Ends the label of an answer that holds for a program with any arguments; shown dim. */
+export const ANY_ARGUMENTS = ", any arguments";
 
 /** The rows Pi may need around a question in its editor's place: a widget (10 lines and its frame), the status, the footer and a line of the transcript. */
 const AROUND = 18;
