@@ -5,12 +5,14 @@ import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 
 /** What Pi hands a custom component, and the line that says a question waits behind the screen. */
 export type Stage = { theme: Theme; keys: KeybindingsManager; rows: () => number; redraw: () => void; waiting: () => string | undefined };
-type Screen = Component & Focusable;
+/** `capturesViewportInput`: fullscreen Pi scrolls the transcript with the page keys otherwise. */
+type Screen = Component & Focusable & { readonly capturesViewportInput?: boolean };
 
 const wrapped = (text: string, width: number, indent = 2) => wrapTextWithAnsi(text, Math.max(1, width - indent)).map((line) => " ".repeat(indent) + line);
 const frame = ({ theme, waiting }: Stage, title: string, body: readonly string[], width: number) => {
   const [line] = new DynamicBorder((text) => theme.fg("border", text)).render(width), wait = waiting();
-  return [line, truncateToWidth(title, width), "", ...body, ...(wait ? ["", ...wrapped(theme.fg("warning", wait), width)] : []), line];
+  // Above the rest: in a small window Pi cuts the last lines.
+  return [line, truncateToWidth(title, width), ...(wait ? wrapped(theme.fg("warning", wait), width) : []), "", ...body, line];
 };
 
 /** One line to type in. `submit` says why the text is refused, which leaves it there to correct, or takes it. */
@@ -73,6 +75,7 @@ export function settingsScreen(stage: Stage, settings: readonly Setting[], chang
   // Not the first row, a switch: there a stray Enter would turn the guards off. Here it only opens the list on the current model.
   list.selectItem("judge");
   return {
+    capturesViewportInput: true,
     get focused() { return focused; },
     set focused(value: boolean) { focused = value; if (opened) opened.focused = value; },
     handleInput: (data) => list.handleInput(data),
@@ -89,7 +92,6 @@ const ADD = "+ Add a rule";
 
 /** The lists of rules, one at a time. `read` gives them anew after each change; `add` saves a text as a rule of the list `at`, or says why not. */
 export class RulesScreen implements Screen {
-  // Fullscreen Pi scrolls the transcript with the page keys otherwise.
   readonly capturesViewportInput = true;
   private book: Rulebook;
   private list = 0;

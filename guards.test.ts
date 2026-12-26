@@ -3305,7 +3305,7 @@ test("a question that arrives while a screen is open waits for it to close, and 
       await parkedNow(harness);
       const mine = handlers.tool_call({ toolName: "bash", input: { command: "git push --force" } }, ctx);
       await press("j");
-      assert.match(text(), /> Bash\(j[\s\S]*2 questions are waiting for you/);
+      assert.match(text(), /2 questions are waiting for you[\s\S]*> Bash\(j/);
       // The person types on: the text is refused, corrected and left, and the last keys come as the questions open.
       await press("enter");
       assert.match(text(), /This is no rule/);
