@@ -1,12 +1,14 @@
 import { DynamicBorder, type ExtensionContext, type KeybindingsManager, keyHint, keyText, rawKeyHint, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
-/** One approval question. `title` names who asks and why, `command` is what would run, `advice` what the models said of it; all without control characters. `window` opens it over the whole window, however short it is. */
-export type Question = { title: string; command: string; advice: readonly string[]; options: readonly string[]; window?: true };
+/** One approval question. `title` names who asks and why, `command` is what would run, `advice` what the models said of it; all without control characters. `window` opens it over the whole window, however short it is; `cancel` says what Esc does when that is not to deny; `settle` is for one that opens as a screen closes. */
+export type Question = { title: string; command: string; advice: readonly string[]; options: readonly string[]; window?: true; cancel?: string; settle?: boolean };
 const ANY_ARGUMENTS = ", whatever the arguments";
 
 /** The rows Pi may need around a question in its editor's place: a widget (10 lines and its frame), the status, the footer and a line of the transcript. */
 const AROUND = 18;
+/** A question that opens as a screen closes takes no key until this long passed without one: the keys still coming were typed for the screen. */
+export const QUIET_MS = 500;
 /** The fewest rows of a text worth paging through. */
 const MIN_PAGE = 3;
 
@@ -15,7 +17,7 @@ const MIN_PAGE = 3;
  * One that needs more than the `room` rows is read page by page, and until its end was on screen only the first option, the safe one, can be picked.
  */
 export function questionView(question: Question, theme: Theme, keys: KeybindingsManager, done: (choice: string | undefined) => void, expand: () => void, room: () => number): Component {
-  const { title, command, advice, options } = question;
+  const { title, command, advice, options, cancel = "deny" } = question;
   const border = new DynamicBorder((text) => theme.fg("warning", text));
   // `read` counts the lines shown so far at `wide` columns; `page` is 0 while all fits, and `drawn` keeps two quick keys from skipping a page.
   let selected = 0, top = 0, read = 0, wide = 0, page = 0, whole = false, drawn = false;
@@ -33,7 +35,7 @@ export function questionView(question: Question, theme: Theme, keys: Keybindings
         const text = theme.fg(color, label) + (label === option ? "" : theme.fg("dim", ANY_ARGUMENTS));
         return block(text, width, 3, index === selected ? ` ${theme.fg("accent", "→")} ` : "   ", "   ");
       });
-      const foot = ["", ...block(`${rawKeyHint("↑↓", "navigate")}  ${keyHint("tui.select.confirm", "select")}  ${keyHint("tui.select.cancel", "deny")}`, width, 1, " "), ...border.render(width)];
+      const foot = ["", ...block(`${rawKeyHint("↑↓", "navigate")}  ${keyHint("tui.select.confirm", "select")}  ${keyHint("tui.select.cancel", cancel)}`, width, 1, " "), ...border.render(width)];
       if (width !== wide) { wide = width; top = read = 0; }
       const rows = room(), around = head.length + 1 + answers(true).length + foot.length;
       if (around + body.length <= rows) { page = 0; whole = true; return [...head, ...body, "", ...answers(true), ...foot]; }
@@ -81,7 +83,13 @@ export async function askPerson({ ui, mode }: Pick<ExtensionContext, "ui" | "mod
       signal.addEventListener("abort", close, { once: true });
       if (signal.aborted) close();
       const view = questionView(question, theme, keys, done, () => ui.setToolsExpanded(!ui.getToolsExpanded()), () => tui.terminal.rows - (overlay ? 0 : AROUND)), input = view.handleInput!;
-      view.handleInput = (data) => { input(data); tui.requestRender(); };
+      let typed = question.settle ? Date.now() : -Infinity;
+      view.handleInput = (data) => {
+        if (Date.now() - typed < QUIET_MS) { typed = Date.now(); return; }
+        typed = -Infinity;
+        input(data);
+        tui.requestRender();
+      };
       return view;
     }, { blocked: { kind: "permission", message: question.title }, ...(overlay ? { overlay, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "bottom-center" } } : {}) });
   } finally { signal.removeEventListener("abort", close); }

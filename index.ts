@@ -11,15 +11,16 @@ import { CALIBRATION_FILE, type CalibrationInput, createCalibrationLog } from ".
 import { classifierLabel, createDecider, DEFAULT_THRESHOLD, JEV } from "./decision.ts";
 import { createJudge, type RecordUsage, textOf, type Words } from "./judge.ts";
 import { agentSection, loadPolicy, type Policy, remotesAtStart, remotesNow, type SeenRemotes } from "./policy.ts";
-import { askPerson } from "./prompt.ts";
+import { askPerson, QUIET_MS } from "./prompt.ts";
 import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
 import { commandKeys, foldersOf, riskOf } from "./risk.ts";
 import { callOf } from "./calls.ts";
-import { type PermissionRules, acceptAllow, exactRule, loadRules, rulingOn, saveAllow, savedTrust } from "./rules.ts";
-import { DEFAULT_JUDGE, readSetting, type SettingKey, type Settings, writeSetting } from "./settings.ts";
+import { type Applied, type Entry, LISTS, type PermissionRules, acceptAllow, addRule, exactRule, loadRules, parse, refuseAllow, removeEntry, rulingOn, saveAllow, savedTrust, sameRules } from "./rules.ts";
+import { type Row, type Rulebook, RulesScreen, settingsScreen, type Stage } from "./screens.ts";
+import { DEFAULT_JUDGE, readSetting, type SettingKey, type Settings, settingsFile, writeSetting } from "./settings.ts";
 
 const MESSAGE_TYPE = "guards-pending";
-const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session", PROJECT_ALLOW = "Allow rules of this project";
+const ALLOW = "Allow", EXACT_SESSION = "Allow this exact command for this session", DENY_ONCE = "Deny this time", DENY_SESSION = "Deny for this session";
 const DENY = "Deny", DENY_NOTE = "Deny with a reason";
 // The first option is preselected: a stray Enter never allows. A worker keeps waiting; the main agent's call is blocked.
 // A host's Harness outlives a /reload and keeps the approval gate of the instance that created it, so the model
@@ -115,13 +116,13 @@ export default function (pi: ExtensionAPI) {
   const always = async (project: string, rule: Rule, notify: (text: string, level: "info" | "error") => void) => {
     try { await saveAllow(project, rule); } catch (error) { notify(`pi-guards: not saved, so this call alone is allowed: ${plain((error as Error).message)}`, "error"); return; }
     if (permissions?.project === project && !permissions.saved.some((item) => item.text === rule.text)) permissions = { ...permissions, saved: [...permissions.saved, rule] };
-    notify(`pi-guards: always allowed in this project: ${rule.text}. /guards tells how many there are.`, "info");
+    notify(`pi-guards: always allowed in this project: ${rule.text}. /permissions lists these rules.`, "info");
   };
   const STATE = "pi-guards-state";
   const show = (ctx: ExtensionContext) => { if (ctx.hasUI) ctx.ui.setStatus("pi-guards", off ? "guards off" : undefined); };
   pi.registerFlag("guards-off", { description: "Start this session with the guards off", type: "boolean", default: false });
-  // What the agent is told of the lists and rules: one text for the whole session, so the prompt stays cached.
-  let section: string | undefined;
+  // What the agent is told of the lists and rules: one text until /permissions changes a rule, so the prompt stays cached.
+  let section: string | undefined, describe = () => {};
   const sectionNow = () => off ? undefined : section;
   const readProjectRules = (files: readonly { path: string; content: string }[] | undefined) => {
     const text = (files ?? []).map(({ path, content }) => `# ${path}\n${content}`).join("\n\n");
@@ -146,6 +147,7 @@ export default function (pi: ExtensionAPI) {
           ]
         : undefined);
     for (const item of all) ask(item);
+    redraw();
     // A prompt whose call left the list (answered elsewhere, cancelled, its host closed) or whose host now
     // shows it itself closes.
     const live = new Set(all.filter((item) => !watched.has(item.host)).map(keyOf));
@@ -179,12 +181,32 @@ export default function (pi: ExtensionAPI) {
   let asking: Promise<unknown> = Promise.resolve(), started = false, shut = false, startedAt = 0;
   // Aborted on shutdown: queued prompts are dropped and an open one closes, so a reloaded instance never shows them.
   let life = new AbortController();
-  const queue = <T>(prompt: (signal: AbortSignal) => Promise<T | undefined>) => {
+  // The questions whose turn has not come, each by whether it is still to be asked.
+  const queued = new Set<() => boolean>();
+  // Draws an open screen of /guards or /permissions again; `closedAt` is when the last one closed.
+  let redraw = () => {}, closedAt = -Infinity;
+  const queue = <T>(prompt: (signal: AbortSignal) => Promise<T | undefined>, open: () => boolean) => {
     const { signal } = life;
-    const turn = asking.then(() => signal.aborted ? undefined : prompt(signal));
+    queued.add(open);
+    redraw();
+    const turn = asking.then(() => { queued.delete(open); return signal.aborted ? undefined : prompt(signal); });
     asking = turn.catch(() => {});
     return turn;
   };
+  // A screen takes its turn among the questions: one that arrives meanwhile waits until it closes, so no key typed for the screen answers it.
+  const showScreen = (ctx: ExtensionContext, message: string, build: (stage: Stage, done: () => void, signal: AbortSignal) => ReturnType<typeof settingsScreen>) => queue(async (signal) => {
+    let close = () => {};
+    try {
+      await ctx.ui.custom<void>((tui, theme, keys, done) => {
+        close = () => done();
+        signal.addEventListener("abort", close, { once: true });
+        redraw = () => tui.requestRender();
+        const waiting = () => { const count = [...queued].filter((open) => open()).length; return count ? `${count === 1 ? "A question is" : `${count} questions are`} waiting for you. Close this screen to answer.` : undefined; };
+        return build({ theme, keys, rows: () => tui.terminal.rows, redraw: () => redraw(), waiting }, close, signal);
+      }, { blocked: { kind: "question", message } });
+    } finally { signal.removeEventListener("abort", close); redraw = () => {}; closedAt = Date.now(); }
+  }, () => false);
+  const settle = () => Date.now() - closedAt < QUIET_MS;
   // Still parked here, as the task graph now shows it: a call answered or cancelled meanwhile is not asked.
   const stillParked = (item: Pending) => hosts.get(item.host)?.parked.some((request) => request.taskId === item.request.taskId && request.key === item.request.key) ?? false;
   // Headless notices already in this session, so a reload or reopen does not add the same message again.
@@ -226,7 +248,8 @@ export default function (pi: ExtensionAPI) {
             title: `${item.host} worker asks to run ${item.request.reason}`,
             command: shown(item.request.command),
             advice: [...(item.request.advice ? [plain(item.request.advice)] : []), ...elsewhere],
-            options: [DENY, ALLOW, ...(rule ? [alwaysText(rule)] : []), DENY_NOTE]
+            options: [DENY, ALLOW, ...(rule ? [alwaysText(rule)] : []), DENY_NOTE],
+            settle: settle()
           },
           signal);
         if (signal.aborted) return;
@@ -244,7 +267,7 @@ export default function (pi: ExtensionAPI) {
       } finally {
         if (prompting.get(key) === own) prompting.delete(key);
       }
-    }).catch((error) => {
+    }, () => stillParked(item) && !answered.has(key) && !watched.has(item.host)).catch((error) => {
       // A prompt that could not open (a stale ctx after a reload or session replacement, a throwing UI) was never
       // asked: forget it so the next refresh asks again, and say so; the widget alone would hide the failure.
       asked.delete(key);
@@ -379,8 +402,10 @@ export default function (pi: ExtensionAPI) {
     policy = loadPolicy(project);
     for (const problem of [...permissions.problems, ...policy.problems]) tell(`${plain(problem)}.`);
     if (permissions.held) tell(`${count(permissions.offered)} ${permissions.offered.length === 1 ? "holds" : "hold"}, as you accepted.`, "info");
-    else if (permissions.offered.length) tell(`${count(permissions.offered)} ${permissions.offered.length === 1 ? "waits" : "wait"}: ${trusted ? "" : "trust the project, then "}review them with /guards.`);
-    section = agentSection(policy, permissions, trusted && savedTrust(project));
+    else if (permissions.offered.length) tell(`${count(permissions.offered)} ${permissions.offered.length === 1 ? "waits" : "wait"}: ${trusted ? "" : "trust the project, then "}review them with /permissions.`);
+    const known = trusted && savedTrust(project);
+    describe = () => { section = agentSection(policyNow(), permissions!, known); };
+    describe();
     // The files a run loads replace these; a worker's call may come before the first run.
     readProjectRules(loadProjectContextFiles({ cwd: project, agentDir: getAgentDir() }));
     if (event.reason !== "reload" || !slot[REMOTES]) slot[REMOTES] = remotesAtStart(project);
@@ -474,10 +499,11 @@ export default function (pi: ExtensionAPI) {
           title: `Allow ${reason}?`,
           command: shown(command),
           advice,
-          options: [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), ...(exactly ? [alwaysText(exactly)] : []), DENY_SESSION]
+          options: [DENY_ONCE, ALLOW, ...(kind ? [allowSession] : []), ...(exactly ? [alwaysText(exactly)] : []), DENY_SESSION],
+          settle: settle()
         },
         ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal
-    ); });
+    ); }, () => !ctx.signal?.aborted);
     // An aborted turn stops waiting behind another prompt as well, not only once its own turn comes.
     const choice = await untilAborted(turn, ctx.signal);
     // An aborted turn is no one's answer: the calibration log keeps only what a person chose.
@@ -501,8 +527,8 @@ export default function (pi: ExtensionAPI) {
     },
     handler: async (args, ctx) => {
       const word = args.trim();
-      if (word === "off" || word === "on") {
-        off = word === "off";
+      const turn = (to: "on" | "off") => {
+        off = to === "off";
         pi.appendEntry(STATE, { off });
         show(ctx);
         ctx.ui.notify(
@@ -510,84 +536,138 @@ export default function (pi: ExtensionAPI) {
             ? "pi-guards: off for this session. Calls run unasked, workers included; a worker call already waiting still needs its prompt answered. /guards on restores the guards."
             : "pi-guards: on.",
           off ? "warning" : "info");
-        return;
-      }
-      const file = join(getAgentDir(), CONFIG_FILE);
+      };
+      if (word === "off" || word === "on") { turn(word); return; }
+      const file = settingsFile();
+      const read = (): Settings => ({ judgeModel: readSetting("judgeModel", file), decisionModel: readSetting("decisionModel", file), decisionThreshold: readSetting("decisionThreshold", file), calibrationLog: readSetting("calibrationLog", file) });
       let current: Settings;
-      try {
-        current = { judgeModel: readSetting("judgeModel", file), decisionModel: readSetting("decisionModel", file), decisionThreshold: readSetting("decisionThreshold", file), calibrationLog: readSetting("calibrationLog", file) };
-      } catch (error) {
-        ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error");
-        return;
-      }
-      const project = permissions?.project ?? ctx.cwd ?? process.cwd(), trusted = ctx.isProjectTrusted?.() ?? false, now = loadRules(project, undefined, trusted), { offered } = now;
-      const state = now.held ? "accepted" : trusted ? "waiting for you" : "waiting, as the project is not trusted";
-      const summary = `Judge (reads a flagged call and what you said, and allows it, asks you or blocks it): ${current.judgeModel}\n\
-Decision model (a classifier that may clear a routine call before the judge): ${current.decisionModel ?? "off"}\n\
-It clears a call when at least this sure: ${current.decisionThreshold}\n\
-Calibration log (${CALIBRATION_FILE} in the agent directory): ${current.calibrationLog ? "on" : "off"}\n\
-${offered.length ? `${count(offered)}: ${state}\n` : ""}\
-Commands always allowed in this project (projectAllow in the file): ${now.saved.length}\n\
-Saved to ${file}. Set with /guards judge provider/id|default|off, /guards decision on|off|provider/id,\
- /guards threshold 0.1-1 and /guards calibration on|off. /guards off|on switches every guard for this session.`;
+      try { current = read(); } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
+      const values = () => ({ guards: off ? "off" : "on", judge: current.judgeModel, decision: current.decisionModel ?? "off", threshold: String(current.decisionThreshold), calibration: current.calibrationLog ? "on" : "off" });
       const set = async <K extends SettingKey>(key: K, value: Settings[K] | undefined, then: string, level: "info" | "warning" = "info") => {
         try { await writeSetting(key, value, file); settings[key] = readSetting(key, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
         ctx.ui.notify(`pi-guards: ${then}`, level);
       };
-      let [which, value]: (string | undefined)[] = args.trim().split(/\s+/);
-      if (!which) {
-        if (!ctx.hasUI) { ctx.ui.notify(summary, "info"); return; }
-        const pick = await ctx.ui.select(summary, ["Judge", "Decision model", "Decision threshold", "Calibration log", ...(offered.length ? [PROJECT_ALLOW] : [])]);
-        if (!pick) return;
-        if (pick === PROJECT_ALLOW) {
-          const accept = `Accept ${offered.length === 1 ? "this rule" : `these ${offered.length} rules`}`;
-          const choice = await askPerson(ctx, {
-            title: `${count(offered)}: ${state}. Calls they cover run without a question and without a model, for as long as the list stays exactly this:`,
-            command: offered.map((rule) => visible(rule.text)).join("\n"),
-            advice: [now.held ? `To take this back, remove the folder from acceptedAllow in ${file}.` : `From ${visible(offered[0].file)}`],
-            options: ["Close", ...(now.held || !trusted ? [] : [accept])],
-            window: true
-          }, life.signal);
-          if (choice !== accept || now.held || !trusted) return;
-          try { await acceptAllow(project, offered); } catch (error) { ctx.ui.notify(`pi-guards: not saved: ${plain((error as Error).message)}`, "error"); return; }
-          // Only these are added: the deny and ask rules stay as the session started with them.
-          if (permissions?.project === project) permissions = { ...permissions, offered, held: true, allow: [...permissions.allow.filter((rule) => rule.file !== offered[0].file), ...offered] };
-          ctx.ui.notify(`pi-guards: ${count(offered)} ${offered.length === 1 ? "holds" : "hold"} now, for workers too.`, "info");
-          return;
-        }
-        // The current value is first, so a stray Enter changes nothing.
-        const choose = (now: string, others: readonly string[]) => ctx.ui.select(`${pick}:`, [now, ...others.filter((other) => other !== now)]);
-        if (pick === "Judge") {
-          which = "judge";
-          value = await choose(current.judgeModel, ["off", ...ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`)]);
-        } else if (pick === "Decision model") {
-          which = "decision";
-          value = await choose(current.decisionModel ?? "off", ["off", ...((await ctx.modelRegistry.getAvailableOfType?.("classifier")) ?? []).map((model) => `${model.provider}/${model.id}`)]);
-        } else if (pick === "Decision threshold") {
-          which = "threshold";
-          value = await ctx.ui.input("How sure the decision model must be to clear a call (above 0, at most 1):", String(current.decisionThreshold));
-        } else {
-          which = "calibration";
-          value = await choose(current.calibrationLog ? "on" : "off", ["on", "off"]);
-        }
-        if (!value) return;
+      const threshold = (value: string | undefined) => { const number = value === undefined || !/^\d*\.?\d+$/.test(value) ? NaN : Number(value); return number > 0 && number <= 1 ? number : undefined; };
+      const change = async (which: string | undefined, value: string | undefined) => {
+        if (which === "judge" && value) {
+          const name = value === "default" ? DEFAULT_JUDGE : value;
+          if (name !== "off" && !hasChatModel(ctx.modelRegistry, name)) { ctx.ui.notify(`pi-guards: ${name} is not an available model.`, "error"); return; }
+          judgeTold = false;
+          await set("judgeModel", value === "default" ? undefined : value, name === "off" ? "no judge: you answer flagged calls." : `judge ${name}.`);
+        } else if (which === "decision" && value) {
+          const name = value === "on" ? JEV : value === "off" ? undefined : value;
+          if (name && (name.indexOf("/") < 1 || !hasClassifier(ctx.modelRegistry, name))) { ctx.ui.notify(`pi-guards: ${name} is not an available classifier.`, "error"); return; }
+          await set("decisionModel", name, `decision model ${name ?? "off"}.`);
+        } else if (which === "threshold") {
+          const number = threshold(value);
+          if (number === undefined) { ctx.ui.notify("Usage: /guards threshold <a number above 0 and at most 1>", "warning"); return; }
+          await set("decisionThreshold", number, `the decision model clears a call when at least ${number} sure.`);
+        } else if (which === "calibration" && (value === "on" || value === "off")) {
+          await set("calibrationLog", value === "on", `calibration log ${value}. It records the command, scores and outcome in ${join(getAgentDir(), CALIBRATION_FILE)}, mode 0600.`, value === "on" ? "warning" : "info");
+        } else ctx.ui.notify("Usage: /guards [off|on|judge provider/id|default|off|decision on|off|provider/id|threshold 0.1-1|calibration on|off]", "warning");
+      };
+      if (word) { const [which, value] = word.split(/\s+/); await change(which, value); return; }
+      if (ctx.mode !== "tui") {
+        const now = values();
+        say(ctx, `Guards: ${now.guards}\nJudge: ${now.judge}\nDecision model: ${now.decision}\nThreshold: ${now.threshold}\nCalibration log: ${now.calibration}\nSet with /guards on|off, judge provider/id|default|off, decision on|off|provider/id, threshold 0.1-1 or calibration on|off. /permissions lists the rules.`);
+        return;
       }
-      if (which === "judge" && value) {
-        const name = value === "default" ? DEFAULT_JUDGE : value;
-        if (name !== "off" && !hasChatModel(ctx.modelRegistry, name)) { ctx.ui.notify(`pi-guards: ${name} is not an available model.`, "error"); return; }
-        judgeTold = false;
-        await set("judgeModel", value === "default" ? undefined : value, name === "off" ? "no judge: you answer flagged calls." : `judge ${name}.`);
-      } else if (which === "decision" && value) {
-        const name = value === "on" ? JEV : value === "off" ? undefined : value;
-        if (name && (name.indexOf("/") < 1 || !hasClassifier(ctx.modelRegistry, name))) { ctx.ui.notify(`pi-guards: ${name} is not an available classifier.`, "error"); return; }
-        await set("decisionModel", name, `decision model ${name ?? "off"}.`);
-      } else if (which === "threshold") {
-        const number = value === undefined || !/^\d*\.?\d+$/.test(value) ? NaN : Number(value);
-        if (!(number > 0 && number <= 1)) { ctx.ui.notify("Usage: /guards threshold <a number above 0 and at most 1>", "warning"); return; }
-        await set("decisionThreshold", number, `the decision model clears a call when at least ${number} sure.`);
-      } else if (which === "calibration" && (value === "on" || value === "off")) {
-        await set("calibrationLog", value === "on", `calibration log ${value}. It records the command, scores and outcome in ${join(getAgentDir(), CALIBRATION_FILE)}, mode 0600.`, value === "on" ? "warning" : "info");
-      } else ctx.ui.notify("Usage: /guards [off|on|judge provider/id|default|off|decision on|off|provider/id|threshold 0.1-1|calibration on|off]", "warning");
+      const names = (models: readonly { provider: string; id: string }[]) => models.map((model) => `${model.provider}/${model.id}`);
+      const judges = names(ctx.modelRegistry.getAvailable()), classifiers = names((await ctx.modelRegistry.getAvailableOfType?.("classifier")) ?? []), now = values();
+      await showScreen(ctx, "Set up pi-guards", (stage, done) => settingsScreen(stage, [
+        { id: "guards", label: "Guards", value: now.guards, kind: "switch", about: "Checks the calls of this session and its workers. Off lasts for this session only." },
+        { id: "judge", label: "Judge", value: now.judge, kind: "model", models: judges, about: "Reads a flagged call, then allows it, asks you or blocks it." },
+        { id: "decision", label: "Decision model", value: now.decision, kind: "model", models: classifiers, about: "A classifier that may clear a routine call before the judge sees it. It never blocks." },
+        { id: "threshold", label: "Threshold", value: now.threshold, kind: "text", check: (text) => threshold(text.trim()) === undefined ? "Write a number above 0 and at most 1." : undefined, about: "How sure the decision model must be to clear a call, above 0 and at most 1." },
+        { id: "calibration", label: "Calibration log", value: now.calibration, kind: "switch", about: `Records each judged command, the scores and the outcome in ${CALIBRATION_FILE}.` },
+      ], async (id, value) => {
+        if (id === "guards") turn(value === "on" ? "on" : "off");
+        else if (values()[id as "judge"] !== value) await change(id, value);
+        // Read again, as the choice may not have been saved.
+        try { current = read(); } catch { /* The failed change said so, and the last values stand. */ }
+        return values();
+      }, done));
+    },
+  });
+
+  /** A text for a mode without screens; print and JSON modes show no notices. */
+  const say = (ctx: ExtensionContext, text: string) => { if (ctx.mode === "print" || ctx.mode === "json") console.log(text); else ctx.ui.notify(text, "info"); };
+  const ABOUT = { deny: "Blocks a call it matches, whatever anyone says.", ask: "Asks you every time about a call it matches.", allow: "Runs a call it matches without a question and without a model." };
+  const FROM = { user: "you", saved: "this project", project: "project file" };
+  const WHERE = { user: "In your own file, for every project.", saved: "Always allowed in this project, for exactly this command.", project: "In the project's own file, which is not changed here." };
+  const textOfEntry = ({ value }: Entry) => visible(typeof value === "string" ? value : JSON.stringify(value));
+  /** Lets what `save` saved for `project` hold at once; or says why nothing was saved, and nothing changes. */
+  const changeRules = async (project: string, save: () => Promise<Applied>): Promise<string | undefined> => {
+    try {
+      const applied = await save();
+      if (permissions?.project === project) { permissions = applied(permissions); describe(); }
+      return undefined;
+    } catch (error) { return plain((error as Error).message); }
+  };
+  /** The rules as the files hold them now. The session keeps those it started with, and what was changed here since. */
+  const rulebook = (ctx: ExtensionContext, signal: AbortSignal): Rulebook => {
+    const rules = permissions ??= loadRules(ctx.cwd ?? process.cwd());
+    const { project } = rules, trusted = ctx.isProjectTrusted?.() ?? false, now = loadRules(project, undefined, trusted), { offered, held } = now;
+    const change = async (save: () => Promise<Applied>) => { const problem = await changeRules(project, save); if (problem) ctx.ui.notify(`pi-guards: not saved: ${problem}`, "error"); };
+    const ask = (title: string, command: string, advice: string, options: readonly string[]) => askPerson(ctx, { title, command, advice: [advice], options, window: true, cancel: "close" }, signal);
+    const own = (rules: PermissionRules) => rules.allow.filter((rule) => rule.file === settingsFile());
+    const texts = (rules: PermissionRules["offered"]) => rules.map((rule) => visible(rule.text)).join("\n");
+    const row = (list: Entry["list"], entry: Entry): Row => {
+      const { from, rule, why } = entry, text = textOfEntry(entry), waits = list === "allow" && from === "project" && !held;
+      return {
+        text, from: FROM[from] + (!rule ? ", cannot be read" : waits ? ", waiting" : ""), warn: !!why || waits,
+        about: `${why ? `${rule ? "This rule " : "Not a rule: "}${visible(why)}. ` : ""}${WHERE[from]}`,
+        pick: async () => {
+          if (from === "project") { await ask(`${list} rule of this project`, text, `It stands in ${visible(join(project, ".pi", CONFIG_FILE))}, which is not changed here.`, ["Close"]); return; }
+          const remove = "Remove";
+          if (await ask(`Remove this ${list} rule?`, text, `${WHERE[from]} ${rule ? "It stops counting at once, for workers too." : `It cannot be read: ${visible(why!)}.`}`, ["Keep", remove]) === remove) await change(() => removeEntry(project, entry));
+        },
+      };
+    };
+    const accept: Row = {
+      text: `Review the ${count(offered)}`, warn: true, about: `They wait${trusted ? " until you accept them" : ", as the project is not trusted"}, and allow nothing until then.`,
+      pick: async () => {
+        const yes = `Accept ${offered.length === 1 ? "this rule" : `these ${offered.length} rules`}`;
+        const choice = await ask(`${count(offered)}: ${trusted ? "waiting for you" : "waiting, as the project is not trusted"}. Calls they cover run without a question and without a model, for as long as the list stays exactly this:`,
+          texts(offered), `From ${visible(offered[0].file)}`, ["Close", ...(trusted ? [yes] : [])]);
+        // Only these are added: the deny and ask rules stay as the session started with them.
+        if (trusted && choice === yes) await change(async () => { await acceptAllow(project, offered); return (rules) => ({ ...rules, offered, held: true, allow: [...own(rules), ...offered] }); });
+      },
+    };
+    const refuse: Row = {
+      text: "Take back what you accepted for this project", about: "The allow rules of the project's own file then wait for you again.",
+      pick: async () => {
+        const yes = "Take it back";
+        if (await ask("Take back the allow rules you accepted for this project?", texts(rules.held ? rules.offered : offered), "They stop counting at once, for workers too.", ["Keep", yes]) === yes)
+          await change(async () => { await refuseAllow(project); return (rules) => ({ ...rules, held: false, allow: own(rules) }); });
+      },
+    };
+    const told = now.problems.filter((problem) => !now.entries.some((entry) => entry.problem && problem.startsWith(entry.problem)));
+    return {
+      lists: LISTS.map((list) => ({
+        name: list[0].toUpperCase() + list.slice(1), about: ABOUT[list],
+        rows: [
+          ...(list === "allow" ? [...(offered.length && !held ? [accept] : []), ...(held || rules.held ? [refuse] : [])] : []),
+          ...(["user", "saved", "project"] as const).flatMap((from) => now.entries.filter((entry) => entry.list === list && entry.from === from)).map((entry) => row(list, entry)),
+        ],
+      })),
+      notes: [...told.map((problem) => `${visible(problem)}.`), ...(sameRules(now, rules) ? [] : ["The files changed since this session read them. It keeps the rules it has until /reload."])],
+    };
+  };
+  pi.registerCommand("permissions", {
+    description: "List, add and remove the rules that deny, ask about or allow calls",
+    handler: async (_args, ctx) => {
+      if (ctx.mode !== "tui") {
+        const { lists, notes } = rulebook(ctx, life.signal);
+        say(ctx, [...lists.flatMap(({ name, rows }) => { const rules = rows.filter((row) => row.from); return [`${name} (${rules.length})`, ...rules.map((row) => `  ${row.text}  [${row.from}]`)]; }), ...notes, "Open /permissions in interactive Pi to change them."].join("\n"));
+        return;
+      }
+      await showScreen(ctx, "Change the permission rules", (stage, done, signal) => new RulesScreen(stage, () => rulebook(ctx, signal), async (at, text) => {
+        const rule = parse(text, settingsFile());
+        if (typeof rule === "string") return `This is no rule: ${visible(rule)}.`;
+        const problem = await changeRules(permissions!.project, () => addRule(LISTS[at], rule));
+        return problem && `Not saved: ${problem}.`;
+      }, done));
     },
   });
 }

@@ -11,6 +11,8 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type Fa
 import { createRegistry, defineExtension, defineSignal, defineTool, Harness, MemoryStorage, type Extension, type Storage } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPending, type ApprovalRequest } from "./approval.ts";
 import { ALWAYS_ASK, FILE_TARGET_REASONS, HARD_REASONS, JUDGE_ONLY, strongest } from "./risk-reasons.ts";
@@ -38,6 +40,7 @@ const AGENT_DIR = await mkdtemp(join(tmpdir(), "guards-agent-"));
 process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
 await writeFile(join(AGENT_DIR, "pi-guards.json"), JSON.stringify({ judgeModel: "off" }));
 process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
+initTheme("dark");
 const ran: string[] = [];
 const mcpRan: string[] = [];
 /** Publishes `docs` as the connected server that gives workers mcp__docs__lookup. */
@@ -277,7 +280,7 @@ test("the Pi extension confirms the main agent's risky bash and publishes worker
   assert.equal(await call("rm -rf ../dist", false), undefined);
   assert.equal(await call("git push --force", false), undefined);
   assert.equal((await call("sudo ls", false)).block, true);
-  assert.deepEqual(Object.keys(commands).sort(), ["guards"]);
+  assert.deepEqual(Object.keys(commands).sort(), ["guards", "permissions"]);
   const host = (globalThis as any)[Symbol.for("pi-guards.host")];
   assert.equal(host.version, 1);
   assert.deepEqual(host.extensions("teamwork").map((extension: Extension) => extension.name), ["guards.approval"]);
@@ -2435,7 +2438,8 @@ test("git checkout of a lone existing file or directory asks, resolved where git
  * `worker` runs one call through a worker's gate in `cwd`. Every model would allow, and `judged` lists the ones asked.
  */
 async function withRules(files: { user?: unknown; project?: unknown }, use: (gates: {
-  project: string; elsewhere: string; judged: string[]; notices: string[]; prompts: string[][]; answers: string[]; sent: any[]; command: (args: string) => Promise<void>;
+  project: string; elsewhere: string; judged: string[]; notices: string[]; prompts: string[][]; answers: string[]; sent: any[]; command: (args: string) => Promise<void>; print: (name: string) => Promise<void>;
+  screen: (name: string) => Promise<ReturnType<typeof terminal> & { closed: Promise<void> }>;
   reload: (reason: string, trusted?: boolean, saved?: unknown) => Promise<void>; prompt: () => string | undefined;
   main: (tool: string, input: JsonObject, hasUI?: boolean) => Promise<{ block?: boolean; reason?: string } | undefined>;
   worker: (tool: string, input: JsonObject, cwd?: string) => Promise<{ ran: boolean; parked?: ApprovalRequest; answer: string; system: string }>;
@@ -2484,7 +2488,8 @@ async function withRules(files: { user?: unknown; project?: unknown }, use: (gat
     // `saved` is trust.json, by default an entry for this folder when it is trusted.
     const reload = async (reason: string, trust = false, saved: unknown = trust ? { [realpathSync(project)]: true } : {}) => { trusted = trust; await write(join(AGENT_DIR, "trust.json"), saved); handlers.session_start({ reason }, ctx(false)); };
     const prompt = () => { const event = { systemPromptOptions: { sections: {} as Record<string, string>, contextFiles: [] } }; handlers.before_agent_start(event); return event.systemPromptOptions.sections.guards; };
-    await use({ reload, prompt, sent, project, elsewhere, judged, notices, prompts, answers, worker, command: (args) => commands.guards.handler(args, ctx(true)), main: (tool, input, hasUI = false) => handlers.tool_call({ toolName: tool, input }, ctx(hasUI)) });
+    await use({ reload, prompt, sent, project, elsewhere, judged, notices, prompts, answers, worker, command: (args) => commands.guards.handler(args, ctx(true)), print: (name) => commands[name].handler("", ctx(true)),
+      screen: async (name) => { const shown = terminal(), closed = commands[name].handler("", { ...ctx(true), mode: "tui", ui: shown.ui }); await shown.settled(); return { ...shown, closed }; }, main: (tool, input, hasUI = false) => handlers.tool_call({ toolName: tool, input }, ctx(hasUI)) });
   } finally {
     handlers.session_shutdown({});
     await writeFile(config, before);
@@ -2823,7 +2828,7 @@ test("the agent is told what would be stopped, in its own prompt section and the
     assert.match(prompt()!, /Edit\(src\/\*\*\)/);
   });
   const rule = (index: number) => ({ kind: "bash", pattern: "x", text: "Bash(" + "x".repeat(400) + index + ")", file: "f" }) as const;
-  const long = agentSection(POLICY, { project: "/w", offered: [], held: false, saved: [], deny: Array.from({ length: 40 }, (_, index) => rule(index)), ask: [], allow: [], problems: [], doubts: [] }, true);
+  const long = agentSection(POLICY, { project: "/w", offered: [], held: false, saved: [], deny: Array.from({ length: 40 }, (_, index) => rule(index)), ask: [], allow: [], problems: [], doubts: [], entries: [] }, true);
   assert.ok(long.length <= 6_000, String(long.length));
   assert.match(long, /\d+ more entries are left out here for length and still count/);
 });
@@ -3018,10 +3023,7 @@ test("/guards sets the judge, the decision model, the threshold and the log; rej
     for (const [args, note] of [["judge nope/none", /not an available model/], ["judge p/noauth", /not an available model/], ["decision nope/x", /not an available classifier/], ["decision default", /not an available classifier/], ["threshold 0", /Usage/], ["threshold 1.5", /Usage/], ["threshold", /Usage/], ["calibration maybe", /Usage/], ["agent zai/glm", /Usage/], ["review zai/glm", /Usage/], ["always-ask models", /Usage/], ["judge", /Usage/]] as const) { await run(args); assert.match(notes.at(-1)!, note, args); assert.equal(await readFile(file, "utf8"), before, args); }
     assert.equal((await saved()).other, 1);
     await run("");
-    assert.match(notes.at(-1)!, /at least this sure: 0\.75/);
-    const prompts: string[] = [];
-    await run("", { hasUI: true, ui: { notify: (text: string) => notes.push(text), select: async (title: string) => { prompts.push(title); return prompts.length === 1 ? "Calibration log" : "on"; } } });
-    assert.deepEqual([prompts.length, (await saved()).calibrationLog], [2, true]);
+    assert.match(notes.at(-1)!, /Threshold: 0\.75/);
     await writeFile(file, "{ broken");
     await run("judge zai/glm");
     assert.match(notes.at(-1)!, /fix .* first/);
@@ -3141,26 +3143,210 @@ test("rules: paths match where they lead, for file tools and for files a command
   });
 });
 
+/** Pi's terminal, as far as a dialog knows it: the last one opened has the keys. `text` is what that one shows. */
+function terminal(rows = 40) {
+  const stack: any[] = [], notices: string[] = [], keys = new KeybindingsManager(TUI_KEYBINDINGS);
+  const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+  const custom = (factory: Function) => new Promise((resolve) => {
+    let view: any;
+    view = factory({ requestRender: () => {}, terminal: { rows, columns: 100 } }, theme, keys, (value: unknown) => { const at = stack.indexOf(view); if (at >= 0) stack.splice(at, 1); if (stack.length) stack.at(-1).focused = true; resolve(value); });
+    stack.push(view);
+    view.focused = true;
+    view.render(100);
+  });
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 60));
+  const text = () => stripAnsi(stack.at(-1)?.render(100).join("\n") ?? "");
+  return {
+    ui: { theme, custom, notify: (message: string) => { notices.push(message); }, setWidget: () => {}, setStatus: () => {}, select: async () => assert.fail("a plain dialog"), getToolsExpanded: () => false, setToolsExpanded: () => {} },
+    notices, text, settled, open: () => stack.length,
+    press: async (...inputs: string[]) => { for (const input of inputs) { stack.at(-1)?.handleInput(KEY[input] ?? input); text(); } await settled(); },
+  };
+}
+const KEY: Record<string, string> = { up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D", enter: "\r", esc: "\x1b", clear: "\x15" };
+const stripAnsi = (text: string) => text.replace(/\x1b(?:\[[0-9;?]*[A-Za-z]|_[^\x07]*\x07)/g, "");
+
+test("/guards shows one row per setting, takes each choice in place, and shows what was saved", async () => {
+  const { default: guards } = await import("./index.ts"), commands: Record<string, any> = {}, entries: any[] = [];
+  guards({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: (_type: string, data: unknown) => entries.push(data) } as any);
+  const models = Array.from({ length: 40 }, (_, index) => ({ provider: "p", id: "model-" + index }));
+  const modelRegistry = { getAvailable: () => models, find: (_provider: string, id: string) => models.find((model) => model.id === id), hasConfiguredAuth: () => true, findOfType: () => undefined };
+  await withConfig({ judgeModel: "p/model-3", other: 1 }, async (file) => {
+    const { ui, text, press, notices, open } = terminal(), saved = async () => JSON.parse(await readFile(file, "utf8"));
+    const closed = commands.guards.handler("", { mode: "tui", hasUI: true, ui, modelRegistry });
+    await press();
+    for (const row of [/Guards +on/, /Judge +p\/model-3/, /Decision model +off/, /Threshold +0\.6/, /Calibration log +off/]) assert.match(text(), row);
+    assert.doesNotMatch(text(), /Reads a flagged call/, "only the selected row is described");
+    await press("down");
+    assert.match(text(), /Reads a flagged call/);
+    await press("enter", "enter");
+    assert.equal((await saved()).judgeModel, "p/model-3", "a stray Enter keeps the model");
+    await press("enter", ..."model-27", "enter");
+    assert.equal((await saved()).judgeModel, "p/model-27");
+    assert.match(text(), /→ Judge +p\/model-27/, "open, with the new value");
+    await press("down", "down", "enter", "clear", ..."1.5", "enter");
+    assert.match(text(), /1\.5[\s\S]*Write a number above 0/, "refused, and kept to correct");
+    await press("clear", ..."0.8", "enter");
+    assert.match(text(), /→ Threshold +0\.8/);
+    await press("down", "enter");
+    assert.deepEqual(await saved(), { judgeModel: "p/model-27", other: 1, decisionThreshold: 0.8, calibrationLog: true });
+    await press("down", "enter");
+    assert.deepEqual([entries, /→ Guards +off/.test(text())], [[{ off: true }], true]);
+    // What cannot be saved is told, and the row shows the value that holds.
+    await writeFile(file, "{ broken");
+    await press("up", "enter");
+    assert.match(notices.at(-1)!, /not valid JSON/);
+    assert.match(text(), /→ Calibration log +on/);
+    assert.equal(await readFile(file, "utf8"), "{ broken");
+    await press("esc");
+    await closed;
+    assert.equal(open(), 0);
+  });
+});
+
+test("/permissions adds and removes the user's rules, which holds at once in both gates and in the agent's prompt", async () => {
+  const user = join(AGENT_DIR, "pi-guards.json"), exact = "Bash(git push -f origin main)";
+  await withRules({ user: { deny: ["Bash(git push", "Bash(old *)"], allow: [] }, project: { ask: ["Bash(make all)", "mcp__a\u200b__b"] } }, async ({ main, worker, judged, prompt, screen, project, reload }) => {
+    const before = { ...JSON.parse(await readFile(user, "utf8")), other: { kept: 1 }, projectAllow: { "/elsewhere": ["Bash(x)"], [realpathSync(project)]: [exact] } }, saved = async () => JSON.parse(await readFile(user, "utf8"));
+    await writeFile(user, JSON.stringify(before));
+    await reload("reload");
+    const { text, press, notices, closed } = await screen("permissions");
+    const gates = async (command: string) => { const result = await main("bash", { command }), other = await worker("bash", { command }); return [result?.block ? /forbids/.test(result.reason!) ? "deny" : "ask" : "run", other.ran ? "run" : other.parked ? "ask" : "deny"]; };
+    assert.match(text(), /Deny \(2\) +Ask \(2\) +Allow \(1\)/);
+    assert.deepEqual(await gates("ls"), ["ask", "ask"], "an unreadable deny makes every call ask");
+    // Removed only after a question that has the safe answer first.
+    await press("down");
+    assert.match(text(), /→ Bash\(git push +you, cannot be read[\s\S]*Not a rule: a rule is/);
+    await press("enter");
+    assert.match(text(), /Remove this deny rule\?[\s\S]*Bash\(git push[\s\S]*→ Keep\n +Remove/);
+    await press("enter");
+    assert.deepEqual(await saved(), before);
+    await press("enter", "down", "enter");
+    assert.deepEqual(await saved(), { ...before, permissions: { ...before.permissions, deny: ["Bash(old *)"] } });
+    assert.deepEqual(await gates("ls"), ["run", "run"]);
+    await press("up", "enter", ..."Write(src/**)", "enter");
+    assert.match(text(), /Write\(src\/\*\*\)[\s\S]*write Edit\(src\/\*\*\)/, "refused with what to write, and kept");
+    await press("clear", ..."Bash(echo no *)", "enter");
+    assert.match(text(), /→ Bash\(echo no \*\) +you/);
+    assert.deepEqual([(await saved()).permissions.deny, await gates("echo no way"), /Bash\(echo no \*\)/.test(prompt()!)], [["Bash(old *)", "Bash(echo no *)"], ["deny", "deny"], true]);
+    assert.match((await worker("bash", { command: "ls" })).system, /Bash\(echo no \*\)/);
+    await press("enter", "down", "enter");
+    assert.deepEqual([await gates("echo no way"), /echo no/.test(prompt()!)], [["run", "run"], false]);
+    // A file that another writer holds: told, nothing changes, and the text is still there.
+    await writeFile(user + ".lock", "");
+    await press("up", "up", "enter", ..."Bash(echo held)", "enter");
+    await new Promise((resolve) => setTimeout(resolve, 2_300));
+    assert.match(text(), /Bash\(echo held\)[\s\S]*Not saved: another session/);
+    assert.deepEqual(await gates("echo held"), ["run", "run"]);
+    await rm(user + ".lock");
+    await press("esc", "right", "enter", ..."Bash(echo hm)", "enter");
+    assert.deepEqual(await gates("echo hm"), ["ask", "ask"]);
+    // The project's own file is shown, with what does not show spelled out, and not changed.
+    assert.match(text(), /mcp__a\\u\{200b\}__b +project file/);
+    const own = await readFile(join(project, ".pi", "pi-guards.json"), "utf8");
+    await press("down", "enter");
+    assert.match(text(), /is not changed here[\s\S]*→ Close/);
+    assert.doesNotMatch(text(), /Remove/);
+    await press("enter", "right", "down");
+    assert.equal(await readFile(join(project, ".pi", "pi-guards.json"), "utf8"), own);
+    assert.match(text(), /→ Bash\(git push -f origin main\) +this project/);
+    judged.length = 0;
+    assert.deepEqual([await gates("git push -f origin main"), judged.length], [["run", "run"], 0]);
+    await press("enter", "down", "enter");
+    assert.deepEqual((await saved()).projectAllow, { "/elsewhere": ["Bash(x)"] });
+    await gates("git push -f origin main");
+    assert.equal(judged.length, 2, "both gates ask a model again at once");
+    await writeFile(user, JSON.stringify({ ...(await saved()), judgeModel: "off", decisionModel: null }));
+    await press("esc");
+    await closed;
+    await reload("reload");
+    assert.deepEqual(await gates("git push -f origin main"), ["ask", "ask"]);
+    const again = await screen("permissions");
+    await again.press("right", "right", "enter", ..."Bash(git push *)", "enter");
+    assert.deepEqual(await gates("git push -f origin main"), ["run", "run"]);
+    await writeFile(user, "{ broken");
+    await again.press("enter", "down", "enter");
+    assert.equal(await readFile(user, "utf8"), "{ broken");
+    assert.match(again.text().replace(/\s+/g, " "), /not valid JSON/, "a broken file is told of");
+    assert.deepEqual(await gates("git push -f origin main"), ["run", "run"], "the session keeps its rules");
+    await again.press("esc");
+    await again.closed;
+    assert.deepEqual(notices, []);
+  });
+});
+
+test("without a screen /permissions prints the rules by list and source, and changes nothing", async () => {
+  await withRules({ user: { deny: ["Bash(git push"], allow: ["Bash(git push *)"] }, project: { ask: ["Bash(make *)"], allow: ["Edit(src/**)"] } }, async ({ print, notices }) => {
+    const user = join(AGENT_DIR, "pi-guards.json"), before = await readFile(user, "utf8");
+    await print("permissions");
+    assert.match(notices.at(-1)!, /^Deny \(1\)\n +Bash\(git push +\[you, cannot be read\]\nAsk \(1\)\n +Bash\(make \*\) +\[project file\]\nAllow \(2\)\n +Bash\(git push \*\) +\[you\]\n +Edit\(src\/\*\*\) +\[project file, waiting\]\n/);
+    assert.equal(await readFile(user, "utf8"), before);
+  });
+});
+
+test("a question that arrives while a screen is open waits for it to close, and no key typed for the screen answers it", async () => {
+  const { default: guards } = await import("./index.ts"), handlers: Record<string, Function> = {}, commands: Record<string, any> = {};
+  guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
+  await withConfig({ judgeModel: "off" }, async () => {
+    const { ui, text, press, open } = terminal(), ctx = { hasUI: true, mode: "tui", ui, cwd: "/w", modelRegistry: { findOfType: () => undefined, getAvailable: () => [] }, sessionManager: { getEntries: () => [], getBranch: () => [] } };
+    handlers.session_start({}, ctx);
+    const host = (globalThis as any)[Symbol.for("pi-guards.host")];
+    const { harness, worker } = await setup(host.extensions("screen-test")[0], [call("bash", { command: "git push -f" }), fauxAssistantMessage("done")]);
+    ran.length = 0;
+    try {
+      const closed = commands.permissions.handler("", ctx);
+      await press();
+      await press("enter", ..."Bash(");
+      host.opened("screen-test", harness, defineSignal);
+      const submission = await (await worker()).submit({ type: "input", content: "push" }, C);
+      await parkedNow(harness);
+      const mine = handlers.tool_call({ toolName: "bash", input: { command: "git push --force" } }, ctx);
+      await press("j");
+      assert.match(text(), /> Bash\(j[\s\S]*2 questions are waiting for you/);
+      // The person types on: the text is refused, corrected and left, and the last keys come as the questions open.
+      await press("enter");
+      assert.match(text(), /This is no rule/);
+      await press("esc");
+      assert.equal(open(), 1);
+      await press("esc");
+      await closed;
+      assert.match(text(), /asks to run|Allow pushing/);
+      // Longer than the pause it waits for, but never that long without a key.
+      for (const key of ["j", "j", "j", "enter"]) { await press(key); await new Promise((resolve) => setTimeout(resolve, 200)); }
+      assert.equal(open(), 1, "keys that still come answer nothing");
+      assert.deepEqual([ran, (await parkedIn(harness)).map((request) => request.command)], [[], ["git push -f"]]);
+      for (let left = 2; left; left--) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        await press("enter");
+      }
+      assert.match((await mine).reason, /did not allow/);
+      await submission.wait(C);
+      assert.deepEqual([ran, open()], [[], 0]);
+    } finally { handlers.session_shutdown({}); await harness.close(C); }
+  });
+});
+
 test("rules: a project's allow holds only while the user accepted exactly these rules for this folder and Pi trusts it", async () => {
-  const allow = ["Bash(git push *)", "Edit(//**)", "Read(.env)"], item = "Allow rules of this project", accept = "Accept these 3 rules", user = join(AGENT_DIR, "pi-guards.json");
-  await withRules({ project: { deny: ["Bash(make deploy)"], allow }, user: { ask: ["Bash(npm publish)"] } }, async ({ main, worker, judged, notices, prompts, answers, command, reload, project }) => {
+  const allow = ["Bash(git push *)", "Edit(//**)", "Read(.env)"], accept = "Accept these 3 rules", user = join(AGENT_DIR, "pi-guards.json");
+  await withRules({ project: { deny: ["Bash(make deploy)"], allow }, user: { ask: ["Bash(npm publish)"] } }, async ({ main, worker, judged, notices, screen, reload, project }) => {
     const own = join(project, ".pi", "pi-guards.json"), saved = async () => JSON.parse(await readFile(user, "utf8"));
     const holds = async () => { judged.length = 0; const result = await main("bash", { command: "git push -f" }); const { ran } = await worker("bash", { command: "git push -f" }); assert.ok(ran && !result?.block); assert.ok(judged.length === 0 || judged.length === 2, String(judged)); return judged.length === 0; };
-    const open = async (...picks: string[]) => { prompts.length = 0; answers.splice(0, answers.length, item, ...picks); await command(""); };
+    /** Opens the waiting rules, or what was accepted, answers with `keys` and gives the question as it stood. */
+    const open = async (...keys: string[]) => { const { text, press, closed, notices: told } = await screen("permissions"); await press("right", "right", "down", "enter"); const question = text(); await press(...keys); await press("esc"); await closed; notices.push(...told); return question; };
     const before = await saved();
-    await open(accept);
+    let question = await open("down", "enter");
     assert.deepEqual([await holds(), await saved()], [false, before], "Pi does not trust the project");
-    assert.deepEqual(prompts[1].slice(1), ["Close"]);
+    assert.match(question, /→ Close\n/);
+    assert.ok(!question.includes("Accept"));
     await reload("reload", true);
     assert.equal(await holds(), false, "trust alone accepts nothing");
-    assert.match(notices.at(-1)!, /3 allow rules of this project wait: review them with \/guards/);
-    await open();
+    assert.match(notices.at(-1)!, /3 allow rules of this project wait: review them with \/permissions/);
+    question = await open("esc");
     assert.deepEqual([await holds(), await saved()], [false, before], "Esc accepts nothing");
-    assert.deepEqual(prompts[1].slice(1), ["Close", accept], "the safe answer comes first");
-    for (const text of allow) assert.ok(prompts[1][0].split("\n").includes(text), text);
+    assert.ok(question.includes("→ Close\n   " + accept), "the safe answer comes first");
+    for (const text of allow) assert.ok(question.includes("┃ " + text + "\n"), text);
     // What the session refuses stays refused, also when the file no longer says so.
     await writeFile(own, JSON.stringify({ permissions: { allow } }));
-    await open(accept);
+    await open("down", "enter");
     assert.equal(await holds(), true, "at once, for a worker too");
     assert.deepEqual(await saved(), { ...before, acceptedAllow: { [realpathSync(project)]: allow } });
     assert.equal((await main("bash", { command: "make deploy" }))?.block, true);
@@ -3168,6 +3354,11 @@ test("rules: a project's allow holds only while the user accepted exactly these 
     for (const [tool, input] of [["edit", { path: own }], ["bash", { command: "git push -f; sudo ls" }]] as const) { judged.length = 0; await main(tool, input); assert.deepEqual(judged, ["model"], JSON.stringify(input)); }
     for (const [tool, input] of [["edit", { path: user }], ["edit", { path: join(AGENT_DIR, "trust.json") }], ["bash", { command: "echo x > " + user }]] as const) { judged.length = 0; assert.equal((await main(tool, input))?.block, true); assert.deepEqual(judged, [], JSON.stringify(input)); }
     assert.equal((await main("bash", { command: "npm publish" }))?.block, true, "the user's ask");
+    assert.match(await open("enter"), /Take back the allow rules[\s\S]*→ Keep/);
+    assert.equal(await holds(), true);
+    await open("down", "enter");
+    assert.deepEqual([await holds(), (await saved()).acceptedAllow], [false, {}], "taken back at once");
+    await open("down", "enter");
     await reload("reload", true);
     assert.equal(await holds(), true);
     assert.match(notices.at(-1)!, /3 allow rules of this project hold/);
@@ -3181,19 +3372,18 @@ test("rules: a project's allow holds only while the user accepted exactly these 
     await reload("reload", true);
     assert.ok(notices.some((notice) => /acceptedAllow in .* it accepts nothing/.test(notice)), "a list without a folder is told of");
     // A save that fails accepts nothing.
-    await open(accept);
+    await open("down", "enter");
     assert.deepEqual([await holds(), /not saved: acceptedAllow/.test(notices.at(-1)!)], [false, true]);
     await writeFile(user, JSON.stringify(before));
     await writeFile(own, JSON.stringify({ permissions: { allow: ["Bash(git push *) \u202e".trim(), "mcp__a\u200b__b"] } }));
     await reload("reload", true);
-    await open();
-    assert.match(prompts[1][0], /^mcp__a\\u\{200b\}__b$/m, "a hidden character is shown");
+    assert.match(await open("esc"), /┃ mcp__a\\u\{200b\}__b$/m, "a hidden character is shown");
   });
 });
 
 test("rules: always allow saves the exact command for this project, and it holds at once for the session and its workers", async () => {
   const user = join(AGENT_DIR, "pi-guards.json"), command = "git push -f origin main", rule = "Bash(" + command + ")", option = "Always allow in this project: " + rule;
-  await withRules({ user: { ask: ["Bash(git push -f origin asks)"] } }, async ({ main, worker, judged, notices, prompts, answers, command: guards, reload, project, elsewhere }) => {
+  await withRules({ user: { ask: ["Bash(git push -f origin asks)"] } }, async ({ main, worker, judged, notices, prompts, answers, print, reload, project, elsewhere }) => {
     const base = { ...JSON.parse(await readFile(user, "utf8")), judgeModel: "off", decisionModel: null, other: { kept: 1 } };
     await writeFile(user, JSON.stringify(base));
     await reload("reload");
@@ -3228,8 +3418,8 @@ test("rules: always allow saves the exact command for this project, and it holds
     assert.match((await main("bash", { command }))?.reason ?? "", /forbids this call/, "a deny wins");
     await writeFile(user, JSON.stringify({ ...base, projectAllow: { [realpathSync(project)]: [rule] } }));
     await reload("reload");
-    await guards("");
-    assert.match(prompts.at(-1)![0], /always allowed in this project .*: 1/);
+    await print("permissions");
+    assert.ok(notices.at(-1)!.includes("  " + rule + "  [this project]"));
     await reload("reload");
     assert.equal(await main("bash", { command }), undefined);
     for (const bad of [{ [elsewhere]: [rule] }, { [join(project, "..")]: [rule] }, { [realpathSync(project)]: rule }, { [realpathSync(project)]: ["git push"] }, [rule]]) { await writeFile(user, JSON.stringify({ ...base, projectAllow: bad })); await reload("reload"); assert.equal((await main("bash", { command }))?.block, true, JSON.stringify(bad)); }
@@ -3270,7 +3460,7 @@ test("rules: a project may deny and ask but not allow by itself, and its rules h
     assert.match((await worker("bash", { command: "make all" }, elsewhere)).parked?.reason ?? "", /Bash\(make \*\)/);
     await main("bash", { command: "git push --force" });
     assert.equal(judged.length, 1, "the project's allow cleared nothing");
-    assert.ok(notices.some((notice) => /1 allow rule of this project waits: trust the project, then review them with \/guards/.test(notice)), notices.join("\n"));
+    assert.ok(notices.some((notice) => /1 allow rule of this project waits: trust the project, then review them with \/permissions/.test(notice)), notices.join("\n"));
     await command("off");
     assert.equal(await main("bash", { command: "make deploy" }), undefined);
     assert.equal((await worker("bash", { command: "make deploy" }, elsewhere)).ran, true);
@@ -3352,12 +3542,14 @@ test("rules: an MCP allow holds only for a server of the user's own mcp.json, an
       assert.equal(ran, false);
       assert.match(answer, /is not connected/);
     });
-    await withRules({ project: { allow: ["mcp__docs__*"] } }, async ({ worker, command, answers, reload }) => {
+    await withRules({ project: { allow: ["mcp__docs__*"] } }, async ({ worker, screen, reload }) => {
       await reload("reload", true);
       serveDocs();
       assert.equal((await worker("mcp__docs__lookup", {})).parked?.reason, "calling an MCP server tool");
-      answers.push("Allow rules of this project", "Accept this rule");
-      await command("");
+      const { press, closed } = await screen("permissions");
+      await press("right", "right", "down", "enter", "down", "enter");
+      await press("esc");
+      await closed;
       assert.equal((await worker("mcp__docs__lookup", {})).ran, true);
       serveDocs({ project: "/repo" });
       assert.equal((await worker("mcp__docs__lookup", {})).parked?.reason, "calling an MCP server tool", "a project's rule clears no server the project defines");

@@ -267,7 +267,9 @@ Your answer holds for the server as it is defined when you give it. If its defin
 
 ## Your own rules
 
-Rules settle a call for good, before any model and before the checks above. Put them in `~/.pi/agent/pi-guards.json`:
+Rules settle a call for good, before any model and before the checks above. `/permissions` shows them in three lists, each with where it comes from: `you` (your own file), `this project` ([always allowed](#always-allow) here) or `project file`. Choose **Add a rule** to write one to your own file, or a rule of yours to remove it. What you change there holds at once, in this session and its workers, and the agent is told of the `deny` rules from its next run. Other open sessions read it at their next start. Without the interactive screen, `/permissions` prints the rules.
+
+They are kept in `~/.pi/agent/pi-guards.json`:
 
 ```json
 {
@@ -334,13 +336,13 @@ The rules are written as in [Claude Code](https://code.claude.com/docs/en/permis
 
 A rule shows the command, not what the command reads from its input, its files or its settings. An allowed `make deploy` or `npm publish` follows the `Makefile` or `.npmrc` it finds, also when an earlier call changed it, or when the same call did so in a way that is not visible: an unpacked archive, a program that writes files, or a script the package runs. The same goes for a git remote, a kubectl or docker context and a terraform workspace.
 
-**A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. Its `allow` rules wait until you accept them: open `/guards` and choose **Allow rules of this project**, which shows every rule in full, in pages when they do not fit; you can accept only after the last page. They then hold at once, as your own would, and only while Pi trusts the project. They wait again when the list changes in any way, such as after a `git pull`. You are told at the start how many wait or hold.
+**A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`. Its `allow` rules wait until you accept them: open `/permissions` and choose **Review the allow rules of this project** in the `allow` list, which shows every rule in full, in pages when they do not fit; you can accept only after the last page. They then hold at once, as your own would, and only while Pi trusts the project. They wait again when the list changes in any way, such as after a `git pull`. You are told at the start how many wait or hold.
 
-What you accept is saved in your own `pi-guards.json` under `acceptedAllow`, for that exact folder. Remove the folder there to take it back; that counts from the next session. A script the agent runs that writes this file in a hidden way is not seen, as for any file.
+What you accept is saved in your own `pi-guards.json` under `acceptedAllow`, for that exact folder. To take it back, choose **Take back what you accepted for this project** in `/permissions`; that counts at once. A script the agent runs that writes this file in a hidden way is not seen, as for any file.
 
 Workers follow the rules of the project your session is open in, whatever folder they work in.
 
-**Always allow** saves its rules in your own `pi-guards.json`, each for one exact project folder:
+<a id="always-allow"></a>**Always allow** saves its rules in your own `pi-guards.json`, each for one exact project folder:
 
 ```json
 { "projectAllow": { "/Users/me/shop": ["Bash(git push -f origin main)"] } }
@@ -348,15 +350,17 @@ Workers follow the rules of the project your session is open in, whatever folder
 
 Each clears a call only when its whole text is that command, blanks at the ends aside. With anything before, after or around it, or other quotes, you are asked again: `git push -f origin main | cat`, `timeout 5 git push -f origin main`. A `*` is no pattern here. Deny and ask rules still win, and what no `allow` clears stays so.
 
-They hold at once in this session and its workers, also for a worker in another folder, where the command still has to be one an `allow` may clear. Other open sessions read them at their next start. `/guards` shows how many this project has. To remove one, edit the file.
+They hold at once in this session and its workers, also for a worker in another folder, where the command still has to be one an `allow` may clear. Other open sessions read them at their next start. `/permissions` lists those of this project and removes them.
 
 **A mistake never loosens the guards.** You are told about every rule or file that cannot be read, a rule over 500 characters included. If it might have denied something, every call asks until you fix it. A broken `allow` rule allows nothing.
 
-Rules are read when a session starts. `/guards off` turns them off too.
+Rules are read when a session starts. A change you make in the file itself counts from the next start or `/reload`; until then `/permissions` says that the files changed. `/guards off` turns the rules off too.
+
+While `/guards` or `/permissions` is open, a question about a call waits until you close it, and the screen says so. Keys you are still typing then do not answer it.
 
 ## Settings
 
-`/guards` opens the settings. Each one also has a command, and a key in `~/.pi/agent/pi-guards.json`:
+`/guards` opens the settings, one row each; Enter changes the selected one. Each one also has a command, and a key in `~/.pi/agent/pi-guards.json`:
 
 | Command | Key | Default |
 | --- | --- | --- |
