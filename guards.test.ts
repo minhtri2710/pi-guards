@@ -3023,7 +3023,7 @@ test("/guards sets the judge, the decision model, the threshold and the log; rej
     for (const [args, note] of [["judge nope/none", /not an available model/], ["judge p/noauth", /not an available model/], ["decision nope/x", /not an available classifier/], ["decision default", /not an available classifier/], ["threshold 0", /Usage/], ["threshold 1.5", /Usage/], ["threshold", /Usage/], ["calibration maybe", /Usage/], ["agent zai/glm", /Usage/], ["review zai/glm", /Usage/], ["always-ask models", /Usage/], ["judge", /Usage/]] as const) { await run(args); assert.match(notes.at(-1)!, note, args); assert.equal(await readFile(file, "utf8"), before, args); }
     assert.equal((await saved()).other, 1);
     await run("");
-    assert.match(notes.at(-1)!, /Threshold: 0\.75/);
+    assert.match(notes.at(-1)!, /Pre-check certainty: 0\.75/);
     await writeFile(file, "{ broken");
     await run("judge zai/glm");
     assert.match(notes.at(-1)!, /fix .* first/);
@@ -3174,11 +3174,11 @@ test("/guards shows one row per setting, takes each choice in place, and shows w
     const { ui, text, press, notices, open } = terminal(), saved = async () => JSON.parse(await readFile(file, "utf8"));
     const closed = commands.guards.handler("", { mode: "tui", hasUI: true, ui, modelRegistry });
     await press();
-    for (const row of [/Guards +on/, /Judge +p\/model-3/, /Decision model +off/, /Threshold +0\.6/, /Calibration log +off/]) assert.match(text(), row);
-    assert.match(text(), /→ Judge[\s\S]*Reads a flagged call/);
-    assert.doesNotMatch(text(), /Checks the calls of this session/, "only the selected row is described");
+    for (const row of [/Guards +on/, /AI judge +p\/model-3/, /Fast pre-check +off/, /Pre-check certainty +0\.6/, /Decision log +off/, /Permissions +0 rules +›/]) assert.match(text(), row);
+    assert.match(text(), /→ AI judge[\s\S]*Reads a risky call, then allows it, blocks it or asks you\./);
+    assert.doesNotMatch(text(), /Checks what this session/, "only the selected row is described");
     const before = await readFile(file, "utf8");
-    for (const row of [/→ p\/model-3\n/, /→ Judge +p\/model-3/]) {
+    for (const row of [/→ p\/model-3\n/, /→ AI judge +p\/model-3/]) {
       await press("enter");
       assert.match(text(), row);
       assert.deepEqual([await readFile(file, "utf8"), entries], [before, []], "a stray Enter changes nothing");
@@ -3186,20 +3186,27 @@ test("/guards shows one row per setting, takes each choice in place, and shows w
     assert.match(text(), /Guards +on/);
     await press("enter", ..."model-27", "enter");
     assert.equal((await saved()).judgeModel, "p/model-27");
-    assert.match(text(), /→ Judge +p\/model-27/, "open, with the new value");
+    assert.match(text(), /→ AI judge +p\/model-27/, "open, with the new value");
     await press("down", "down", "enter", "clear", ..."1.5", "enter");
     assert.match(text(), /1\.5[\s\S]*Write a number above 0/, "refused, and kept to correct");
     await press("clear", ..."0.8", "enter");
-    assert.match(text(), /→ Threshold +0\.8/);
+    assert.match(text(), /→ Pre-check certainty +0\.8/);
     await press("down", "enter");
     assert.deepEqual(await saved(), { judgeModel: "p/model-27", other: 1, decisionThreshold: 0.8, calibrationLog: true });
+    // The screen of /permissions, and back to its row with the new count.
+    await press("down", "enter");
+    assert.match(text(), /Permissions\n\n +\[Block 0\]/);
+    await press("enter", "enter", "enter", ..."old *", "enter");
+    await press("esc");
+    assert.match(text(), /→ Permissions +1 rule +›/);
+    assert.deepEqual((await saved()).permissions, { deny: ["Bash(old *)"] });
     await press("down", "enter");
     assert.deepEqual([entries, /→ Guards +off/.test(text())], [[{ off: true }], true]);
     // What cannot be saved is told, and the row shows the value that holds.
     await writeFile(file, "{ broken");
-    await press("up", "enter");
+    await press("up", "up", "enter");
     assert.match(notices.at(-1)!, /not valid JSON/);
-    assert.match(text(), /→ Calibration log +on/);
+    assert.match(text(), /→ Decision log +on/);
     assert.equal(await readFile(file, "utf8"), "{ broken");
     await press("esc");
     await closed;
@@ -3215,34 +3222,34 @@ test("/permissions adds and removes the user's rules, which holds at once in bot
     await reload("reload");
     const { text, press, notices, closed } = await screen("permissions");
     const gates = async (command: string) => { const result = await main("bash", { command }), other = await worker("bash", { command }); return [result?.block ? /forbids/.test(result.reason!) ? "deny" : "ask" : "run", other.ran ? "run" : other.parked ? "ask" : "deny"]; };
-    assert.match(text(), /Deny \(2\) +Ask \(2\) +Allow \(1\)/);
+    assert.match(text(), /\[Block 2\] +Ask me 2 +Allow 1/);
     assert.deepEqual(await gates("ls"), ["ask", "ask"], "an unreadable deny makes every call ask");
     // Removed only after a question that has the safe answer first.
     await press("down");
-    assert.match(text(), /→ Bash\(git push +you, cannot be read[\s\S]*Not a rule: a rule is/);
+    assert.match(text(), /→ +Bash\(git push +all projects, cannot be read[\s\S]*Cannot be read: a rule is/);
     await press("enter");
-    assert.match(text(), /Remove this deny rule\?[\s\S]*Bash\(git push[\s\S]*→ Keep\n +Remove/);
+    assert.match(text(), /Remove this rule from Block\?[\s\S]*Bash\(git push[\s\S]*→ Keep\n +Remove/);
     await press("enter");
     assert.deepEqual(await saved(), before);
     await press("enter", "down", "enter");
     assert.deepEqual(await saved(), { ...before, permissions: { ...before.permissions, deny: ["Bash(old *)"] } });
     assert.deepEqual(await gates("ls"), ["run", "run"]);
-    await press("up", "enter", ..."Write(src/**)", "enter");
-    assert.match(text(), /Write\(src\/\*\*\)[\s\S]*write Edit\(src\/\*\*\)/, "refused with what to write, and kept");
-    await press("clear", ..."Bash(echo no *)", "enter");
-    assert.match(text(), /→ Bash\(echo no \*\) +you/);
+    await press("up", "enter", "enter", "down", "enter", ..."Write(src/**)", "enter");
+    assert.match(text(), /> Write\(src\/\*\*\)[\s\S]*write only the part inside the brackets, without Write\(\.\.\.\): src\/\*\*/, "refused with what to write, and kept");
+    await press("esc", "up", "enter", "clear", ..."echo no *", "enter");
+    assert.match(text(), /→ Command +echo no \* +all projects[\s\S]*Saved as Bash\(echo no \*\)/);
     assert.deepEqual([(await saved()).permissions.deny, await gates("echo no way"), /Bash\(echo no \*\)/.test(prompt()!)], [["Bash(old *)", "Bash(echo no *)"], ["deny", "deny"], true]);
     assert.match((await worker("bash", { command: "ls" })).system, /Bash\(echo no \*\)/);
     await press("enter", "down", "enter");
     assert.deepEqual([await gates("echo no way"), /echo no/.test(prompt()!)], [["run", "run"], false]);
     // A file that another writer holds: told, nothing changes, and the text is still there.
     await writeFile(user + ".lock", "");
-    await press("up", "up", "enter", ..."Bash(echo held)", "enter");
+    await press("up", "up", "enter", "enter", "enter", ..."echo held", "enter");
     await new Promise((resolve) => setTimeout(resolve, 2_300));
-    assert.match(text(), /Bash\(echo held\)[\s\S]*Not saved: another session/);
+    assert.match(text(), /> echo held[\s\S]*Not saved: another session/);
     assert.deepEqual(await gates("echo held"), ["run", "run"]);
     await rm(user + ".lock");
-    await press("esc", "right", "enter", ..."Bash(echo hm)", "enter");
+    await press("esc", "esc", "esc", "right", "enter", "enter", "enter", ..."echo hm", "enter");
     assert.deepEqual(await gates("echo hm"), ["ask", "ask"]);
     // The project's own file is shown, with what does not show spelled out, and not changed.
     assert.match(text(), /mcp__a\\u\{200b\}__b +project file/);
@@ -3252,7 +3259,7 @@ test("/permissions adds and removes the user's rules, which holds at once in bot
     assert.doesNotMatch(text(), /Remove/);
     await press("enter", "right", "down");
     assert.equal(await readFile(join(project, ".pi", "pi-guards.json"), "utf8"), own);
-    assert.match(text(), /→ Bash\(git push -f origin main\) +this project/);
+    assert.match(text(), /→ Command +git push -f origin main +this project/);
     judged.length = 0;
     assert.deepEqual([await gates("git push -f origin main"), judged.length], [["run", "run"], 0]);
     await press("enter", "down", "enter");
@@ -3265,7 +3272,7 @@ test("/permissions adds and removes the user's rules, which holds at once in bot
     await reload("reload");
     assert.deepEqual(await gates("git push -f origin main"), ["ask", "ask"]);
     const again = await screen("permissions");
-    await again.press("right", "right", "enter", ..."Bash(git push *)", "enter");
+    await again.press("right", "right", "enter", "enter", "enter", ..."git push *", "enter");
     assert.deepEqual(await gates("git push -f origin main"), ["run", "run"]);
     await writeFile(user, "{ broken");
     await again.press("enter", "down", "enter");
@@ -3278,16 +3285,61 @@ test("/permissions adds and removes the user's rules, which holds at once in bot
   });
 });
 
+test("a rule is added in three steps, each of which Esc leaves with the text kept, and only what is typed is saved", async () => {
+  const user = join(AGENT_DIR, "pi-guards.json");
+  await withRules({ user: { ask: ["Bash(make *)"] } }, async ({ screen }) => {
+    const { text, press, closed } = await screen("permissions"), before = await readFile(user, "utf8"), rules = async () => JSON.parse(await readFile(user, "utf8")).permissions;
+    await press("right", "enter");
+    assert.match(text(), /What should happen\?[\s\S]*→ Ask me/, "on the action of the open list");
+    await press("down", "enter");
+    assert.match(text(), /For what\?[\s\S]*→ Command/);
+    await press("enter");
+    for (const typed of ["", "   "]) {
+      await press(...typed, "enter");
+      assert.match(text(), /Which command\?[\s\S]*Not saved: nothing is typed yet/);
+    }
+    for (const [typed, why] of [["Bash(git push *)", /without Bash\(\.\.\.\): git push \*/], ["bash(git push", /without bash\(/], ["Read(~/.ssh/**)", /another kind/], ["mcp__docs__*", /choose MCP tool/], ["a && b", /names one command/]] as const) {
+      await press("clear", ...typed);
+      assert.match(text(), /Saves: nothing yet/, typed);
+      await press("enter");
+      assert.ok(text().includes("> " + typed), "kept to correct");
+      assert.match(text().replace(/\s+/g, " "), why);
+    }
+    await press("clear", ..."git push *");
+    assert.match(text(), /Saves: Bash\(git push \*\)\n +Allow, in all projects/);
+    assert.doesNotMatch(text(), /Not saved/);
+    // Back to the first step and forward again, for another list.
+    await press("esc");
+    assert.match(text(), /→ Command/);
+    await press("esc");
+    assert.match(text(), /→ Allow it/);
+    await press("esc");
+    assert.match(text(), /\[Ask me 1\]/);
+    assert.equal(await readFile(user, "utf8"), before);
+    await press("enter", "up", "enter", "enter", ..."git push *", "esc", "enter");
+    assert.match(text(), /> git push \*[\s\S]*Block, in all projects/, "the text is still there");
+    await press("enter");
+    assert.match(text(), /\[Block 1\] +Ask me 1[\s\S]*→ Command +git push \* +all projects/, "the list of the chosen action, on the new rule");
+    for (const [downs, typed, row] of [[1, "copy(1)/**", /→ Edit +copy\(1\)\/\*\* /], [2, "~/.ssh/**", /→ Read +~\/\.ssh\/\*\* /], [3, "mcp__docs__*", /→ MCP +mcp__docs__\* /]] as const) {
+      await press(...Array(9).fill("up"), "enter", "enter", ...Array(downs).fill("down"), "enter", ...typed, "enter");
+      assert.match(text(), row);
+    }
+    assert.deepEqual(await rules(), { ask: ["Bash(make *)"], deny: ["Bash(git push *)", "Edit(copy(1)/**)", "Read(~/.ssh/**)", "mcp__docs__*"] });
+    await press("esc");
+    await closed;
+  });
+});
+
 test("without a screen /permissions prints the rules by list and source, and changes nothing", async () => {
   await withRules({ user: { deny: ["Bash(git push"], allow: ["Bash(git push *)"] }, project: { ask: ["Bash(make *)"], allow: ["Edit(src/**)"] } }, async ({ print, notices }) => {
     const user = join(AGENT_DIR, "pi-guards.json"), before = await readFile(user, "utf8");
     await print("permissions");
-    assert.match(notices.at(-1)!, /^Deny \(1\)\n +Bash\(git push +\[you, cannot be read\]\nAsk \(1\)\n +Bash\(make \*\) +\[project file\]\nAllow \(2\)\n +Bash\(git push \*\) +\[you\]\n +Edit\(src\/\*\*\) +\[project file, waiting\]\n/);
+    assert.match(notices.at(-1)!, /^Block \(1\)\n +Bash\(git push +\[all projects, cannot be read\]\nAsk me \(1\)\n +Command +make \* +\[project file\]\nAllow \(2\)\n +Command +git push \* +\[all projects\]\n +Edit +src\/\*\* +\[project file, waiting\]\n/);
     assert.equal(await readFile(user, "utf8"), before);
   });
 });
 
-test("a question that arrives while a screen is open waits for it to close, and no key typed for the screen answers it", async () => {
+for (const name of ["permissions", "guards"]) test(`a question that arrives while /${name} is open waits for it to close, and no key typed for the screen answers it`, async () => {
   const { default: guards } = await import("./index.ts"), handlers: Record<string, Function> = {}, commands: Record<string, any> = {};
   guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
   await withConfig({ judgeModel: "off" }, async () => {
@@ -3297,9 +3349,10 @@ test("a question that arrives while a screen is open waits for it to close, and 
     const { harness, worker } = await setup(host.extensions("screen-test")[0], [call("bash", { command: "git push -f" }), fauxAssistantMessage("done")]);
     ran.length = 0;
     try {
-      const closed = commands.permissions.handler("", ctx);
+      const closed = commands[name].handler("", ctx);
       await press();
-      await press("enter", ..."Bash(");
+      if (name === "guards") await press("down", "down", "down", "down", "enter");
+      await press("enter", "enter", "enter", ..."Bash(");
       host.opened("screen-test", harness, defineSignal);
       const submission = await (await worker()).submit({ type: "input", content: "push" }, C);
       await parkedNow(harness);
@@ -3308,9 +3361,13 @@ test("a question that arrives while a screen is open waits for it to close, and 
       assert.match(text(), /2 questions are waiting for you[\s\S]*> Bash\(j/);
       // The person types on: the text is refused, corrected and left, and the last keys come as the questions open.
       await press("enter");
-      assert.match(text(), /This is no rule/);
-      await press("esc");
-      assert.equal(open(), 1);
+      assert.match(text(), /Not saved: write only the part inside/);
+      for (const shown of [/> |For what/, /What should happen/, /\+ Add a rule/, ...(name === "guards" ? [/→ Permissions +0 rules/] : [])]) {
+        await press("esc");
+        assert.match(text(), shown);
+        assert.match(text(), /2 questions are waiting for you/, "between two screens nothing opens");
+        assert.equal(open(), 1);
+      }
       await press("esc");
       await closed;
       assert.match(text(), /asks to run|Allow pushing/);
@@ -3343,7 +3400,7 @@ test("rules: a project's allow holds only while the user accepted exactly these 
     assert.ok(!question.includes("Accept"));
     await reload("reload", true);
     assert.equal(await holds(), false, "trust alone accepts nothing");
-    assert.match(notices.at(-1)!, /3 allow rules of this project wait: review them with \/permissions/);
+    assert.match(notices.at(-1)!, /3 Allow rules of this project wait: review them with \/permissions/);
     question = await open("esc");
     assert.deepEqual([await holds(), await saved()], [false, before], "Esc accepts nothing");
     assert.ok(question.includes("→ Close\n   " + accept), "the safe answer comes first");
@@ -3358,14 +3415,14 @@ test("rules: a project's allow holds only while the user accepted exactly these 
     for (const [tool, input] of [["edit", { path: own }], ["bash", { command: "git push -f; sudo ls" }]] as const) { judged.length = 0; await main(tool, input); assert.deepEqual(judged, ["model"], JSON.stringify(input)); }
     for (const [tool, input] of [["edit", { path: user }], ["edit", { path: join(AGENT_DIR, "trust.json") }], ["bash", { command: "echo x > " + user }]] as const) { judged.length = 0; assert.equal((await main(tool, input))?.block, true); assert.deepEqual(judged, [], JSON.stringify(input)); }
     assert.equal((await main("bash", { command: "npm publish" }))?.block, true, "the user's ask");
-    assert.match(await open("enter"), /Take back the allow rules[\s\S]*→ Keep/);
+    assert.match(await open("enter"), /Take back the Allow rules[\s\S]*→ Keep/);
     assert.equal(await holds(), true);
     await open("down", "enter");
     assert.deepEqual([await holds(), (await saved()).acceptedAllow], [false, {}], "taken back at once");
     await open("down", "enter");
     await reload("reload", true);
     assert.equal(await holds(), true);
-    assert.match(notices.at(-1)!, /3 allow rules of this project hold/);
+    assert.match(notices.at(-1)!, /3 Allow rules of this project hold/);
     await reload("reload", false);
     assert.equal(await holds(), false, "trust given up");
     for (const changed of [[...allow, "Bash(npm *)"], allow.slice(0, 2), allow.toReversed(), ["Bash(git push  *)", ...allow.slice(1)]]) { await writeFile(own, JSON.stringify({ permissions: { allow: changed } })); await reload("reload", true); assert.equal(await holds(), false, String(changed)); }
@@ -3423,7 +3480,7 @@ test("rules: always allow saves the exact command for this project, and it holds
     await writeFile(user, JSON.stringify({ ...base, projectAllow: { [realpathSync(project)]: [rule] } }));
     await reload("reload");
     await print("permissions");
-    assert.ok(notices.at(-1)!.includes("  " + rule + "  [this project]"));
+    assert.ok(notices.at(-1)!.includes("  Command  " + command + "  [this project]"));
     await reload("reload");
     assert.equal(await main("bash", { command }), undefined);
     for (const bad of [{ [elsewhere]: [rule] }, { [join(project, "..")]: [rule] }, { [realpathSync(project)]: rule }, { [realpathSync(project)]: ["git push"] }, [rule]]) { await writeFile(user, JSON.stringify({ ...base, projectAllow: bad })); await reload("reload"); assert.equal((await main("bash", { command }))?.block, true, JSON.stringify(bad)); }
@@ -3464,7 +3521,7 @@ test("rules: a project may deny and ask but not allow by itself, and its rules h
     assert.match((await worker("bash", { command: "make all" }, elsewhere)).parked?.reason ?? "", /Bash\(make \*\)/);
     await main("bash", { command: "git push --force" });
     assert.equal(judged.length, 1, "the project's allow cleared nothing");
-    assert.ok(notices.some((notice) => /1 allow rule of this project waits: trust the project, then review them with \/permissions/.test(notice)), notices.join("\n"));
+    assert.ok(notices.some((notice) => /1 Allow rule of this project waits: trust the project, then review them with \/permissions/.test(notice)), notices.join("\n"));
     await command("off");
     assert.equal(await main("bash", { command: "make deploy" }), undefined);
     assert.equal((await worker("bash", { command: "make deploy" }, elsewhere)).ran, true);

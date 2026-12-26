@@ -15,7 +15,7 @@ For people who already use pi-guards and want the details. New here? Start with 
 - [MCP calls](#mcp-calls)
 - [Your own rules](#your-own-rules)
 - [Settings](#settings)
-- [The calibration log](#the-calibration-log)
+- [The decision log](#the-decision-log)
 - [What is sent to a model](#what-is-sent-to-a-model)
 - [Limits](#limits)
 - [For extension authors](#for-extension-authors)
@@ -155,15 +155,15 @@ Workers have no "for this session" choices.
 
 [Your own rules](#your-own-rules) come first. A worker's [MCP call](#mcp-calls), the read of a [sensitive file](#sensitive-files), a change to a [file that grants permission](#files-that-grant-permission), and a command behind an array index that pi-guards cannot surely read (`a[1|0]=x cmd`, or one with a blank: `a[ 0 ]=x cmd`) then go straight to you, since no model should see what may be a secret read, or let an agent give itself rights. Every other flagged call goes through these steps:
 
-1. **The decision model** may clear a routine call. It is off unless you turn it on, with `/guards decision on` for TypeSafe's Jev (it needs `TYPESAFE_API_KEY`). It clears a call only when it is sure that the call is routine and that no entry of your [lists](#what-the-judge-goes-by) fits. It never blocks, and it does not see flagged pushes, publishing, deploys, changes to `.git` or Pi's settings, [the gravest reasons](#the-gravest-reasons), or a command that pi-guards could not read: hidden in an expansion, given as text to a shell, too complex, or run with a variable that runs code.
-2. **The judge**, a chat model, reads the call, what you said and the lists. It allows the call, asks you, or blocks it. The default is `claude-code/claude-sonnet-5-6`.
+1. **The fast pre-check**, a small decision model, may clear a routine call. It is off unless you turn it on, with `/guards decision on` for TypeSafe's Jev (it needs `TYPESAFE_API_KEY`). It clears a call only when it is sure that the call is routine and that no entry of your [lists](#what-the-judge-goes-by) fits. It never blocks, and it does not see flagged pushes, publishing, deploys, changes to `.git` or Pi's settings, [the gravest reasons](#the-gravest-reasons), or a command that pi-guards could not read: hidden in an expansion, given as text to a shell, too complex, or run with a variable that runs code.
+2. **The AI judge**, a chat model, reads the call, what you said and the lists. It allows the call, asks you, or blocks it. The default is `claude-code/claude-sonnet-5-6`.
 3. **You** decide the rest. The question shows what the models said.
 
 The judge can block only by naming an entry of `hard_deny`. You see a notice, and the agent is told which entry it was.
 
-A missing model, a failure, no quota, an unclear or cut answer, or no answer within 30 seconds (10 for the decision model) leaves the call to you. Without the interactive screen your main session's call is then blocked, and a worker's waits. A judge that is missing or fails is told to you once per session. A command longer than 8,000 characters is never judged by a model.
+A missing model, a failure, no quota, an unclear or cut answer, or no answer within 30 seconds (10 for the fast pre-check) leaves the call to you. Without the interactive screen your main session's call is then blocked, and a worker's waits. A judge that is missing or fails is told to you once per session. A command longer than 8,000 characters is never judged by a model.
 
-With `/guards judge off` and no decision model, every flagged call comes to you.
+With `/guards judge off` and no fast pre-check, every flagged call comes to you.
 
 ## What the judge goes by
 
@@ -231,7 +231,7 @@ To read one without a question, allow it: `Read(~/.kube/config)` in [your own ru
 
 ## The gravest reasons
 
-No `allow` rule clears these and the decision model does not see them. The judge or you answer them:
+No `allow` rule clears these and the fast pre-check does not see them. The judge or you answer them:
 
 - privilege escalation, such as `sudo`
 - disk or system commands
@@ -267,7 +267,7 @@ Your answer holds for the server as it is defined when you give it. If its defin
 
 ## Your own rules
 
-Rules settle a call for good, before any model and before the checks above. `/permissions` shows them in three lists, each with where it comes from: `you` (your own file), `this project` ([always allowed](#always-allow) here) or `project file`. Choose **Add a rule** to write one to your own file, or a rule of yours to remove it. What you change there holds at once, in this session and its workers, and the agent is told of the `deny` rules from its next run. Other open sessions read it at their next start. Without the interactive screen, `/permissions` prints the rules.
+Rules settle a call for good, before any model and before the checks above. `/permissions` shows them in three lists, **Block** (`deny` in the file), **Ask me** (`ask`) and **Allow** (`allow`), each rule with where it comes from: `all projects` (your own file), `this project` ([always allowed](#always-allow) here) or `project file`. **Add a rule** asks what should happen, for what kind of call, and for which: type only the part inside the brackets, such as `git push *` for `Bash(git push *)`. It goes to your own file. Choose a rule of yours to remove it. What you change there holds at once, in this session and its workers, and the agent is told of the `deny` rules from its next run. Other open sessions read it at their next start. Without the interactive screen, `/permissions` prints the rules.
 
 They are kept in `~/.pi/agent/pi-guards.json`:
 
@@ -362,14 +362,16 @@ While `/guards` or `/permissions` is open, a question about a call waits until y
 
 `/guards` opens the settings, one row each; Enter changes the selected one. Each one also has a command, and a key in `~/.pi/agent/pi-guards.json`:
 
-| Command | Key | Default |
-| --- | --- | --- |
-| `/guards judge provider/id`, `default` or `off` | `judgeModel` | `claude-code/claude-sonnet-5-6` |
-| `/guards decision on`, `off` or `provider/id` | `decisionModel` | off |
-| `/guards threshold 0.6` | `decisionThreshold` | `0.6` |
-| `/guards calibration on` or `off` | `calibrationLog` | `false` |
+| Setting | Command | Key | Default |
+| --- | --- | --- | --- |
+| Guards | `/guards on` or `off` | none, for this session only | on |
+| AI judge | `/guards judge provider/id`, `default` or `off` | `judgeModel` | `claude-code/claude-sonnet-5-6` |
+| Fast pre-check | `/guards decision on`, `off` or `provider/id` | `decisionModel` | off |
+| Pre-check certainty | `/guards threshold 0.6` | `decisionThreshold` | `0.6` |
+| Decision log | `/guards calibration on` or `off` | `calibrationLog` | `false` |
+| Permissions | `/permissions` | `permissions`, see [your own rules](#your-own-rules) | none |
 
-The threshold is how sure the decision model must be that a call is routine, above 0 and up to 1. A higher number sends more calls to the judge. The lists that the judge goes by are under [`autoMode`](#what-the-judge-goes-by).
+The certainty is how sure the fast pre-check must be that a call is routine, above 0 and up to 1. A higher number sends more calls to the judge. The lists that the judge goes by are under [`autoMode`](#what-the-judge-goes-by).
 
 A command takes effect at once. A change you make in the file is read when a session starts.
 
@@ -381,11 +383,11 @@ A command takes effect at once. A change you make in the file is read when a ses
 }
 ```
 
-## The calibration log
+## The decision log
 
 Turn this on to see what the models say about your real commands, for example before you change the threshold. It is off by default.
 
-Each judged command adds one line to `~/.pi/agent/pi-guards-calibration.jsonl`, a file only you can read. The line holds the time, the tool, the reason, the decision model's scores, the judge's answer, the result and who decided. The command is cut to 200 characters and known kinds of passwords and keys are masked. Masking can miss a secret, so check the file before you share it.
+Each judged command adds one line to `~/.pi/agent/pi-guards-calibration.jsonl`, a file only you can read. The line holds the time, the tool, the reason, the fast pre-check's scores, the judge's answer, the result and who decided. The command is cut to 200 characters and known kinds of passwords and keys are masked. Masking can miss a secret, so check the file before you share it.
 
 ## What is sent to a model
 

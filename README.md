@@ -41,15 +41,15 @@ When a worker asks, you can also refuse with a reason, which the worker reads:
 
 ## Fewer questions
 
-A chat model, the judge, looks at each risky call first. It lets routine work through, asks you when it is unsure, and blocks what your list of forbidden things names. It also reads what you typed, so "force-push feat/x to origin" is enough for that one push, and "finish the release" is not.
+A chat model, the AI judge, looks at each risky call first. It lets routine work through, asks you when it is unsure, and blocks what your list of forbidden things names. It also reads what you typed, so "force-push feat/x to origin" is enough for that one push, and "finish the release" is not.
 
 The judge is Claude Sonnet through [pi-claude-code](https://github.com/minhtri2710/pi-claude-code). Pick another model you are signed in to with `/guards judge provider/id`, or answer everything yourself with `/guards judge off`. If the judge is not available, the calls come to you.
 
 Tell it in plain words what is forbidden, what needs you, what is fine and what you trust, in `~/.pi/agent/pi-guards.json`. See [What the judge goes by](docs/reference.md#what-the-judge-goes-by).
 
-To save time on routine calls, `/guards decision on` puts TypeSafe's Jev, a small and fast model, in front of the judge. It needs `TYPESAFE_API_KEY` and can only let calls through, never block.
+To save time on routine calls, `/guards decision on` puts TypeSafe's Jev, a small and fast model, in front of the judge as a **fast pre-check**. It needs `TYPESAFE_API_KEY` and can only let calls through, never block.
 
-To settle a call for good, add a rule with `/permissions`: `deny`, `ask` or `allow` for commands, files and MCP tools, such as `Bash(git push *)`. **Always allow in this project**, in the question itself, saves such a rule for exactly that command. A project's own `allow` rules hold only after you accept them in `/permissions`. See [Your own rules](docs/reference.md#your-own-rules).
+To settle a call for good, add a rule with `/permissions`: **Block**, **Ask me** or **Allow** for commands, files and MCP tools, such as the command `git push *`. In the file these are `deny`, `ask` and `allow`. **Always allow in this project**, in the question itself, saves such a rule for exactly that command. A project's own `allow` rules hold only after you accept them in `/permissions`. See [Your own rules](docs/reference.md#your-own-rules).
 
 A worker's call to an MCP server tool always comes to you, unless a server from your own `mcp.json` marks the tool as read-only or your own rules allow it.
 

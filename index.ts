@@ -15,8 +15,8 @@ import { askPerson, QUIET_MS } from "./prompt.ts";
 import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
 import { commandKeys, foldersOf, riskOf } from "./risk.ts";
 import { callOf } from "./calls.ts";
-import { type Applied, type Entry, LISTS, type PermissionRules, acceptAllow, addRule, exactRule, loadRules, parse, refuseAllow, removeEntry, rulingOn, saveAllow, savedTrust, sameRules } from "./rules.ts";
-import { type Row, type Rulebook, RulesScreen, settingsScreen, type Stage } from "./screens.ts";
+import { type Applied, type Entry, LISTS, type PermissionRules, acceptAllow, addRule, exactRule, loadRules, refuseAllow, removeEntry, ruleOf, rulingOn, saveAllow, savedTrust, sameRules } from "./rules.ts";
+import { labelOf, type Row, type Rulebook, RulesScreen, settingsScreen, type Stage } from "./screens.ts";
 import { DEFAULT_JUDGE, readSetting, type SettingKey, type Settings, settingsFile, writeSetting } from "./settings.ts";
 
 const MESSAGE_TYPE = "guards-pending";
@@ -42,7 +42,7 @@ const plain = (text: string) => replaceControlCharacters(text);
 const sameFolder = (a: string, b: string) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
 /** `text` with every character that does not show, or that moves others, spelled out: a person accepts what stands there. */
 const visible = (text: string) => text.replace(/[\p{C}\p{Zl}\p{Zp}\p{DI}\u2800]|(?! )\p{Zs}/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
-const count = (rules: readonly unknown[]) => `${rules.length} allow ${rules.length === 1 ? "rule" : "rules"} of this project`;
+const count = (rules: readonly unknown[]) => `${rules.length} Allow ${rules.length === 1 ? "rule" : "rules"} of this project`;
 /** `turn`, or undefined as soon as `signal` aborts; the abort listener goes with whichever settles first. */
 export async function untilAborted<T>(turn: Promise<T | undefined>, signal?: AbortSignal): Promise<T | undefined> {
   if (!signal) return turn;
@@ -415,7 +415,7 @@ export default function (pi: ExtensionAPI) {
     setting("judgeModel", "off", "no judge, so you answer flagged calls");
     setting("decisionModel", undefined, "the decision model is off");
     setting("decisionThreshold", settings.decisionThreshold, `the threshold is ${settings.decisionThreshold}`);
-    setting("calibrationLog", false, "the calibration log is off");
+    setting("calibrationLog", false, "the decision log is off");
     if (settings.judgeModel !== "off" && !hasChatModel(ctx.modelRegistry, settings.judgeModel)) { judgeTold = true; tell(`the judge ${settings.judgeModel} is not available, so you answer flagged calls. Choose another with /guards judge.`); }
     if (settings.decisionModel && !hasClassifier(ctx.modelRegistry, settings.decisionModel)) tell(`the decision model ${settings.decisionModel} is not available, so the judge gets every flagged call.`);
     slot[RULES] = { riskOf, fileRisk, decider, judge, off: () => off, ruling, section: sectionNow, log };
@@ -542,7 +542,7 @@ export default function (pi: ExtensionAPI) {
       const read = (): Settings => ({ judgeModel: readSetting("judgeModel", file), decisionModel: readSetting("decisionModel", file), decisionThreshold: readSetting("decisionThreshold", file), calibrationLog: readSetting("calibrationLog", file) });
       let current: Settings;
       try { current = read(); } catch (error) { ctx.ui.notify(`pi-guards: fix ${file} first: ${(error as Error).message}`, "error"); return; }
-      const values = () => ({ guards: off ? "off" : "on", judge: current.judgeModel, decision: current.decisionModel ?? "off", threshold: String(current.decisionThreshold), calibration: current.calibrationLog ? "on" : "off" });
+      const values = () => ({ guards: off ? "off" : "on", judge: current.judgeModel, decision: current.decisionModel ?? "off", threshold: String(current.decisionThreshold), calibration: current.calibrationLog ? "on" : "off", permissions: ruleCount(ctx) });
       const set = async <K extends SettingKey>(key: K, value: Settings[K] | undefined, then: string, level: "info" | "warning" = "info") => {
         try { await writeSetting(key, value, file); settings[key] = readSetting(key, file); } catch (error) { ctx.ui.notify(`pi-guards: ${(error as Error).message}`, "error"); return; }
         ctx.ui.notify(`pi-guards: ${then}`, level);
@@ -553,49 +553,66 @@ export default function (pi: ExtensionAPI) {
           const name = value === "default" ? DEFAULT_JUDGE : value;
           if (name !== "off" && !hasChatModel(ctx.modelRegistry, name)) { ctx.ui.notify(`pi-guards: ${name} is not an available model.`, "error"); return; }
           judgeTold = false;
-          await set("judgeModel", value === "default" ? undefined : value, name === "off" ? "no judge: you answer flagged calls." : `judge ${name}.`);
+          await set("judgeModel", value === "default" ? undefined : value, name === "off" ? "no AI judge: you answer risky calls." : `AI judge ${name}.`);
         } else if (which === "decision" && value) {
           const name = value === "on" ? JEV : value === "off" ? undefined : value;
           if (name && (name.indexOf("/") < 1 || !hasClassifier(ctx.modelRegistry, name))) { ctx.ui.notify(`pi-guards: ${name} is not an available classifier.`, "error"); return; }
-          await set("decisionModel", name, `decision model ${name ?? "off"}.`);
+          await set("decisionModel", name, `fast pre-check ${name ?? "off"}.`);
         } else if (which === "threshold") {
           const number = threshold(value);
           if (number === undefined) { ctx.ui.notify("Usage: /guards threshold <a number above 0 and at most 1>", "warning"); return; }
-          await set("decisionThreshold", number, `the decision model clears a call when at least ${number} sure.`);
+          await set("decisionThreshold", number, `the fast pre-check lets a call through when at least ${number} sure.`);
         } else if (which === "calibration" && (value === "on" || value === "off")) {
-          await set("calibrationLog", value === "on", `calibration log ${value}. It records the command, scores and outcome in ${join(getAgentDir(), CALIBRATION_FILE)}, mode 0600.`, value === "on" ? "warning" : "info");
+          await set("calibrationLog", value === "on", `decision log ${value}. It records the command, scores and outcome in ${join(getAgentDir(), CALIBRATION_FILE)}, mode 0600.`, value === "on" ? "warning" : "info");
         } else ctx.ui.notify("Usage: /guards [off|on|judge provider/id|default|off|decision on|off|provider/id|threshold 0.1-1|calibration on|off]", "warning");
       };
       if (word) { const [which, value] = word.split(/\s+/); await change(which, value); return; }
       if (ctx.mode !== "tui") {
         const now = values();
-        say(ctx, `Guards: ${now.guards}\nJudge: ${now.judge}\nDecision model: ${now.decision}\nThreshold: ${now.threshold}\nCalibration log: ${now.calibration}\nSet with /guards on|off, judge provider/id|default|off, decision on|off|provider/id, threshold 0.1-1 or calibration on|off. /permissions lists the rules.`);
+        say(ctx, `Guards: ${now.guards}\nAI judge: ${now.judge}\nFast pre-check: ${now.decision}\nPre-check certainty: ${now.threshold}\nDecision log: ${now.calibration}\nPermissions: ${now.permissions}\nSet with /guards on|off, judge provider/id|default|off, decision on|off|provider/id, threshold 0.1-1 or calibration on|off. /permissions lists the rules.`);
         return;
       }
       const names = (models: readonly { provider: string; id: string }[]) => models.map((model) => `${model.provider}/${model.id}`);
       const judges = names(ctx.modelRegistry.getAvailable()), classifiers = names((await ctx.modelRegistry.getAvailableOfType?.("classifier")) ?? []), now = values();
-      await showScreen(ctx, "Set up pi-guards", (stage, done) => settingsScreen(stage, [
-        { id: "guards", label: "Guards", value: now.guards, kind: "switch", about: "Checks the calls of this session and its workers. Off lasts for this session only." },
-        { id: "judge", label: "Judge", value: now.judge, kind: "model", models: judges, about: "Reads a flagged call, then allows it, asks you or blocks it." },
-        { id: "decision", label: "Decision model", value: now.decision, kind: "model", models: classifiers, about: "A classifier that may clear a routine call before the judge sees it. It never blocks." },
-        { id: "threshold", label: "Threshold", value: now.threshold, kind: "text", check: (text) => threshold(text.trim()) === undefined ? "Write a number above 0 and at most 1." : undefined, about: "How sure the decision model must be to clear a call, above 0 and at most 1." },
-        { id: "calibration", label: "Calibration log", value: now.calibration, kind: "switch", about: `Records each judged command, the scores and the outcome in ${CALIBRATION_FILE}.` },
+      await showScreen(ctx, "Set up pi-guards", (stage, done, signal) => settingsScreen(stage, [
+        { id: "guards", label: "Guards", value: now.guards, kind: "switch", about: "Checks what this session and its workers are about to do. Off lasts for this session only." },
+        { id: "judge", label: "AI judge", value: now.judge, kind: "model", models: judges, about: "Reads a risky call, then allows it, blocks it or asks you." },
+        { id: "decision", label: "Fast pre-check", value: now.decision, kind: "model", models: classifiers, about: "A fast model that may let a routine call through before the AI judge reads it. It never blocks." },
+        { id: "threshold", label: "Pre-check certainty", value: now.threshold, kind: "text", check: (text) => threshold(text.trim()) === undefined ? "Write a number above 0 and at most 1." : undefined, about: "How sure the fast pre-check must be to let a call through: above 0, at most 1. A higher number lets fewer through." },
+        { id: "calibration", label: "Decision log", value: now.calibration, kind: "switch", about: `Writes down each risky command a model was asked about, what it said and the outcome, in ${CALIBRATION_FILE} in Pi's agent folder.` },
+        { id: "permissions", label: "Permissions", value: `${now.permissions}  ›`, kind: "rules", open: (back) => rulesScreen(ctx, stage, back, signal), now: () => `${ruleCount(ctx)}  ›`, about: "Your own rules for what to block, what to ask you about and what to allow." },
       ], async (id, value) => {
         if (id === "guards") turn(value === "on" ? "on" : "off");
         else if (values()[id as "judge"] !== value) await change(id, value);
         // Read again, as the choice may not have been saved.
         try { current = read(); } catch { /* The failed change said so, and the last values stand. */ }
-        return values();
+        return { ...values(), permissions: `${ruleCount(ctx)}  ›` };
       }, done));
     },
   });
 
   /** A text for a mode without screens; print and JSON modes show no notices. */
   const say = (ctx: ExtensionContext, text: string) => { if (ctx.mode === "print" || ctx.mode === "json") console.log(text); else ctx.ui.notify(text, "info"); };
-  const ABOUT = { deny: "Blocks a call it matches, whatever anyone says.", ask: "Asks you every time about a call it matches.", allow: "Runs a call it matches without a question and without a model." };
-  const FROM = { user: "you", saved: "this project", project: "project file" };
-  const WHERE = { user: "In your own file, for every project.", saved: "Always allowed in this project, for exactly this command.", project: "In the project's own file, which is not changed here." };
-  const textOfEntry = ({ value }: Entry) => visible(typeof value === "string" ? value : JSON.stringify(value));
+  // What the screens call the lists of the file.
+  const LIST = {
+    deny: { name: "Block", choice: "Block it", color: "error", about: "Always blocked, whatever anyone says." },
+    ask: { name: "Ask me", choice: "Ask me", color: "warning", about: "You are asked every time." },
+    allow: { name: "Allow", choice: "Allow it", color: "success", about: "Runs without a question and without a model." },
+  } as const;
+  const FROM = { user: "all projects", saved: "this project", project: "project file" };
+  const WHERE = { user: "in your own file, for all projects", saved: "in your own file, for exactly this command in this project", project: "in the project's own file, which is not changed here" };
+  const KIND = { bash: "Command", edit: "Edit", read: "Read", mcp: "MCP" };
+  const KINDS = [
+    { kind: "bash", label: "Command", hint: "such as git push *", question: "Which command?" },
+    { kind: "edit", label: "Edit files", hint: "such as ~/notes/**", question: "Which files?" },
+    { kind: "read", label: "Read files", hint: "such as ~/.ssh/**", question: "Which files?" },
+    { kind: "mcp", label: "MCP tool", hint: "such as mcp__github__*", question: "Which tool?" },
+  ] as const;
+  /** What the patterns of a kind mean, as rulingOn reads them in `list`. */
+  const patterns = (list: Entry["list"], kind: (typeof KINDS)[number]["kind"]) =>
+    kind === "bash" ? 'A * is any text, and " *" at the end also covers the command alone. Without a * it is exactly this command.'
+    : kind === "mcp" ? "mcp__server__tool is one tool, and mcp__server__* is every tool of that server."
+    : `~/x counts from your home folder, /x from the project, //x from the disk. ${list === "allow" ? "x counts from the folder the call runs in. A folder does not cover what is in it: write x/**." : "x/y counts from the project and from the folder the call runs in, and a single name fits at any depth. A folder covers all that is in it."} * stays within one folder, ** crosses folders.`;
   /** Lets what `save` saved for `project` hold at once; or says why nothing was saved, and nothing changes. */
   const changeRules = async (project: string, save: () => Promise<Applied>): Promise<string | undefined> => {
     try {
@@ -604,6 +621,7 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     } catch (error) { return plain((error as Error).message); }
   };
+  const keyOfRule = (from: Entry["from"], text: string) => `${from}\0${text}`;
   /** The rules as the files hold them now. The session keeps those it started with, and what was changed here since. */
   const rulebook = (ctx: ExtensionContext, signal: AbortSignal): Rulebook => {
     const rules = permissions ??= loadRules(ctx.cwd ?? process.cwd());
@@ -613,14 +631,15 @@ export default function (pi: ExtensionAPI) {
     const own = (rules: PermissionRules) => rules.allow.filter((rule) => rule.file === settingsFile());
     const texts = (rules: PermissionRules["offered"]) => rules.map((rule) => visible(rule.text)).join("\n");
     const row = (list: Entry["list"], entry: Entry): Row => {
-      const { from, rule, why } = entry, text = textOfEntry(entry), waits = list === "allow" && from === "project" && !held;
+      const { from, value, rule, why } = entry, text = visible(rule ? rule.text : typeof value === "string" ? value : JSON.stringify(value)), waits = list === "allow" && from === "project" && !held;
       return {
-        text, from: FROM[from] + (!rule ? ", cannot be read" : waits ? ", waiting" : ""), warn: !!why || waits,
-        about: `${why ? `${rule ? "This rule " : "Not a rule: "}${visible(why)}. ` : ""}${WHERE[from]}`,
+        ...(rule ? { key: keyOfRule(from, rule.text), kind: KIND[rule.kind] } : {}), text: rule && rule.kind !== "mcp" ? text.slice(text.indexOf("(") + 1, -1) : text,
+        from: FROM[from] + (!rule ? ", cannot be read" : waits ? ", waiting" : ""), warn: !!why || waits,
+        about: `${why ? `${rule ? "This rule " : "Cannot be read: "}${visible(why)}. ` : ""}Saved ${rule && text.length <= 100 ? `as ${text} ` : ""}${WHERE[from]}.`,
         pick: async () => {
-          if (from === "project") { await ask(`${list} rule of this project`, text, `It stands in ${visible(join(project, ".pi", CONFIG_FILE))}, which is not changed here.`, ["Close"]); return; }
+          if (from === "project") { await ask(`A rule of this project, under ${LIST[list].name}`, text, `It stands in ${visible(join(project, ".pi", CONFIG_FILE))}, which is not changed here.`, ["Close"]); return; }
           const remove = "Remove";
-          if (await ask(`Remove this ${list} rule?`, text, `${WHERE[from]} ${rule ? "It stops counting at once, for workers too." : `It cannot be read: ${visible(why!)}.`}`, ["Keep", remove]) === remove) await change(() => removeEntry(project, entry));
+          if (await ask(`Remove this rule from ${LIST[list].name}?`, text, `Saved ${WHERE[from]}. ${rule ? "It stops counting at once, for workers too." : `It cannot be read: ${visible(why!)}.`}`, ["Keep", remove]) === remove) await change(() => removeEntry(project, entry));
         },
       };
     };
@@ -635,17 +654,17 @@ export default function (pi: ExtensionAPI) {
       },
     };
     const refuse: Row = {
-      text: "Take back what you accepted for this project", about: "The allow rules of the project's own file then wait for you again.",
+      text: "Take back what you accepted for this project", about: "The Allow rules of the project's own file then wait for you again.",
       pick: async () => {
         const yes = "Take it back";
-        if (await ask("Take back the allow rules you accepted for this project?", texts(rules.held ? rules.offered : offered), "They stop counting at once, for workers too.", ["Keep", yes]) === yes)
+        if (await ask("Take back the Allow rules you accepted for this project?", texts(rules.held ? rules.offered : offered), "They stop counting at once, for workers too.", ["Keep", yes]) === yes)
           await change(async () => { await refuseAllow(project); return (rules) => ({ ...rules, held: false, allow: own(rules) }); });
       },
     };
     const told = now.problems.filter((problem) => !now.entries.some((entry) => entry.problem && problem.startsWith(entry.problem)));
     return {
       lists: LISTS.map((list) => ({
-        name: list[0].toUpperCase() + list.slice(1), about: ABOUT[list],
+        ...LIST[list],
         rows: [
           ...(list === "allow" ? [...(offered.length && !held ? [accept] : []), ...(held || rules.held ? [refuse] : [])] : []),
           ...(["user", "saved", "project"] as const).flatMap((from) => now.entries.filter((entry) => entry.list === list && entry.from === from)).map((entry) => row(list, entry)),
@@ -654,20 +673,29 @@ export default function (pi: ExtensionAPI) {
       notes: [...told.map((problem) => `${visible(problem)}.`), ...(sameRules(now, rules) ? [] : ["The files changed since this session read them. It keeps the rules it has until /reload."])],
     };
   };
+  const rulesIn = ({ rows }: Rulebook["lists"][number]) => rows.filter((row) => row.from);
+  /** How many rules the lists of /permissions show. */
+  const ruleCount = (ctx: ExtensionContext) => { const count = rulebook(ctx, life.signal).lists.flatMap(rulesIn).length; return `${count} ${count === 1 ? "rule" : "rules"}`; };
+  const rulesScreen = (ctx: ExtensionContext, stage: Stage, done: () => void, signal: AbortSignal) => new RulesScreen(stage, () => rulebook(ctx, signal), {
+    actions: LISTS.map((list) => ({ label: LIST[list].choice, hint: LIST[list].about })),
+    kinds: KINDS,
+    about: (action, kind) => patterns(LISTS[action], KINDS[kind].kind),
+    preview: (action, kind, text) => { const rule = ruleOf(KINDS[kind].kind, text); return typeof rule === "string" ? ["Saves: nothing yet"] : [`Saves: ${visible(rule.text)}`, `${LIST[LISTS[action]].name}, in all projects`]; },
+    save: async (action, kind, text) => {
+      const rule = ruleOf(KINDS[kind].kind, text);
+      const problem = typeof rule === "string" ? visible(rule) : await changeRules(permissions!.project, () => addRule(LISTS[action], rule));
+      return typeof rule === "string" || problem ? { refused: `Not saved: ${problem}.` } : { key: keyOfRule("user", rule.text) };
+    },
+  }, done);
   pi.registerCommand("permissions", {
-    description: "List, add and remove the rules that deny, ask about or allow calls",
+    description: "List, add and remove the rules that block, ask about or allow calls",
     handler: async (_args, ctx) => {
       if (ctx.mode !== "tui") {
         const { lists, notes } = rulebook(ctx, life.signal);
-        say(ctx, [...lists.flatMap(({ name, rows }) => { const rules = rows.filter((row) => row.from); return [`${name} (${rules.length})`, ...rules.map((row) => `  ${row.text}  [${row.from}]`)]; }), ...notes, "Open /permissions in interactive Pi to change them."].join("\n"));
+        say(ctx, [...lists.flatMap((list) => { const rules = rulesIn(list); return [`${list.name} (${rules.length})`, ...rules.map((row) => `  ${labelOf(row)}  [${row.from}]`)]; }), ...notes, "Open /permissions in interactive Pi to change them."].join("\n"));
         return;
       }
-      await showScreen(ctx, "Change the permission rules", (stage, done, signal) => new RulesScreen(stage, () => rulebook(ctx, signal), async (at, text) => {
-        const rule = parse(text, settingsFile());
-        if (typeof rule === "string") return `This is no rule: ${visible(rule)}.`;
-        const problem = await changeRules(permissions!.project, () => addRule(LISTS[at], rule));
-        return problem && `Not saved: ${problem}.`;
-      }, done));
+      await showScreen(ctx, "Change the permission rules", (stage, done, signal) => rulesScreen(ctx, stage, done, signal));
     },
   });
 }

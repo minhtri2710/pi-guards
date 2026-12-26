@@ -14,7 +14,7 @@ import { ASSIGNMENT, FOLDS, LITERAL, XARGS_INPUT, baseName, computed, foldCase, 
 import { runsOf } from "./risk.ts";
 import { settingsFile, updateConfig } from "./settings.ts";
 
-type Kind = "bash" | "edit" | "read" | "mcp";
+export type Kind = "bash" | "edit" | "read" | "mcp";
 export type Rule = { kind: Kind; pattern: string; text: string; file: string };
 /** One entry as a file holds it, `value`, of the user's file, of `projectAllow` there, or of the project's own file. `rule` is absent when it cannot be read; `why` says that, or what else is wrong with it, and `problem` is how the user was told. */
 export type Entry = { list: List; from: "user" | "saved" | "project"; value: unknown; rule?: Rule; why?: string; problem?: string };
@@ -54,6 +54,20 @@ export function parse(value: unknown, file: string): Rule | string {
   if (kind === "bash" && /[;&|<>`'"\\]|\$\(/.test(pattern)) return "a Bash rule names one command, without quotes, pipes or redirects";
   if (kind !== "bash" && /^~[^/]|^!|[$?[\\]/.test(pattern)) return "a path is //absolute, ~/in/home, /from/the/project or from/the/current/folder, with * and ** as its only patterns";
   return { kind, pattern, text, file };
+}
+/** The rule of `kind` for `content`, which a person typed without the tool's name around it, or why there is none. */
+export function ruleOf(kind: Kind, content: string): Rule | string {
+  const text = content.trim(), name = Object.keys(KINDS).find((item) => KINDS[item] === kind);
+  // Not left to `parse`, which would name the rule for everything.
+  if (!text) return "nothing is typed yet";
+  if (!name) return text.startsWith("mcp__") ? parse(text, settingsFile()) : "an MCP tool is mcp__server__tool, or mcp__server__* for every tool of a server";
+  if (text.startsWith("mcp__")) return "this is an MCP tool: go back and choose MCP tool";
+  const [, given = "", inside] = /^(\w+)\s*\(([\s\S]*?)\)?$/.exec(text) ?? [], tool = RENAMED.get(given.toLowerCase());
+  if (tool === name) return `write only the part inside the brackets, without ${given}(...)${inside.trim() ? `: ${inside.trim()}` : ""}`;
+  // A path may hold brackets, as `copy(1)` does; the first word of a command does not.
+  if (tool) return "this is a whole rule of another kind: go back, choose its kind, and write only the part inside the brackets";
+  if (given && kind === "bash") return "a command here has no brackets, and only these four kinds of rule exist";
+  return parse(`${name}(${text})`, settingsFile());
 }
 /** What to tell of the path rule `pattern` when it was probably meant from the root of the disk: its first name is there and not in `project`. */
 const missesRoot = ({ kind, pattern }: Rule, project: string) => {
