@@ -3175,11 +3175,15 @@ test("/guards shows one row per setting, takes each choice in place, and shows w
     const closed = commands.guards.handler("", { mode: "tui", hasUI: true, ui, modelRegistry });
     await press();
     for (const row of [/Guards +on/, /Judge +p\/model-3/, /Decision model +off/, /Threshold +0\.6/, /Calibration log +off/]) assert.match(text(), row);
-    assert.doesNotMatch(text(), /Reads a flagged call/, "only the selected row is described");
-    await press("down");
-    assert.match(text(), /Reads a flagged call/);
-    await press("enter", "enter");
-    assert.equal((await saved()).judgeModel, "p/model-3", "a stray Enter keeps the model");
+    assert.match(text(), /→ Judge[\s\S]*Reads a flagged call/);
+    assert.doesNotMatch(text(), /Checks the calls of this session/, "only the selected row is described");
+    const before = await readFile(file, "utf8");
+    for (const row of [/→ p\/model-3\n/, /→ Judge +p\/model-3/]) {
+      await press("enter");
+      assert.match(text(), row);
+      assert.deepEqual([await readFile(file, "utf8"), entries], [before, []], "a stray Enter changes nothing");
+    }
+    assert.match(text(), /Guards +on/);
     await press("enter", ..."model-27", "enter");
     assert.equal((await saved()).judgeModel, "p/model-27");
     assert.match(text(), /→ Judge +p\/model-27/, "open, with the new value");

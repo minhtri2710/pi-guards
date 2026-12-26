@@ -70,6 +70,8 @@ export function settingsScreen(stage: Stage, settings: readonly Setting[], chang
   const list = new SettingsList(items, items.length, getSettingsListTheme(), (id, value) => {
     void change(id, value).then((values) => { for (const item of items) list.updateValue(item.id, values[item.id]); stage.redraw(); });
   }, done);
+  // Not the first row, a switch: there a stray Enter would turn the guards off. Here it only opens the list on the current model.
+  list.selectItem("judge");
   return {
     get focused() { return focused; },
     set focused(value: boolean) { focused = value; if (opened) opened.focused = value; },
