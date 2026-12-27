@@ -200,7 +200,7 @@ function secretSource(words: readonly string[]) {
   const inner = peel(words)?.words ?? words, name = programOf(inner);
   const args = unredirected(inner.slice(start(inner) + 1));
   return (tarStreamsArchive(name, args) && args.some(secretFile)) || secretFile(stdinFrom(words) ?? "") || (programOf(words) === "env" && !name) || name === "printenv"
-    || (name === "set" && !args.length) || (/^(?:export|declare|typeset)$/.test(name) && args.every((arg) => /^-[a-eg-zA-EG-Z]+$/.test(arg)))
+    || (name === "set" && !args.length) || (/^(?:export|declare|typeset|readonly)$/.test(name) && args.every((arg) => /^-[a-eg-zA-EG-Z]+$/.test(arg)))
     || (/^(?:cat|head|tail|base64|sed|awk|grep|cut|jq|tr|strings)$/.test(name) && (inner.some(namesSecret) || readFiles(inner).some(secretFile)));
 }
 
@@ -491,6 +491,18 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
   // Only inspect text written to a file this command also runs. Match by basename across directory changes.
   const scripts = new Set(commands.map((item) => scriptFile(item.words)).filter((file) => file !== undefined).map((file) => baseName(normalized(file))));
   // `chain` is the commands joined to this one by `|` alone: what a miscounted group adds to `pipeline` must hide no download.
+  // The commands in the `{ ...; }` that `end` closes, whose output is the group's.
+  const groupOf = (end: Command): Command[] => {
+    if (end.words[0] !== "}") return [];
+    const at = commands.indexOf(end);
+    for (let from = at - 1, open = 1; from >= 0; from--) {
+      const { words } = commands[from];
+      if (words[0] === "}") open++;
+      open -= words.slice(0, start(words)).filter((word) => word === "{").length;
+      if (open <= 0) return commands.slice(from, at);
+    }
+    return [];
+  };
   let pipeline: Command[] = [], chain: Command[] = [], here = cwd;
   // Where every `cd` so far leads when each took effect.
   let straight: Cwd = [cwd[0]];
@@ -540,7 +552,7 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
     const peeled = peel(item.words), words = peeled?.words ?? item.words, name = programOf(words);
     const options = unredirected(words.slice(start(words) + 1)), dash = options.indexOf("--");
     if (/^(?:curl|wget|nc|ncat|netcat|socat|ssh|http|https|xh|xhs)$/.test(name)) {
-      const input = secretFile(stdinFrom(item.words) ?? "") || pipeline.slice(0, -1).some((other) => secretSource(other.words))
+      const input = secretFile(stdinFrom(item.words) ?? "") || pipeline.slice(0, -1).some((other) => [other, ...groupOf(other)].some((source) => secretSource(source.words)))
         || (options.some((arg) => arg.includes(SUBSTITUTED)) && commands.some((other) => other.substituted && secretSource(other.words)));
       const remote = /^(?:curl|wget)$/.test(name) ? fetchesRemote(item.words, true) : reachesRemote(name, options);
       if (remote && uploadsSecret(name, options, input)) reasons.push(SECRET_UPLOAD);

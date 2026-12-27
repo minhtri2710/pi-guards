@@ -613,7 +613,7 @@ export function fetchesRemote(command: readonly string[], upload = false) {
 
 /** The options of each network tool that surely take the next word, and those that send it through another host. A value not known is taken for the host, which only makes a call remote. */
 const NET_OPTIONS: readonly { names: RegExp; valued: RegExp; proxy: RegExp }[] = [
-  { names: /^(?:nc|ncat|netcat)$/, valued: /^-[^wspiq-]*[wspiq]$/, proxy: /^-[a-zA-Z]*x|^--proxy/ },
+  { names: /^(?:nc|ncat|netcat)$/, valued: /^-[^wspiqG-]*[wspiqG]$/, proxy: /^-[a-zA-Z]*x|^--proxy/ },
   { names: /^(?:https?|xhs?)$/, valued: /^(?:-[^aAspo-]*[aAspo]|--(?:auth|auth-type|style|print|output|timeout|session|session-read-only|pretty|verify|cert|cert-key|max-redirects))$/, proxy: /^--proxy/ },
 ];
 /** Whether nc, httpie, ssh or socat may reach beyond this machine: the host is the first operand, or for httpie the URL behind the method. */

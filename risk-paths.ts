@@ -253,7 +253,7 @@ function maySecret(part: string): boolean {
   const tokens: readonly string[] = part.match(GLOB_PART) ?? [], wild = (token: string) => token === "*" || token === "?" || token.length > 1;
   const lead = tokens.findIndex(wild), dot = tokens.lastIndexOf("."), tail = tokens.slice(dot + 1);
   const fits = (names: readonly string[], from = tokens) => names.some((name) => globFits(from, name));
-  return (tokens[0] !== "*" && (lead > 0 || tokens.some((token) => /\w/.test(token) && !wild(token))) && fits(HIDDEN_SECRETS))
+  return part === "*.env" || (tokens[0] !== "*" && (lead > 0 || tokens.some((token) => /\w/.test(token) && !wild(token))) && fits(HIDDEN_SECRETS))
     || (lead > 1 && (fits(KEY_FILES) || (dot > 0 && fits(SECRET_JSON))))
     || (dot > 0 && tail.some(wild) && tail.filter((token) => !wild(token)).length > 1 && fits(["pem", "key", "p12", "pfx"], tail));
 }
