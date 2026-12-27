@@ -4640,3 +4640,9 @@ test("a deny rule reaches what these spellings run", async () => {
     for (const command of ["echo ${x:-$'\\''}; sudo ls # '}", "echo $(( 1 || '$(sudo ls)' ))", "echo ${a['$(sudo ls)']}", "a['$(sudo ls)']=1", "( [[ a =~ (${x:-)} ]] | sudo ls )", "echo $(( '))' )); sudo ls ''", String.raw`$'\x73udo' ls`, String.raw`git push --$'\x66'orce`, String.raw`cat $'\x2e'env`]) assert.equal(rulingOn(rules, "bash", { command }, root)?.kind, "deny", command);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("rsync's -h and -P take no value, so the files behind them count", () => {
+  const plain = "rsync -a foo ~/.pi/agent/pi-guards.json";
+  sameAsPlain([["rsync -aP foo ~/.pi/agent/pi-guards.json", plain], ["rsync -ah foo ~/.pi/agent/pi-guards.json", plain], ["rsync -h -P foo ~/.pi/agent/pi-guards.json", plain]]);
+  silent(["rsync -avhP src/ dst/", "rsync -aP --exclude node_modules src/ dst/"]);
+});
