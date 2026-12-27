@@ -4776,3 +4776,10 @@ test("a substitution in ANSI-C quotes runs where the shell computes", () => {
   assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
   silent(["echo ${x:$'1'}", "echo ${x#$'$(sudo ls)'}", "echo $'$(sudo ls)'", "echo ${a[$'k\\t']}"]);
 });
+
+test("a container that mounts a folder above home is given home", () => {
+  const home = homedir(), above = dirname(home);
+  for (const command of [`docker run -v ${home}/..:/h alpine ls`, `docker run --volume=${home}/..:/h alpine ls`, `docker run --mount type=bind,source=${home}/..,target=/h alpine ls`, `podman run -v ${above}/:/h alpine ls`])
+    assert.equal(riskOf(command), "privilege escalation", command);
+  silent([`docker run -v ./src:${above} alpine ls`, `docker run -v ${above}/someone-else:/h alpine ls`]);
+});

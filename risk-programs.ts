@@ -2,7 +2,7 @@
 import { posix } from "node:path";
 import { DISK_SYSTEM, MAY_DEPLOY, PRIVILEGE, PUBLISH } from "./risk-reasons.ts";
 import { ASSIGNMENT, BARE_REDIRECT, type Command, FOLDS, OUTPUT, REDIRECT, type Runner, SUBSTITUTED, type Seen, XARGS_INPUT, baseName, computed, foldCase, lex, names, optionValues, peel, programName, programOf, start, stdinFrom, unredirected, unseen } from "./risk-shell.ts";
-import { type Cwd, inWorkspace, insideTemp, normalized, noteDeletion } from "./risk-paths.ts";
+import { type Cwd, homeRoots, inWorkspace, insideTemp, normalized, noteDeletion, withinFolded } from "./risk-paths.ts";
 
 /**
  * Global options before a subcommand, each with an optional value word (`-chdir=infra`, `+nightly`, `-a app`), so
@@ -21,8 +21,11 @@ export const hostMountPattern = (home = homeSource()) =>
   risky(
     String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${home})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${home})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`,
     "i");
-/** A container option with the paths it names folded, and macOS's `/private` left out, so that `//etc` and `/private/etc` read as `/etc`. */
-export const foldMounts = (arg: string) => arg.replace(/(^(?:-v)?|[=,])(\/[^:,]*)/g, (_, before: string, path: string) => before + posix.normalize(path).replace(/^\/private(?=\/(?:etc|var)(?:\/|$))/i, ""));
+/** A container option with the paths it names folded, and macOS's `/private` left out, so that `//etc` and `/private/etc` read as `/etc`; a folder above home, which holds it, reads as home. */
+export const foldMounts = (arg: string) => arg.replace(/(^(?:-v)?|[=,])(\/[^:,]*)/g, (_, before: string, path: string) => {
+  const folded = posix.normalize(path), homes = homeRoots();
+  return before + (homes.some((home) => withinFolded(folded, home)) ? homes[0] : folded.replace(/^\/private(?=\/(?:etc|var)(?:\/|$))/i, ""));
+});
 /** Tested on one simple command, from its program on. git, rm and the programs below have their own checks. */
 export const RISKY: readonly [RegExp, string][] = [
   [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, PRIVILEGE],
