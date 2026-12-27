@@ -4837,3 +4837,14 @@ test("a command that may run in too many folders is a person's to answer, and on
   await withRules({ user: { deny: ["Read(/nowhere)"] } }, async ({ main }) => { assert.match((await main("bash", { command: many + "cat x" }, false))?.reason ?? "", /deny and ask rules cannot be checked/); });
   silent([Array.from({ length: 5 }, (_, i) => `cd d${i} && ls && cd ..`).join("\n")]);
 });
+
+test("a session allow for a command too complex to check covers its exact text alone", async () => {
+  const spent = "true;".repeat(BUDGET + 50), offered: string[][] = [];
+  let answer = "";
+  const ui = { select: async (_title: string, options: string[]) => { offered.push(options); return answer || options.find((option) => /^Allow .*for this session/.test(option)); }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const main = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
+  assert.equal(await main.call(spent + "git push"), undefined);
+  assert.ok(offered[0].includes("Allow this exact command for this session"));
+  answer = "Deny once";
+  assert.match((await main.call(spent + "git push --force")).reason, /did not allow/);
+});
