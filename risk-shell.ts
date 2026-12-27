@@ -218,8 +218,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     return end;
   };
   const add = (text: string) => { word = `${word ?? ""}${text}`; };
-  // The body of a $'...' string from `start`, after its opening quote, into `word`, decoded; the index of the closing quote. An escape no shell
-  // knows loses its backslash, as in zsh; bash keeps it, which names nothing. `more`: text glued to the quote belongs to the same word.
+  // The body of a $'...' string from `start`, after its opening quote, into `word`, decoded; the index of the closing quote. An unknown
+  // escape loses its backslash in zsh and keeps it in bash, as `\\u` does in bash 3.2: `naming.kept` picks the reading. `more`: text glued to the quote belongs to the same word.
   const ansi = (start: number, more = true): number => {
     const parts: Buffer[] = [];
     let j = start, nul = false;
@@ -228,6 +228,10 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       if (nul) complex = true;
       if (s[j] !== "\\") { const char = String.fromCodePoint(s.codePointAt(j)!); parts.push(Buffer.from(char)); j += char.length - 1; continue; }
       const c = s[++j] ?? "";
+      if (!/[0-7xc'"?\\]/.test(c) && !Object.hasOwn(ANSI, c)) {
+        naming.escaped = true;
+        if (naming.kept) { if (/[CM]/.test(c)) complex = true; parts.push(Buffer.from("\\" + c)); continue; }
+      }
       const digits = (/[0-7]/.test(c) ? /[0-7]{1,3}/y : c === "x" ? /[\da-f]{1,2}/iy : c === "u" ? /[\da-f]{1,4}/iy : c === "U" ? /[\da-f]{1,8}/iy : undefined);
       if (digits) {
         digits.lastIndex = /\d/.test(c) ? j : j + 1;
@@ -549,8 +553,11 @@ export const FOLDS = process.platform === "darwin";
 export const foldCase = (text: string) => FOLDS ? text.toUpperCase().toLowerCase() : text;
 /** Builtins that act on the shell alone: in another case they are not the builtin, and no program does their work. */
 const SHELL_ONLY: ReadonlySet<string> = new Set(["cd", "chdir", "pushd", "popd", "eval", "exec", "builtin", "source", "trap", "set", "export", "declare", "typeset", "local", "readonly"]);
-/** How `programName` reads: `asWritten` keeps the case, and `cased` then tells that folding would have changed a name. */
-export const naming = { asWritten: false, cased: false };
+/**
+ * How `programName` reads: `asWritten` keeps the case, and `cased` then tells that folding would have changed a name. How `lex` reads $'...':
+ * `kept` leaves the backslash of an escape some shells do not know, and `escaped` tells that there was one.
+ */
+export const naming = { asWritten: false, cased: false, kept: false, escaped: false };
 /** The program `word` runs, by the name the guards know it by. */
 export const programName = (word: string) => {
   const name = baseName(word), folded = foldCase(name);

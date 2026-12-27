@@ -4751,3 +4751,18 @@ test("let runs what an index in a quoted word computes", () => {
     assert.ok(reasonsOf(command, "/w").includes("privilege escalation"), command);
   for (const command of ["let i++", "let 'i = i + 1'", "let 'a[1]=2'", "let 'a[i]=$(( 1 + 2 ))'"]) assert.equal(riskOf(command, "/w"), undefined, command);
 });
+
+test("an escape in ANSI-C quotes that shells read differently is read both ways", async () => {
+  const sudo = "sudo ls";
+  const hidden = [String.raw`bash -c $'echo \#; sudo ls'`, String.raw`sh -c $'echo issue \#12; sudo ls'`, String.raw`eval $'echo \#; sudo ls'`, String.raw`bash <<< $'echo \#; sudo ls'`, String.raw`bash -c $'echo \u0023; sudo ls'`,
+    "eval $'su\\\ndo ls'", String.raw`bash -c $'cat \<<EOF; sudo ls'`, String.raw`Bash -c $'echo \#; sudo ls'`];
+  for (const command of hidden) assert.ok(reasonsOf(command, "/w").includes("privilege escalation"), command);
+  sameAsPlain([[String.raw`$'\sudo' ls`, sudo]]);
+  silent([String.raw`grep $'a\.b\s+\d' f`, String.raw`sed $'s/\(a\)/b/' f`, String.raw`bash -c $'echo \#; ls'`, String.raw`echo $'\u00e9'`]);
+  await withRules({ user: { deny: ["Bash(sudo *)"] } }, async ({ main, worker }) => {
+    for (const command of hidden.slice(0, 5)) {
+      assert.match((await main("bash", { command }))?.reason ?? "", /rule Bash\(sudo/, command);
+      assert.equal((await worker("bash", { command })).ran, false);
+    }
+  });
+});

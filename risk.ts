@@ -571,37 +571,41 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
   return reasons;
 }
 
-/** The one walk over `command`: every reason it needs a person, and the paths its deletions reach. With a program named in another case it is walked again under the folded names, which only adds. */
+/** The one walk over `command`: every reason it needs a person, and the paths its deletions reach. With a program named in another case it is walked again under the folded names, and with an escape that shells read differently under each reading, which only adds. */
 const walk = (command: string, directory?: string) => remembering(() => walked(command, directory));
 function walked(command: string, directory?: string): { reasons: string[]; targets: Target[] } {
   const cwd: Cwd = [resolve(directory ?? process.cwd())];
-  check.budget = BUDGET;
-  check.rest = REST;
   check.targets = [];
   check.runs = [];
   check.closed = true;
   check.substituted = false;
   check.defines = false;
-  check.late = new Map();
-  check.seen = unseen();
   try {
     check.workspace = real(cwd[0]);
   } catch {
     return { reasons: [TOO_COMPLEX], targets: [] };
   }
-  let reasons: string[];
-  naming.asWritten = true;
-  naming.cased = false;
-  try { reasons = risks(command, cwd); } finally { naming.asWritten = false; }
-  if (naming.cased) {
+  let reasons: string[] = [];
+  const read = () => {
     check.budget = BUDGET;
     check.rest = REST;
     check.late = new Map();
-    // The names read differently now.
+    // The names and texts read differently each time.
     check.seen = unseen();
-    const written = new Set(reasons);
-    reasons = [...reasons, ...risks(command, cwd).filter((reason) => !written.has(reason))];
-  }
+    const before = new Set(reasons);
+    reasons = [...reasons, ...risks(command, cwd).filter((reason) => !before.has(reason))];
+  };
+  const readings = () => {
+    read();
+    if (!naming.escaped) return;
+    naming.kept = true;
+    try { read(); } finally { naming.kept = false; }
+  };
+  naming.cased = false;
+  naming.escaped = false;
+  naming.asWritten = true;
+  try { readings(); } finally { naming.asWritten = false; }
+  if (naming.cased) readings();
   return { reasons, targets: check.targets };
 }
 
