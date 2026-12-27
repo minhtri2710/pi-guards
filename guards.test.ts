@@ -4616,7 +4616,7 @@ test("a substitution in single quotes runs where the shell computes: arithmetic 
     "echo $(( '`sudo ls`' ))", "echo $(( '${x:-$(sudo ls)}' ))", "echo $(( '$(echo 'a' $(sudo ls))' ))",
     "a['$(sudo ls)']=1", "a=(['$(sudo ls)']=1)", "echo ${a['$(sudo ls)']}", "echo ${#a['$(sudo ls)']}", "echo ${x:'$(sudo ls)'}", "[[ -v a['$(sudo ls)'] ]]", "unset a['$(sudo ls)']",
     // Whether the quotes hide the brackets differs, so what follows is not known.
-    "echo $(( '))' )); sudo ls ''", "echo $(( 1 ' )); sudo ls; : $(( ' ))", "echo $[ ']' ]; sudo ls ''",
+    "echo $(( '))' )); sudo ls ''", "echo $(( 1 ' )); sudo ls; : $(( ' ))", "echo $[ ']' ]; sudo ls ''", "echo $(( 1 ' )); sudo ls # ' ))", "echo $[ 1 ' ]; sudo ls # ' ]",
   ].map((command) => [command, sudo] as const));
   // Nested ones are read once, not twice a level.
   const from = performance.now();
