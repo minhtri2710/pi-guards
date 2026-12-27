@@ -124,7 +124,7 @@ Your main Pi session offers these choices:
 
 - **Deny once** blocks this call. Esc does the same.
 - **Allow once** runs this call only.
-- **Allow git push for this session, any arguments** runs that program again without asking. It covers one reason only: if the same program is flagged for another reason, you are asked again.
+- **Allow git push for this session, any arguments** runs that program again without asking. It covers one reason only: if the same program is flagged for another reason, you are asked again. A push with an option that carries a command, such as `--receive-pack`, is allowed only as that exact command.
 - **Allow this exact command for this session** appears instead when the call is risky enough, names a protected file, or cannot be read as a simple program.
 - **Always allow this exact command in this project** runs it and saves [exactly this command](#your-own-rules) for this project.
 - **Deny for this session** blocks this exact command until the session ends.

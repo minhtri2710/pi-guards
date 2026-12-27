@@ -685,7 +685,7 @@ const GROUPED = new Map<string, ReadonlySet<string> | undefined>([
  * subcommand for programs that have one (`git push`, `rm`), arguments left out. Undefined when the text cannot be
  * read that way, so it is allowed only as the exact text: an unclosed or complex text, a wrapper this cannot peel,
  * a script, a shell or interpreter, a runner, an assignment or keyword before the program, a computed word, or an
- * option between a subcommand program and its subcommand (`git -C x push`). A group or runner program (`gh repo delete`,
+ * option between a subcommand program and its subcommand (`git -C x push`), or a git option that carries a command (`push --receive-pack`). A group or runner program (`gh repo delete`,
  * `npm run deploy`) keeps its next word too, and is exact text only when that word is missing or an option.
  */
 export function commandKeys(command: string): string[] | undefined {
@@ -707,7 +707,7 @@ export function commandKeys(command: string): string[] | undefined {
     const [program, next] = words;
     if (next?.includes("/")) return undefined;
     if (!SUBCOMMANDS.has(name) || next === undefined) { keys.add(program); continue; }
-    if (next.startsWith("-")) return undefined;
+    if (next.startsWith("-") || (name === "git" && gitShellValues(next, words.slice(2)).length)) return undefined;
     if (GROUPED.has(name) && (GROUPED.get(name)?.has(next) ?? true)) {
       const third = words[2];
       if (third === undefined || third.startsWith("-") || third.includes("/")) return undefined;

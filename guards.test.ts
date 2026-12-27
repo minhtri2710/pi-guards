@@ -4671,3 +4671,8 @@ test("git with inline config keeps what the command itself risks", () => {
   for (const rest of ["status", "log -1", "push origin main"]) assert.deepEqual(reasonsOf("git -c x=y " + rest), ["git with inline config"], rest);
   sameAsPlain([["git push --force --exec 'sudo ls' origin", "git push --force"], ["git push --force --exec 'sudo ls' origin", "sudo ls"]]);
 });
+
+test("a session's Allow for git push covers no option that carries a command", () => {
+  for (const option of ["--receive-pack=./x", "--receive-pack ./x", "--exec=./x", "--exec ./x", "--rec=./x"]) assert.equal(commandKeys("git push --force " + option + " origin"), undefined, option);
+  assert.deepEqual(commandKeys("git push --force origin main"), ["git push"]);
+});
