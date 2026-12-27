@@ -6,7 +6,6 @@ import { BUDGET, REST, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget
 import {
   COPIES,
   DELETING_STDIN,
-  LOCAL_URL,
   GIT_VALUED,
   gitWrites,
   PM_VALUED,
@@ -33,6 +32,7 @@ import {
   readFiles,
   readsCode,
   readsInput,
+  reachesRemote,
   remoteChange,
   rmRisk,
   runnerTails,
@@ -200,7 +200,7 @@ function secretSource(words: readonly string[]) {
   const inner = peel(words)?.words ?? words, name = programOf(inner);
   const args = unredirected(inner.slice(start(inner) + 1));
   return (tarStreamsArchive(name, args) && args.some(secretFile)) || secretFile(stdinFrom(words) ?? "") || (programOf(words) === "env" && !name) || name === "printenv"
-    || (name === "export" && inner.length === 1)
+    || (name === "set" && !args.length) || (/^(?:export|declare|typeset)$/.test(name) && args.every((arg) => /^-[a-eg-zA-EG-Z]+$/.test(arg)))
     || (/^(?:cat|head|tail|base64|sed|awk|grep|cut|jq|tr|strings)$/.test(name) && (inner.some(namesSecret) || readFiles(inner).some(secretFile)));
 }
 
@@ -327,7 +327,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   if
     ((/^(?:scp|rsync)$/.test(name) && REMOTE_OPERAND.test((name === "rsync" ? copyOperands(name, args) : operands).at(-1) ?? "")) ||
     (/^(?:nc|ncat|netcat|socat)$/.test(name) &&
-      !args.some((arg) => LOCAL_URL.test(arg)) &&
+      reachesRemote(name, args) &&
       (piped || words.slice(at + 1).some((word) => /^\d*<(?![<(])/.test(word)) || heredocs.length > 0)))
     reasons.push(PUBLISH);
   reasons.push(...packageRisks(name, args, cwd));
@@ -528,10 +528,13 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
     if (/^(?:curl|wget|nc|ncat|netcat|socat|ssh|http|https|xh|xhs)$/.test(name)) {
       const input = secretFile(stdinFrom(item.words) ?? "") || pipeline.slice(0, -1).some((other) => secretSource(other.words))
         || (options.some((arg) => arg.includes(SUBSTITUTED)) && commands.some((other) => other.substituted && secretSource(other.words)));
-      const remote = /^(?:curl|wget)$/.test(name) ? fetchesRemote(item.words, true) : !options.some((arg) => LOCAL_URL.test(arg));
+      const remote = /^(?:curl|wget)$/.test(name) ? fetchesRemote(item.words, true) : reachesRemote(name, options);
       if (remote && uploadsSecret(name, options, input)) reasons.push(SECRET_UPLOAD);
     }
-    if (/^(?:scp|rsync)$/.test(name) && REMOTE_OPERAND.test(options.at(-1) ?? "") && options.slice(0, -1).some((arg) => !arg.startsWith("-") && !REMOTE_OPERAND.test(arg) && secretFile(arg))) reasons.push(SECRET_UPLOAD);
+    if (/^(?:scp|rsync)$/.test(name)) {
+      const operands = options.filter((arg) => !arg.startsWith("-")), destination = (name === "rsync" ? copyOperands(name, options) : operands).at(-1) ?? "";
+      if (REMOTE_OPERAND.test(destination) && operands.some((arg) => arg !== destination && !REMOTE_OPERAND.test(arg) && secretFile(arg))) reasons.push(SECRET_UPLOAD);
+    }
     if (scripts.size && [...writtenBy(item.words).files, ...writtenBy(words).files].some((target) => scripts.has(baseName(normalized(target))))) {
       const bodies = [...item.heredocs, ...hereStrings(item.words), ...feeds];
       if (name === "echo" || name === "printf") bodies.push(options.slice(/^-[neE]+$/.test(options[0] ?? "") ? 1 : 0).join(" "));

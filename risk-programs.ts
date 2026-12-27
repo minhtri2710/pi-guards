@@ -608,6 +608,19 @@ export function fetchesRemote(command: readonly string[], upload = false) {
   return !(operands.length > 0 && operands.every((operand) => LOCAL_URL.test(operand)));
 }
 
+/** The options of each network tool that surely take the next word, and those that send it through another host. A value not known is taken for the host, which only makes a call remote. */
+const NET_OPTIONS: readonly { names: RegExp; valued: RegExp; proxy: RegExp }[] = [
+  { names: /^(?:nc|ncat|netcat)$/, valued: /^-[^wspiq-]*[wspiq]$/, proxy: /^-[a-zA-Z]*x|^--proxy/ },
+  { names: /^(?:https?|xhs?)$/, valued: /^(?:-[^aAspo-]*[aAspo]|--(?:auth|auth-type|style|print|output|timeout|session|session-read-only|pretty|verify|cert|cert-key|max-redirects))$/, proxy: /^--proxy/ },
+];
+/** Whether nc, httpie, ssh or socat may reach beyond this machine: the host is the first operand, or for httpie the URL behind the method. */
+export function reachesRemote(name: string, args: readonly string[]) {
+  const tool = NET_OPTIONS.find((item) => item.names.test(name)), valued = (arg: string) => name === "ssh" ? sshTakesValue(arg) : !!tool?.valued.test(arg);
+  if (!tool && name !== "ssh" || args.some((arg) => (tool?.proxy ?? /^-[a-zA-Z]*J|proxy/i).test(arg))) return true;
+  const operands = args.filter((arg, index) => !arg.startsWith("-") && !valued(args[index - 1] ?? ""));
+  return !LOCAL_URL.test(operands[/^(?:https?|xhs?)$/.test(name) && /^(?:get|post|put|patch|delete|head|options)$/i.test(operands[0] ?? "") ? 1 : 0] ?? "");
+}
+
 /** Short and long options of a writer whose value is a file it writes, or a directory it writes into. */
 const WRITER_FILES: Readonly<Record<string, readonly [string, readonly string[]]>> = { curl: ["o", ["--output"]], wget: ["O", ["--output-document"]] };
 const WRITER_DIRS: Readonly<Record<string, readonly [string, readonly string[]]>> = {
