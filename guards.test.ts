@@ -16,7 +16,7 @@ import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPending, type ApprovalRequest } from "./approval.ts";
 import { ALWAYS_ASK, FILE_TARGET_REASONS, HARD_REASONS, JUDGE_ONLY, strongest } from "./risk-reasons.ts";
-import { BUDGET, check, fileRisk, REST } from "./risk-paths.ts";
+import { BUDGET, check, fileRisk, MAX_FOLDERS, REST } from "./risk-paths.ts";
 import { commandKeys, deletionTargets, reasonsOf, riskOf } from "./risk.ts";
 import { CALIBRATION_FILE, calibrationLine, createCalibrationLog, summarize } from "./calibration.ts";
 import { cascade } from "./cascade.ts";
@@ -4686,6 +4686,64 @@ test("git with inline config keeps what the command itself risks", () => {
 test("a session's Allow for git push covers no option that carries a command", () => {
   for (const option of ["--receive-pack=./x", "--receive-pack ./x", "--exec=./x", "--exec ./x", "--rec=./x"]) assert.equal(commandKeys("git push --force " + option + " origin"), undefined, option);
   assert.deepEqual(commandKeys("git push --force origin main"), ["git push"]);
+});
+
+test("many cd commands cost no more than their length", () => {
+  const forms: [string, (i: number) => string][] = [
+    ["and", (i) => `cd d${i} && git status\n`], ["semicolon", (i) => `cd d${i}; git status; `], ["subshell", (i) => `(cd d${i} && git status)\n`], ["back up", (i) => `cd d${i} && rm a${i} && cd ..\n`],
+    ["pushd", (i) => `pushd d${i} && git status && popd\n`], ["cd -", (i) => `cd d${i} && cat a${i} && cd -\n`], ["variable", (i) => `cd d${i} && cd $V && cd e${i}\n`], ["function", (i) => `f${i}() { cd d${i}; }; f${i}\n`],
+    ["loop", (i) => `for x in a b; do cd d${i}; echo x > a${i}; done\n`], ["nested", (i) => `cd d${i} && bash -c 'cd e${i} && cat a'\n`],
+  ];
+  const text = (form: (i: number) => string, holds: (made: string, count: number) => boolean) => { let made = ""; for (let i = 0; holds(made, i); i++) made += form(i); return made; };
+  const most = () => check.runs.reduce((most, run) => Math.max(most, run.cwd.length), 0);
+  // Few enough to end where each cd doubles the folders; the long ones would exhaust the memory there.
+  for (const [name, form] of forms) {
+    reasonsOf(text(form, (_, count) => count < 12), "/w");
+    assert.ok(most() <= MAX_FOLDERS + 2, `${name}: ${most()} folders`);
+  }
+  for (const [name, form] of forms) {
+    const command = text(form, (made) => made.length < 10_000), from = performance.now();
+    assert.ok(reasonsOf(command, "/w").includes("command too complex to check"), name);
+    assert.ok(most() <= MAX_FOLDERS + 2, name);
+    assert.ok(performance.now() - from < 30_000, `${name} took ${performance.now() - from} ms`);
+  }
+});
+
+test("past the folders kept a command asks, and what it names is still found", async () => {
+  const cds = (form: (i: number) => string) => Array.from({ length: 40 }, (_, i) => form(i)).join("\n") + "\n";
+  const back = cds((i) => `cd d${i} && git status && cd ..`), down = cds((i) => `cd d${i}`), sub = cds((i) => `(cd d${i} && git status)`), folder = Array.from({ length: 40 }, (_, i) => `d${i}`).join("/");
+  // Without a limit the 40 below would exhaust the memory and take the whole run down.
+  reasonsOf(Array.from({ length: 12 }, (_, i) => `cd d${i}`).join("\n"), "/w");
+  assert.ok(check.runs.every((run) => run.cwd.length <= MAX_FOLDERS + 2), "no limit on the folders");
+  for (const cd of [back, down, sub]) {
+    assert.ok(reasonsOf(cd + "rm -rf x", "/w").includes("recursive or forced rm"));
+    assert.ok(reasonsOf(cd + "rm notes.txt", "/w").includes("command too complex to check"));
+    assert.ok(reasonsOf(cd + "echo x > .git/config", "/w").includes("changing VCS metadata or agent config"));
+  }
+  // A folder entered before or after them is not forgotten, at whichever cd the limit is reached.
+  for (let count = 1; count <= 40; count++) {
+    const cd = sub.split("\n").slice(0, count).join("\n") + "\n";
+    reasonsOf(cd + "cd secret; cat a", "/w");
+    assert.ok(check.runs.at(-1)!.cwd.includes("/w/secret"), `${count} before`);
+    for (const system of ["cd /etc\n", "cd ../etc\n", "cd /\ncd etc\n"]) {
+      reasonsOf(system + cd + "cat hosts", "/w");
+      assert.ok(check.runs.at(-1)!.cwd.includes("/etc"), `${system}${count} after`);
+    }
+  }
+  assert.ok(reasonsOf("cd /etc\n" + sub + "rm hosts", "/w").includes("writing a system or startup file"));
+  // The start stays too where others are nearer the root.
+  reasonsOf(cds((i) => `(cd ../../../d${i} && git status)`) + "cat a", "/w/a/b/c/d");
+  assert.ok(check.runs.at(-1)!.cwd.includes("/w/a/b/c/d"));
+  // Six new folders are still told apart, as before.
+  assert.equal(riskOf(Array.from({ length: 6 }, (_, i) => `cd d${i} && git status`).join("\n"), "/w"), undefined);
+  await withRules({ user: { deny: ["Read(/secret/**)", "Read(/p/q/**)", `Read(/${folder}/deep)`], allow: ["Bash(*)"] } }, async ({ main, worker, judged }) => {
+    for (const command of [back + "cat secret/a", back + "cd secret && cat a", back + "cd p; cd q; cat a", sub + "cat secret/a", sub + "cd secret && cat a", down + "cat deep"]) {
+      assert.match((await main("bash", { command }))?.reason ?? "", /rule Read\(/, command.slice(-20));
+      assert.equal((await worker("bash", { command })).ran, false);
+    }
+    judged.length = 0;
+    assert.equal((await main("bash", { command: back + "cat notes" }))?.block, true, "an allow rule cleared it");
+  });
 });
 
 test("let runs what an index in a quoted word computes", () => {

@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, GRANTS, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, FOLDS, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, naming, optionValues, peel, programName, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected, unseen } from "./risk-shell.ts";
-import { BUDGET, REST, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, remembering, real, secretFile, sensitive,
+import { BUDGET, MAX_FOLDERS, REST, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, remembering, real, secretFile, sensitive,
   namesSecret, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   COPIES,
@@ -492,6 +492,18 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
   const scripts = new Set(commands.map((item) => scriptFile(item.words)).filter((file) => file !== undefined).map((file) => baseName(normalized(file))));
   // `chain` is the commands joined to this one by `|` alone: what a miscounted group adds to `pipeline` must hide no download.
   let pipeline: Command[] = [], chain: Command[] = [], here = cwd;
+  // Where every `cd` so far leads when each took effect.
+  let straight: Cwd = [cwd[0]];
+  const move = (target: string) => {
+    straight = [...new Set(moved(straight, target))];
+    here = [...new Set([...here, ...moved(here, target)])];
+    if (here.length <= MAX_FOLDERS) return;
+    reasons.push(TOO_COMPLEX);
+    // The likeliest stay, for the reasons and deny rules that name a folder: the start, one `cd` from it, all in a row, and the
+    // shallowest, as a system folder is.
+    const depth = (dir: string) => dir.split("/").length;
+    here = [...new Set([cwd[0], ...moved([cwd[0]], target), ...straight, "", ...here.toSorted((a, b) => depth(a) - depth(b)).slice(0, MAX_FOLDERS / 4)])];
+  };
   for (const item of commands) {
     if (!item.piped) pipeline = [];
     if (!item.joined) chain = [];
@@ -551,7 +563,7 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
     const evaled = name === "eval" && lex(unredirected(words.slice(start(words) + 1)).join(" "), 0).commands.some((inner) => /^(?:cd|pushd|popd)$/.test(programOf(inner.words)));
     if ((!peeled && item.words.some((word) => /^(?:cd|pushd|popd)$/.test(baseName(word)))) || evaled) here = [...new Set([...here, ""])];
     else if ((name === "cd" || name === "pushd") && cdPath && target !== undefined && !/^(?:\/|\.{1,2}(?:\/|$)|~)/.test(target)) here = [...new Set([...here, ""])];
-    else if (name === "cd" || name === "pushd") here = [...new Set([...here, ...(target === undefined ? moved(here, "~") : target === "-" ? [""] : moved(here, target))])];
+    else if (name === "cd" || name === "pushd") { if (target === "-") here = [...new Set([...here, ""])]; else move(target ?? "~"); }
     else if (name === "popd") here = [...new Set([...here, ""])];
   }
   // Under `set -a` a plain assignment is an export.

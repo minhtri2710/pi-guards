@@ -146,6 +146,8 @@ const homeConfig = (target: string) => {
 const DEVICE = /^\/dev\/(?!null$|zero$|u?random$|std(?:in|out|err)$|tty\w*$|fd\/)/;
 /** Simple commands checked per riskOf() call; nested shells and wrappers each check every tail, so this bounds the work. */
 export const BUDGET = 2_000;
+/** Folders a later command may run in, kept per text: each `cd` to a new relative one doubles them, so this is six. Past it the call asks. */
+export const MAX_FOLDERS = 64;
 /** Characters of commands and scripts read once BUDGET is spent, before the rest is left unread. The call asks by then; reading on finds what a deny rule forbids. */
 export const REST = 300_000_000;
 /** One command the walk reached, behind wrappers and in nested scripts too, where it may run and why it was flagged. */

@@ -422,7 +422,7 @@ The cost of these calls is counted in your session.
 - pi-guards reads commands; it does not contain them. It is a safety net, not a sandbox. Global installs, package runners like `npx` and `uvx`, and writing and running a script do not ask by themselves. Existing aliases, unknown git subcommands, programs and project scripts are not inspected. Any of them can do anything your account can.
 - Some losses do not ask: local cleanup can discard work, and so can `git checkout name` without `--` for a file already deleted from disk, or for a pattern or a computed name. The name is looked up where the command runs, after a visible `cd` or `git -C`, so a branch named like a file there asks too. The secret rule recognizes common file names and visible data flows, not contents or arbitrary program behavior.
 - Input given to a script file or to code on the command line counts as its data, even where that program runs it, as `python3 manage.py shell` does.
-- A command too complex for the rules to follow is flagged, not trusted.
+- A command too complex for the rules to follow is flagged, not trusted. So is one that may run in more than 64 folders: about seven `cd` into different relative folders in one call.
 - A secret read that is hidden in text for a shell (`printf '%s' 'cat .env' | sh`) is not recognized as one. The judge answers it, not surely you.
 - The judge is a model, and a model can be wrong or be misled by what it reads. It sees the text of a call, not what a program or script on your machine does.
 - A message that another extension sends in your name counts as typed by you.
