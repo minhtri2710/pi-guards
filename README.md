@@ -2,7 +2,7 @@
 
 pi-guards makes Pi stop and ask you before it runs a command or changes a file that would be hard to undo.
 
-![The question pi-guards asks before a forced git push, with the choices Deny this time, Allow, Allow git push for this session and Deny for this session](docs/images/ask.png)
+![The question pi-guards asks before a forced git push, with the choices Deny once, Allow once, Allow git push for this session with any arguments, Always allow this exact command in this project, Create a rule and Deny for this session](docs/images/ask.png)
 
 Pi normally runs every command its model writes without asking. With pi-guards, everyday work still runs straight away, and only the risky calls are checked, by a model or by you.
 
@@ -37,7 +37,7 @@ The question appears before anything runs, unless the judge finds that you asked
 
 When a worker asks, you can also refuse with a reason, which the worker reads:
 
-![A worker of a swarm asks to delete a folder outside the project, with the choices Deny, Allow and Deny with a reason](docs/images/worker.png)
+![A worker of a swarm asks to delete a folder outside the project, with the choices Deny, Allow once, Always allow this exact command in this project, Create a rule and Deny with a reason](docs/images/worker.png)
 
 ## Fewer questions
 
