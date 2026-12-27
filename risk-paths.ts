@@ -224,7 +224,49 @@ export function places(written: string, cwd: Cwd): { spelled: string[]; leads: s
 const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:(?:mcp-)?auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
 const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
 /** Whether `file` is named like one that holds keys, tokens or passwords. */
-export const secretFile = (file: string) => SECRET_FILE.test(file) || SECRET_DIRECTORY.test(file) || /^\/proc\/self\/environ$/.test(file);
+export const secretFile = (file: string) => namesSecret(file) || (/[*?[]/.test(file) && file.toLowerCase().split("/").some((part) => /[*?[]/.test(part) && maySecret(part)));
+/** The same, by the name as it is spelled alone. */
+export const namesSecret = (file: string) => SECRET_FILE.test(file) || SECRET_DIRECTORY.test(file) || /^\/proc\/self\/environ$/.test(file);
+const HIDDEN_SECRETS = [".env", ".env.local", ".env.production", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".ssh", ".aws", ".gnupg", ".kube", ".docker"];
+const KEY_FILES = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"], SECRET_JSON = ["auth.json", "mcp-auth.json", "credentials.json", "application_default_credentials.json", "service-account.json", "service_account.json"];
+/** A glob's parts: a bracket expression, or one character. */
+const GLOB_PART = /\[[!^]?\]?(?:\[:\w+:\]|[^\]])*\]|[\s\S]/g;
+/**
+ * Whether the glob `part`, one component of a path, is written so as to name a secret file: it fits one, and spells some of the name. `*`,
+ * `*.json` and `[a-z]*` may reach one too, but are how any files are named.
+ */
+function maySecret(part: string): boolean {
+  const tokens: readonly string[] = part.match(GLOB_PART) ?? [], wild = (token: string) => token === "*" || token === "?" || token.length > 1;
+  const lead = tokens.findIndex(wild), dot = tokens.lastIndexOf("."), tail = tokens.slice(dot + 1);
+  const fits = (names: readonly string[], from = tokens) => names.some((name) => globFits(from, name));
+  return (tokens[0] !== "*" && (lead > 0 || tokens.some((token) => /\w/.test(token) && !wild(token))) && fits(HIDDEN_SECRETS))
+    || (lead > 1 && (fits(KEY_FILES) || (dot > 0 && fits(SECRET_JSON))))
+    || (dot > 0 && tail.some(wild) && tail.filter((token) => !wild(token)).length > 1 && fits(["pem", "key", "p12", "pfx"], tail));
+}
+/** Whether the glob made of `tokens` fits all of `name`, in time that grows with both. */
+function globFits(tokens: readonly string[], name: string): boolean {
+  let ends = new Set([0]);
+  for (const token of tokens) {
+    const next = new Set<number>();
+    if (token === "*") { const first = Math.min(...ends); for (let at = first; at <= name.length; at++) next.add(at); }
+    else for (const at of ends) if (at < name.length && partFits(token, name[at])) next.add(at + 1);
+    if (!next.size) return false;
+    ends = next;
+  }
+  return ends.has(name.length);
+}
+function partFits(token: string, char: string): boolean {
+  if (token === "?" || token === char) return true;
+  if (token.length < 2) return false;
+  const negated = /^\[[!^]/.test(token), body = token.slice(negated ? 2 : 1, -1);
+  if (body.includes("[:")) return true;
+  let found = false;
+  for (let at = 0; at < body.length; at++) {
+    if (body[at + 1] === "-" && at + 2 < body.length) { found ||= body[at] <= char && char <= body[at + 2]; at += 2; }
+    else found ||= body[at] === char;
+  }
+  return found !== negated;
+}
 const PUBLIC_KEY = /\.pub$|(?:^|[/._-])pub(?:lic)?(?:[._-][^/]*)?\.(?:pem|key)$/i;
 /** Whether reading `written` may return secrets: by its name, by where it leads, and for a pattern by the name before its `*`. Public keys and example files do not. */
 export const sensitive = (written: string, cwd: Cwd) => [normalized(written), ...places(written, cwd).spelled]

@@ -2,13 +2,15 @@ import { resolve } from "node:path";
 import { DISK_SYSTEM, GRANTS, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, FOLDS, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, naming, optionValues, peel, programName, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected, unseen } from "./risk-shell.ts";
 import { BUDGET, REST, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
-  writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
+  namesSecret, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
+  COPIES,
   DELETING_STDIN,
   LOCAL_URL,
   GIT_VALUED,
   gitWrites,
   PM_VALUED,
+  REMOTE_OPERAND,
   RISKY,
   RUNNERS,
   SHELLS,
@@ -190,13 +192,12 @@ function packageRisks(name: string, args: readonly string[], cwd: Cwd): string[]
   return [];
 }
 
-/** A copy operand on another machine: `host:path`, `user@host:path` or an rsync:// or scp:// URL. */
-const REMOTE_OPERAND = /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/;
 function secretSource(words: readonly string[]) {
   const inner = peel(words)?.words ?? words, name = programOf(inner);
   const args = unredirected(inner.slice(start(inner) + 1));
   return (tarStreamsArchive(name, args) && args.some(secretFile)) || secretFile(stdinFrom(words) ?? "") || (programOf(words) === "env" && !name) || name === "printenv"
-    || (name === "export" && inner.length === 1) || (/^(?:cat|head|tail|base64|sed|awk|grep|cut|jq|tr|strings)$/.test(name) && inner.some(secretFile));
+    || (name === "export" && inner.length === 1)
+    || (/^(?:cat|head|tail|base64|sed|awk|grep|cut|jq|tr|strings)$/.test(name) && (inner.some(namesSecret) || readFiles(inner).some(secretFile)));
 }
 
 function uploadsSecret(name: string, args: readonly string[], input: boolean) {
@@ -212,7 +213,7 @@ function uploadsSecret(name: string, args: readonly string[], input: boolean) {
 /** Whether `words` visibly reads out a file that holds secrets. A copy that keeps a secret's name (`cp .env ../wt/.env`) shows nothing, and its copy still asks. */
 function readsSecret(name: string, args: readonly string[], words: readonly string[], cwd: Cwd): boolean {
   const files = readFiles(words).filter((file) => sensitive(file, cwd));
-  if (name !== "cp" || !files.length) return files.length > 0;
+  if (!COPIES.test(name) || !files.length) return files.length > 0;
   const { dirs } = writtenBy(words), to = dirs[0] ?? copyOperands(name, args).at(-1) ?? "";
   return files.some((file) => !sensitive(to, cwd) && !((dirs.length > 0 || isDirectory(to, cwd)) && sensitive(`${to}/${baseName(file)}`, cwd)));
 }

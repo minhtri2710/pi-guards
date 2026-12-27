@@ -620,6 +620,10 @@ const WRITER_DIRS: Readonly<Record<string, readonly [string, readonly string[]]>
   ln: ["t", ["--target-directory"]],
   install: ["t", ["--target-directory"]]
 };
+/** A copy operand on another machine: `host:path`, `user@host:path` or an rsync:// or scp:// URL. */
+export const REMOTE_OPERAND = /^(?:(?:[^\s/@:]+@)?[^\s/@:]+:|(?:rsync|scp):\/\/)/;
+/** Programs that give a file's content a place under another name. */
+export const COPIES = /^(?:cp|mv|ln|install|rsync)$/;
 /** Options of install and rsync that take the next word as their value, so it is no file operand. */
 const COPY_VALUED = {
   install: /^(?:--(?:suffix|target-directory|mode|owner|group)|-[a-zA-Z]*[StmogS])$/,
@@ -655,13 +659,13 @@ export function writtenBy(words: readonly string[]): { files: string[]; dirs: st
   const files = words.flatMap((word, index) => { const output = OUTPUT.exec(word); return output ? [output[1] || (words[index + 1] ?? "")] : []; });
   if (name === "tee") files.push(...operands);
   if (name === "dd") files.push(...args.filter((arg) => arg.startsWith("of=")).map((arg) => arg.slice(3)));
-  const copied = /^(?:cp|mv|ln|install|rsync)$/.test(name) ? copyOperands(name, args) : operands;
+  const copied = COPIES.test(name) ? copyOperands(name, args) : operands;
   // `tar -C`, `unzip -d`, `cp -t`, etc.
   const tarReads = /^(?:bsd|g)?tar$/.test(name) && (/[ct]/.test(tarModes(args)) || args.some((arg) => names(arg, "--create", "--list"))) && !tarExtracts(args);
   const file = Object.hasOwn(WRITER_FILES, name) ? WRITER_FILES[name] : undefined, dir = !tarReads && Object.hasOwn(WRITER_DIRS, name) ? WRITER_DIRS[name] : undefined;
   const dirs = dir ? optionValues(args, ...dir) : [];
   let into: string | undefined, keeps: string | undefined;
-  if (/^(?:cp|mv|ln|install|rsync)$/.test(name)) {
+  if (COPIES.test(name)) {
     if (dirs.length > 0 && name !== "rsync") {
       for (const to of dirs) for (const from of copied) files.push(`${to.replace(/\/+$/, "")}/${baseName(from.replace(/\/+$/, ""))}`);
     } else if (copied.length > 1) {
@@ -794,9 +798,9 @@ export function readFiles(words: readonly string[]): string[] {
     const given = args.some((arg) => (/^-[a-zA-Z]/.test(arg) && [...letters].some((letter) => /^-[a-zA-Z]*/.exec(arg)![0].includes(letter))) || names(arg, ...longs));
     files.push(...(reader.pattern && !given ? operands.slice(1) : operands));
     if (reader.files) for (const short of reader.files[0] || " ") files.push(...optionValues(args, short.trim(), reader.files[1]));
-  } else if (name === "cp") {
+  } else if (COPIES.test(name) && !(name === "install" && args.some((arg) => /^-[a-zA-Z]*d/.test(arg) || names(arg, "--directory")))) {
     const { dirs } = writtenBy(words), copied = copyOperands(name, args);
-    files.push(...(dirs.length ? copied : copied.slice(0, -1)));
+    files.push(...(dirs.length ? copied : copied.slice(0, -1)).filter((file) => name !== "rsync" || !REMOTE_OPERAND.test(file)));
   } else if (name === "dd") files.push(...args.filter((arg) => arg.startsWith("if=")).map((arg) => arg.slice(3)));
   else if (name === "git") files.push(...gitReads(args));
   // A glob that starts with ! leaves files out.
