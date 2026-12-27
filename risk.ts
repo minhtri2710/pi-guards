@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, GRANTS, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, FOLDS, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, naming, optionValues, peel, programName, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected, unseen } from "./risk-shell.ts";
-import { BUDGET, REST, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, real, secretFile, sensitive,
+import { BUDGET, REST, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, remembering, real, secretFile, sensitive,
   namesSecret, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   COPIES,
@@ -560,7 +560,8 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
 }
 
 /** The one walk over `command`: every reason it needs a person, and the paths its deletions reach. With a program named in another case it is walked again under the folded names, which only adds. */
-function walk(command: string, directory?: string): { reasons: string[]; targets: Target[] } {
+const walk = (command: string, directory?: string) => remembering(() => walked(command, directory));
+function walked(command: string, directory?: string): { reasons: string[]; targets: Target[] } {
   const cwd: Cwd = [resolve(directory ?? process.cwd())];
   check.budget = BUDGET;
   check.rest = REST;

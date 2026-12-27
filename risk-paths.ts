@@ -151,7 +151,19 @@ export const REST = 300_000_000;
 /** One command the walk reached, behind wrappers and in nested scripts too, where it may run and why it was flagged. */
 export type Run = { words: readonly string[]; cwd: Cwd; reasons: readonly string[] };
 /** The command being checked, set by riskOf: `workspace` is where it starts, whatever `cd` it runs, `budget` the simple commands left to check, `closed` whether every script in it has a clear end, `substituted` and `defines` whether any runs a substitution or defines a function, `late` what was found once the budget was spent, `rest` how much text may still be read then, and `seen` the runners and fetches in it, whose tails repeat over its nested texts. A /reload loads this file again, so a gate kept across it must see the same cell. */
-export const check = processState("pi-guards.risk-check", () => ({ workspace: "", budget: BUDGET, targets: [] as Target[], runs: [] as Run[], closed: true, substituted: false, defines: false, late: new Map<string, string[]>(), rest: 0, seen: unseen() }));
+export const check = processState("pi-guards.risk-check", () => ({ workspace: "", facts: undefined as Map<string, unknown> | undefined, budget: BUDGET, targets: [] as Target[], runs: [] as Run[], closed: true, substituted: false, defines: false, late: new Map<string, string[]>(), rest: 0, seen: unseen() }));
+/** Runs `read` with each path looked up in the file system once: a check asks the same of a path many times, and changes nothing itself. */
+export function remembering<T>(read: () => T): T {
+  if (check.facts) return read();
+  check.facts = new Map();
+  try { return read(); } finally { check.facts = undefined; }
+}
+function fact<T>(key: string, read: () => T): T {
+  const { facts } = check;
+  if (!facts) return read();
+  if (!facts.has(key)) facts.set(key, read());
+  return facts.get(key) as T;
+}
 
 /**
  * One path a deletion command (rm, find -delete, rsync --delete) removes, as the guard itself resolves it, for the models that judge the command.
@@ -315,7 +327,8 @@ const TRUST_FILE = "trust.json";
 export const grantingFiles = (dir: string) => [join(dir, CONFIG_FILE), join(dir, `${CONFIG_FILE}.lock`), join(dir, TRUST_FILE)];
 /** The files that grant permission and the project's rules file, as loadRules names them: any may be a link to a file of another name. */
 export const rulesFiles = processState("pi-guards.rules-files", () => ({ user: grantingFiles(getAgentDir()), project: [] as string[] }));
-const sameInode = (a: string, b: string) => { try { const one = statSync(a), other = statSync(b); return one.dev === other.dev && one.ino === other.ino; } catch { return false; } };
+const inode = (path: string) => fact(`inode\0${path}`, () => { try { const { dev, ino } = statSync(path); return `${dev}:${ino}`; } catch { return undefined; } });
+const sameInode = (a: string, b: string) => { const one = inode(a); return one !== undefined && one === inode(b); };
 const isOneOf = (files: readonly string[], path: string) => files.some((file) => [file, ...realRoots(file)].some((other) => sameFile(other, path)) || sameInode(file, path));
 /** Whether `path` is a file the guards read their rules from, wherever the workspace is: by its name, or as the file one in use leads to. */
 export const isRulesFile = (path: string) => (sameFile(basename(path), CONFIG_FILE)
@@ -362,17 +375,22 @@ const MISSING = new Set(["ENOENT", "ENOTDIR"]);
  * A `..` in a link leaves the directory the link before it leads to, as the system reads it. realpathSync without
  * `.native`, and resolve() on a link's text, would drop it with the name before it.
  */
-export function real(target: string, links = 0): string {
+export function real(target: string): string {
+  const found = fact(`real\0${target}`, () => { try { return followed(target, 0); } catch (error) { return { error }; } });
+  if (typeof found === "string") return found;
+  throw found.error;
+}
+function followed(target: string, links: number): string {
   try { return realpathSync.native(target); } catch (error) {
     if (!MISSING.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
     let link: string | undefined;
     try { link = readlinkSync(target); } catch (inner) { if (!MISSING.has((inner as NodeJS.ErrnoException).code ?? "") && (inner as NodeJS.ErrnoException).code !== "EINVAL") throw inner; }
     if (link !== undefined) {
       if (links >= 40) throw Object.assign(new Error("too many symbolic links"), { code: "ELOOP" });
-      return real((link.startsWith("/") ? link : `${dirname(target)}/${link}`).replace(/(?<=.)\/+$/, ""), links + 1);
+      return followed((link.startsWith("/") ? link : `${dirname(target)}/${link}`).replace(/(?<=.)\/+$/, ""), links + 1);
     }
     const parent = dirname(target);
-    return parent === target ? target : join(real(parent, links), basename(target));
+    return parent === target ? target : join(links ? followed(parent, links) : real(parent), basename(target));
   }
 }
 

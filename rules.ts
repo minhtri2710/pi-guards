@@ -8,7 +8,7 @@ import { readPaths, writtenPath } from "@minhtri2710/pi-durable-shared/tool-path
 import { carriesCredential } from "./calibration.ts";
 import { callOf, everyTool, mcpServerOf } from "./calls.ts";
 import { GIT_VALUED, codeRunner, downloadFiles, gitCall, gitKeeps, gitWrites, readFiles, runnerTails, writtenBy } from "./risk-programs.ts";
-import { CONFIG_FILE, FILE_CHANGERS, type Cwd, type Run, changesRules, grantingFiles, isRulesFile, moved, normalized, places, real, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
+import { CONFIG_FILE, FILE_CHANGERS, type Cwd, type Run, changesRules, grantingFiles, isRulesFile, moved, normalized, places, real, remembering, rulesFiles, sensitive, withinFolded, writeRisks, writesInside } from "./risk-paths.ts";
 import { ALWAYS_ASK, GRANTS, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, METADATA_REASON, SENSITIVE_READ, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE } from "./risk-reasons.ts";
 import { ASSIGNMENT, FOLDS, LITERAL, XARGS_INPUT, baseName, computed, foldCase, peel, programName, start, stdinFrom, subscripted, unredirected } from "./risk-shell.ts";
 import { commandKeys, runsOf } from "./risk.ts";
@@ -157,7 +157,8 @@ export const mcpRules = (rules: PermissionRules, tool: string, { server: name, f
  * The kind of allow rule that can settle this call alone, and what to suggest for it: the program with its subcommand or
  * the one file, else the exact command, whichever clears the call, as `rulingOn` says. Empty when one does but the call may carry a credential, undefined when none does.
  */
-export function suggestRule(rules: PermissionRules, tool: string, args: unknown, cwd: string | undefined, reason: string): { kind: Kind; content: string } | undefined {
+export const suggestRule = (...call: Parameters<typeof suggested>) => remembering(() => suggested(...call));
+function suggested(rules: PermissionRules, tool: string, args: unknown, cwd: string | undefined, reason: string): { kind: Kind; content: string } | undefined {
   const clears = (kind: Kind, content: string) => { const rule = ruleOf(kind, content); return typeof rule !== "string" && rulingOn({ ...rules, allow: [...rules.allow, rule] }, tool, args, cwd, reason)?.kind === "allow"; };
   const kind = ([["bash", "*"], ["edit", "//**"], ["read", "//**"]] as const).find(([kind, all]) => clears(kind, all))?.[0], call = callOf(tool, args, cwd);
   if (!kind || !call) return undefined;
@@ -471,7 +472,8 @@ function steered(run: Run, runs: readonly Run[]): boolean {
  * What the rules say of a call, flagged (for `reason`) or not: deny before ask before allow, and undefined when none
  * matches. Deny and ask hold when any command or file of the call matches; allow only when all that is flagged does.
  */
-export function rulingOn(rules: PermissionRules, tool: string, args: unknown, cwd: string | undefined, reason?: string): Ruling | undefined {
+export const rulingOn = (...call: Parameters<typeof ruled>) => remembering(() => ruled(...call));
+function ruled(rules: PermissionRules, tool: string, args: unknown, cwd: string | undefined, reason?: string): Ruling | undefined {
   const call = callOf(tool, args, cwd);
   if (!call) return undefined;
   const { deny, ask, doubts } = rules, texts = call.shell?.texts ?? [];
