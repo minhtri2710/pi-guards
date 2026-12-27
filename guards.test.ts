@@ -4608,3 +4608,35 @@ test("ANSI-C quoted text is read as the shell reads it, in any word and inside a
   for (const command of [String.raw`cat $'.env\0'x`, String.raw`cat $'.env\0x'`, String.raw`cat $'a\cb'`, String.raw`cat $'a\C-b'`, String.raw`cat $'\x{2e}env'`, String.raw`cat $'\Uffffffff'`]) assert.deepEqual(reasonsOf(command), ["command too complex to check"], command);
   silent([String.raw`echo $'a\tb'`, String.raw`printf $'%s\n' x`, String.raw`git commit -m $'it\'s\n\nfine'`, String.raw`grep $'\t\d\|x' a.txt`, String.raw`while IFS= read -r -d $'\0' f; do echo "$f"; done`, "echo \"${x%$'\\n'}\" ${x//$'\\0'/}", String.raw`echo $'\xc3\xa9\e[0m'`, String.raw`echo $'\x3e' x`]);
 });
+
+test("a substitution in single quotes runs where the shell computes: arithmetic and array subscripts", () => {
+  const sudo = "sudo ls";
+  sameAsPlain([
+    "echo $(( 1 || '$(sudo ls)' ))", "echo $[ 1 || '$(sudo ls)' ]", "(( 1 || '$(sudo ls)' ))", "for (( i='$(sudo ls)'; i<1; i++ )); do :; done",
+    "echo $(( '`sudo ls`' ))", "echo $(( '${x:-$(sudo ls)}' ))", "echo $(( '$(echo 'a' $(sudo ls))' ))",
+    "a['$(sudo ls)']=1", "a=(['$(sudo ls)']=1)", "echo ${a['$(sudo ls)']}", "echo ${#a['$(sudo ls)']}", "echo ${x:'$(sudo ls)'}", "[[ -v a['$(sudo ls)'] ]]", "unset a['$(sudo ls)']",
+    // Whether the quotes hide the brackets differs, so what follows is not known.
+    "echo $(( '))' )); sudo ls ''", "echo $(( 1 ' )); sudo ls; : $(( ' ))", "echo $[ ']' ]; sudo ls ''",
+  ].map((command) => [command, sudo] as const));
+  // Nested ones are read once, not twice a level.
+  const from = performance.now();
+  for (const [open, end] of [["${a['$(( '", "' ))']}"], ["$(( '$(echo ", ")' ))"], ["$[ '", "' ]"]]) reasonsOf("echo " + open.repeat(40) + end.repeat(40));
+  assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
+  silent(["echo $(( 1 + 2 * (3 - 1) ))", "(( i++ ))", "echo $(( 16#'ff' ))", "(( m['a b']++ ))", "for (( i=0; i<3; i++ )); do echo $i; done", "echo ${a['key']} ${x:-'$(sudo ls)'}", "echo '$(sudo ls)'", "echo $(( '$(date +%s)' - 1 ))"]);
+});
+
+test("a bracket that an expansion opens or closes inside a [[ =~ ]] group hides no command", () => {
+  sameAsPlain([
+    "( [[ a =~ (${x:-)} ]] | sudo ls )", "[[ a =~ (${x:-)} ]] && (sudo ls)", "[[ a =~ (${x:-(}) ]] # ) ]]; sudo ls", "[[ a =~ ($(sudo ls)) ]]", "[[ a =~ (a|b) ]] && sudo ls",
+  ].map((command) => [command, "sudo ls"] as const));
+  silent(["[[ a =~ (a|b) ]] && echo ok", "[[ $x =~ (${p}|(b c)) ]] && echo ok", "[[ $x =~ (${p:-(a)}) ]]"]);
+});
+
+test("a deny rule reaches what these spellings run", async () => {
+  const { loadRules, rulingOn } = await import("./rules.ts"), root = await mkdtemp(join(tmpdir(), "guards-spelled-"));
+  try {
+    await writeFile(join(root, "pi-guards.json"), JSON.stringify({ permissions: { deny: ["Bash(sudo *)", "Bash(git push --force)", "Read(.env)"] } }));
+    const rules = loadRules(root, root);
+    for (const command of ["echo ${x:-$'\\''}; sudo ls # '}", "echo $(( 1 || '$(sudo ls)' ))", "echo ${a['$(sudo ls)']}", "a['$(sudo ls)']=1", "( [[ a =~ (${x:-)} ]] | sudo ls )", "echo $(( '))' )); sudo ls ''", String.raw`$'\x73udo' ls`, String.raw`git push --$'\x66'orce`, String.raw`cat $'\x2e'env`]) assert.equal(rulingOn(rules, "bash", { command }, root)?.kind, "deny", command);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

@@ -141,6 +141,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   const pattern = () => { const open = cases.at(-1); return open?.depth === depth && open.from !== undefined ? open : undefined; };
   // The command around a `name=(...)` being read, whose elements are data, and the open parentheses of a `[[ x =~ (a|b) ]]`.
   let array: { words: string[]; word: string } | undefined, regex = 0;
+  // How deep in the array index of the word so far, `a[...]`, the text is.
+  let index = 0;
   const atStart = () => words.every((item) => KEYWORDS.has(item));
   const grouped = () => groups.some((group) => group.reads);
   // Closes the innermost group that ends with `end`, and what was left open in it.
@@ -180,7 +182,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       quoted = false;
     }
     if (word !== undefined) { words.push(literal && REDIRECT.test(word) ? LITERAL + word : word); whole?.push(words.at(-1)!); }
-    word = undefined; literal = false;
+    word = undefined; literal = false; index = 0;
   };
   const endCommand = (nextPiped = false, joined = false) => {
     endWord();
@@ -276,6 +278,9 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   const braced = (start: number, inQuotes: boolean): number => {
     add("${");
     let j = start + 2, end: number;
+    // Where an index opens, and how deep in it `j` is; the offset of `${x:1}` is computed to the end, as an index is.
+    const head = /^[#!]?\w+(\[|:(?![-=?+]))?/.exec(s.slice(j, j + 200)), open = head?.[1] === "[" ? j + head[0].length - 1 : -1;
+    let index = head?.[1] === ":" ? Infinity : 0;
     for (; j < s.length; j++) {
       const d = s[j];
       if (d === "}") { add(d); return j; }
@@ -284,13 +289,18 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       else if (d === "'" && !inQuotes) {
         const close = s.indexOf("'", j + 1);
         if (close < 0) { closed = false; add(s.slice(j + 1)); return s.length; }
+        if (index) computedQuote(j + 1, close);
         add(s.slice(j + 1, close)); j = close;
       }
       else if (d === "$" && s[j + 1] === "'" && !inQuotes) j = ansi(j + 2, false);
       else if (d === "$" && (end = dollar(j, inQuotes)) >= 0) j = end;
       else if (s.startsWith("$(", j)) { j = paren(s, j + 2); add(SUBSTITUTED); }
       else if (d === "`") { j = tick(s, j + 1, inQuotes); add(SUBSTITUTED); }
-      else add(d);
+      else {
+        if (d === "[" && (index || j === open)) index++;
+        else if (d === "]" && index && !--index && /^:(?![-=?+])/.test(s.slice(j + 1, j + 3))) index = Infinity;
+        add(d);
+      }
     }
     closed = false;
     return j;
@@ -306,9 +316,9 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     for (let j = from, end = -1; j < s.length; j++) {
       const d = s[j];
       if (d === "\\") j++;
-      else if (d === "'") { const quote = s.indexOf("'", j + 1); if (quote < 0) break; j = quote; }
+      else if (d === "'") { const quote = s.indexOf("'", j + 1); if (quote < 0) break; computedQuote(j + 1, quote, kind + close); j = quote; }
       else if (d === '"') { j = dquote(j + 1); if (j >= s.length) break; }
-      else if (d === "$" && (end = dollar(j, false)) >= 0) j = end;
+      else if (d === "$" && (end = dollar(j, true)) >= 0) j = end;
       else if (s.startsWith("$(", j)) j = paren(s, j + 2);
       else if (d === "`") j = tick(s, j + 1, false);
       else if (d === kind) level++;
@@ -350,6 +360,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       if (c === "\n" && !pending.length) { endWord(); continue; }
       if (/[;|&(\n]/.test(c) || (/[<>]/.test(c) && s[i + 1] !== "(")) { closed = false; words = [...array.words, array.word, ...words]; array = undefined; }
     } else if (c === "(" && word !== undefined && !quoted && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/.test(word)) { array = { words, word: `${word}()` }; words = []; word = undefined; plain = false; continue; }
+    if (c === "[" && (index || (!quoted && (word === undefined ? array : /^[A-Za-z_]\w*$/.test(word))))) index++;
+    else if (c === "]" && index) index--;
     if (c === "[" && !unread && !quoted && (word === undefined ? array : /^[A-Za-z_]\w*$/.test(word)) && !pattern()) {
       INDEX.lastIndex = i;
       unread = !INDEX.test(s) && (!!array || assignable(words));
@@ -368,7 +380,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       quoting();
       const end = s.indexOf("'", i + 1);
       if (end < 0) { closed = false; word = `${word ?? ""}${s.slice(i + 1)}`; i = s.length; }
-      else { word = `${word ?? ""}${s.slice(i + 1, end)}`; i = end; }
+      else { if (index) computedQuote(i + 1, end); word = `${word ?? ""}${s.slice(i + 1, end)}`; i = end; }
     } else if (c === "$" && s[i + 1] === "'") {
       quoting();
       i = ansi(i + 2);
@@ -377,7 +389,11 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       quoting();
       word ??= "";
       i = dquote(i + 1);
-    } else if (c === "$" && (at = dollar(i, false)) >= 0) i = at;
+    } else if (c === "$" && (at = dollar(i, false)) >= 0) {
+      // Whether a bracket inside `${...}` counts for the regex group around it differs between shells.
+      if (regex && s[i + 1] === "{") { let level = 0; for (const d of s.slice(i, at)) if (d === "(") level++; else if (d === ")" && --level < 0) break; if (level) unsure(); }
+      i = at;
+    }
     // A `((` where a command starts is an arithmetic command, `for ((;;))` a loop's.
     else if (c === "(" && s[i + 1] === "(" && word === undefined && (atStart() || (words.length === 1 && words[0] === "for")) && (at = arithmetic(i + 2, "(")) >= 0) { word = "(("; i = at; endWord(); complete = true; }
     else if ((c === "$" || c === "<" || c === ">") && s[i + 1] === "(") {
