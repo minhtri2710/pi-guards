@@ -20,6 +20,8 @@ export const VARIABLE_RUNS_CODE = "setting a variable that runs code";
 export const TEXT_INTO_SHELL = "piping text into a shell";
 export const HIDDEN_IN_EXPANSION = "command hidden in an expansion";
 export const TOO_COMPLEX = "command too complex to check";
+/** Some of the folders a command may run in were left out, so what it does there may have any other reason. */
+export const MANY_FOLDERS = "running in too many folders to check";
 export const MAY_DEPLOY = "may deploy or publish";
 /** What bash runs behind such an assignment is not known here, a secret read included. */
 export const UNREAD_INDEX = "command behind an array index that cannot be read";
@@ -43,6 +45,7 @@ export const HARD_REASONS: ReadonlySet<string> = new Set([
   TEXT_INTO_SHELL,
   HIDDEN_IN_EXPANSION,
   TOO_COMPLEX,
+  MANY_FOLDERS,
   UNREAD_INDEX,
   METADATA_REASON,
   SYSTEM_FILE,
@@ -53,7 +56,7 @@ export const HARD_REASONS: ReadonlySet<string> = new Set([
 export const ALWAYS_ASK: ReadonlySet<string> = new Set([PRIVILEGE, DISK_SYSTEM, SYSTEM_FILE, DOWNLOAD_INTO_SHELL, SECRET_UPLOAD]);
 
 /** Reasons only a person answers, whatever other reason the call has: no model sees the call. */
-export const PERSON_ONLY: ReadonlySet<string> = new Set([MCP_REASON, SENSITIVE_READ, UNREAD_INDEX, GRANTS]);
+export const PERSON_ONLY: ReadonlySet<string> = new Set([MCP_REASON, SENSITIVE_READ, UNREAD_INDEX, MANY_FOLDERS, GRANTS]);
 /** Reasons the decision model may not clear, whatever other reason the call has: the judge reads what the user asked for. The guard could not read what runs for the last four, so they may hide any of the others. */
 export const JUDGE_ONLY: ReadonlySet<string> = new Set([PUSH, PUBLISH, MAY_DEPLOY, METADATA_REASON, ...ALWAYS_ASK, HIDDEN_IN_EXPANSION, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE]);
 

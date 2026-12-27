@@ -4703,7 +4703,7 @@ test("many cd commands cost no more than their length", () => {
   }
   for (const [name, form] of forms) {
     const command = text(form, (made) => made.length < 10_000), from = performance.now();
-    assert.ok(reasonsOf(command, "/w").includes("command too complex to check"), name);
+    assert.ok(reasonsOf(command, "/w").includes("running in too many folders to check"), name);
     assert.ok(most() <= MAX_FOLDERS + 2, name);
     assert.ok(performance.now() - from < 30_000, `${name} took ${performance.now() - from} ms`);
   }
@@ -4717,7 +4717,7 @@ test("past the folders kept a command asks, and what it names is still found", a
   assert.ok(check.runs.every((run) => run.cwd.length <= MAX_FOLDERS + 2), "no limit on the folders");
   for (const cd of [back, down, sub]) {
     assert.ok(reasonsOf(cd + "rm -rf x", "/w").includes("recursive or forced rm"));
-    assert.ok(reasonsOf(cd + "rm notes.txt", "/w").includes("command too complex to check"));
+    assert.ok(reasonsOf(cd + "rm notes.txt", "/w").includes("running in too many folders to check"));
     assert.ok(reasonsOf(cd + "echo x > .git/config", "/w").includes("changing VCS metadata or agent config"));
   }
   // A folder entered before or after them is not forgotten, at whichever cd the limit is reached.
@@ -4804,4 +4804,36 @@ test("ANSI-C quotes are read as bash 3.2, later bash and zsh each do", async () 
       assert.equal((await worker("bash", { command })).ran, false);
     }
   });
+});
+
+test("a command that may run in too many folders is a person's to answer, and only its exact text is allowed for the session", async () => {
+  const many = Array.from({ length: 9 }, (_, i) => `(cd d${i} && ls)\n`).join("");
+  const offered: string[][] = [];
+  let answer = "";
+  const ui = { select: async (_title: string, options: string[]) => { offered.push(options); return answer || options.find((option) => /^Allow .*for this session/.test(option)); }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  for (const [first, then] of [["git push", "git push --force"], ["git reset", "git reset --hard"], ["rm notes.txt", "cd ..; rm -rf x"], ["cat notes", "cat .env"]]) {
+    const main = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
+    answer = "";
+    assert.equal(await main.call(many + first), undefined);
+    assert.ok(offered.at(-1)!.includes("Allow this exact command for this session"), first);
+    assert.ok(!offered.at(-1)!.some((option) => option.includes("any arguments")), first);
+    answer = "Deny once";
+    assert.equal(await main.call(many + first), undefined, "the same text runs again");
+    assert.match((await main.call(many + then)).reason, /did not allow/, then);
+  }
+  // The folder of the last command is not among those kept.
+  const dropped = ["cd .aws", "(cd ~ && ls)", "(cd hooks && ls)", "(cd .. && ls)", "(cd agent && ls)", "cd .pi", "cd k3", "(cd k1 && ls)", "cat config"].join("\n");
+  await withRules({ user: { allow: ["Bash(*)", "Read(//**)", "Edit(//**)"] } }, async ({ main, worker, judged, prompts }) => {
+    for (const command of [dropped, many + "git push --force", many + "ls"]) {
+      assert.match((await main("bash", { command }, false))?.reason ?? "", /without a UI/, command);
+      prompts.length = 0;
+      assert.equal((await main("bash", { command }, true))?.block, true);
+      assert.ok(!prompts[0].some((option) => /Always allow|any arguments/.test(option)));
+      const { ran, parked } = await worker("bash", { command });
+      assert.ok(!ran && parked, command);
+    }
+    assert.deepEqual(judged, [], "a model was asked");
+  });
+  await withRules({ user: { deny: ["Read(/nowhere)"] } }, async ({ main }) => { assert.match((await main("bash", { command: many + "cat x" }, false))?.reason ?? "", /deny and ask rules cannot be checked/); });
+  silent([Array.from({ length: 5 }, (_, i) => `cd d${i} && ls && cd ..`).join("\n")]);
 });
