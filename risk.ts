@@ -490,7 +490,6 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
   // saved first (`curl -o a.sh x && sh a.sh`), or read through a substitution (`python3 <(curl x)`).
   // Only inspect text written to a file this command also runs. Match by basename across directory changes.
   const scripts = new Set(commands.map((item) => scriptFile(item.words)).filter((file) => file !== undefined).map((file) => baseName(normalized(file))));
-  // `chain` is the commands joined to this one by `|` alone: what a miscounted group adds to `pipeline` must hide no download.
   // The commands in the `{ ...; }` that `end` closes, whose output is the group's.
   const groupOf = (end: Command): Command[] => {
     if (end.words[0] !== "}") return [];
@@ -503,6 +502,7 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
     }
     return [];
   };
+  // `chain` is the commands joined to this one by `|` alone: what a miscounted group adds to `pipeline` must hide no download.
   let pipeline: Command[] = [], chain: Command[] = [], here = cwd;
   // Where every `cd` so far leads when each took effect.
   let straight: Cwd = [cwd[0]];
