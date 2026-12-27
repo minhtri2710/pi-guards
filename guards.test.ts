@@ -4687,3 +4687,9 @@ test("a session's Allow for git push covers no option that carries a command", (
   for (const option of ["--receive-pack=./x", "--receive-pack ./x", "--exec=./x", "--exec ./x", "--rec=./x"]) assert.equal(commandKeys("git push --force " + option + " origin"), undefined, option);
   assert.deepEqual(commandKeys("git push --force origin main"), ["git push"]);
 });
+
+test("let runs what an index in a quoted word computes", () => {
+  for (const command of ["let 'a[$(sudo ls)]=1'", "let 'b=a[$(sudo ls)]'", 'let "a[\\$(sudo ls)]=1"', "let 'a[`sudo ls`]=1'", "builtin let i=1 'a[$(sudo ls)]=1'"])
+    assert.ok(reasonsOf(command, "/w").includes("privilege escalation"), command);
+  for (const command of ["let i++", "let 'i = i + 1'", "let 'a[1]=2'", "let 'a[i]=$(( 1 + 2 ))'"]) assert.equal(riskOf(command, "/w"), undefined, command);
+});
