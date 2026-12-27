@@ -4823,6 +4823,13 @@ test("a command that may run in too many folders is a person's to answer, and on
   }
   // The folder of the last command is not among those kept.
   const dropped = ["cd .aws", "(cd ~ && ls)", "(cd hooks && ls)", "(cd .. && ls)", "(cd agent && ls)", "cd .pi", "cd k3", "(cd k1 && ls)", "cat config"].join("\n");
+  // Every folder exists here, so that nothing but the reason keeps an allow rule from clearing the call.
+  await withRules({ user: { allow: ["Bash(*)"] } }, async ({ main, project }) => {
+    for (let i = 0; i < 7; i++) await symlink(".", join(project, "l" + i));
+    const cds = (count: number) => Array.from({ length: count }, (_, i) => "cd l" + i).join("; ");
+    assert.equal(await main("bash", { command: cds(5) + "; rm -rf l0/x" }), undefined);
+    assert.match((await main("bash", { command: "rm -rf x; " + cds(7) }))?.reason ?? "", /too many folders/);
+  });
   await withRules({ user: { allow: ["Bash(*)", "Read(//**)", "Edit(//**)"] } }, async ({ main, worker, judged, prompts }) => {
     for (const command of [dropped, many + "git push --force", many + "ls"]) {
       assert.match((await main("bash", { command }, false))?.reason ?? "", /without a UI/, command);
