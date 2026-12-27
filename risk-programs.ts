@@ -21,6 +21,8 @@ export const hostMountPattern = (home = homeSource()) =>
   risky(
     String.raw`^(?:docker|podman)<opts>\s+(?:container\s+)?(?:run|create)\b.*(?:\s(?:-v\s*=?\s*|--volume(?:\s+|=))(?:/var/run/docker\.sock|/etc|${home})(?::|/|\s|$)|\s--mount(?:\s+|=)\S*(?:source|src)=(?:/var/run/docker\.sock|/etc|${home})(?:,|/|\s|$)|\s--(?:pid|net|network)(?:\s+|=)host(?=\s|$)|\s--cap-add(?:\s+|=)(?:CAP_)?(?:SYS_ADMIN|ALL)\b)`,
     "i");
+/** A container option with the paths it names folded, and macOS's `/private` left out, so that `//etc` and `/private/etc` read as `/etc`. */
+export const foldMounts = (arg: string) => arg.replace(/(^(?:-v)?|[=,])(\/[^:,]*)/g, (_, before: string, path: string) => before + posix.normalize(path).replace(/^\/private(?=\/(?:etc|var)(?:\/|$))/i, ""));
 /** Tested on one simple command, from its program on. git, rm and the programs below have their own checks. */
 export const RISKY: readonly [RegExp, string][] = [
   [/^(?:sudo|sudoedit|doas|pkexec|su|run0)\b/, PRIVILEGE],

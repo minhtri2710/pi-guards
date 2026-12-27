@@ -4647,6 +4647,15 @@ test("rsync's -h and -P take no value, so the files behind them count", () => {
   silent(["rsync -avhP src/ dst/", "rsync -aP --exclude node_modules src/ dst/"]);
 });
 
+test("a container's mount source is read as the path it is", () => {
+  const mount = (source: string) => "docker run -v " + source + ":/h alpine ls", root = mount("/"), etc = mount("/etc"), socket = mount("/var/run/docker.sock");
+  sameAsPlain([
+    ...["//", "/.", "/./", "/etc/.."].map((source) => [mount(source), root] as const), ...["//etc", "/./etc", "/private/etc", "//private//etc/ssl"].map((source) => [mount(source), etc] as const),
+    [mount("/private/var/run/docker.sock"), socket], ["docker run --mount type=bind,source=//etc,target=/h alpine ls", etc], ["docker run --volume=/private/etc:/h alpine ls", etc], ["podman run -v//etc:/h alpine ls", etc],
+  ]);
+  silent([mount("./src"), mount("/work//src"), mount("/private/tmp/x"), 'docker run -v "$PWD:/w" alpine ls']);
+});
+
 test("a secret file under a new name counts for every copying program, and through a glob that can name it", () => {
   const cp = "cp .env x", cat = "cat .env";
   sameAsPlain([

@@ -22,6 +22,7 @@ import {
   exportsEnv,
   fetches,
   fetchesRemote,
+  foldMounts,
   gitCall,
   gitShellValues,
   hostMountPattern,
@@ -295,7 +296,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   }
   if (/^(?:psql|mysql|mariadb|sqlite3|redis-cli)$/.test(name) && heredocs.some((body) => DELETING_STDIN.test(body))) reasons.push("deleting data");
   if (/^mongo(?:sh)?$/.test(name) && [...args, ...heredocs].some((body) => /\.\s*(?:dropDatabase|drop|deleteMany)\s*\(/.test(body))) reasons.push("deleting data");
-  const line = [name, ...args].join(" ");
+  const line = [name, ...(/^(?:docker|podman)$/.test(name) ? args.map(foldMounts) : args)].join(" ");
   const hit = RISKY.find(([pattern]) => pattern.test(line))?.[1] ?? (hostMountPattern().test(line) ? PRIVILEGE : undefined);
   if (hit) reasons.push(hit);
   if
