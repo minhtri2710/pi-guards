@@ -608,13 +608,14 @@ function walked(command: string, directory?: string): { reasons: string[]; targe
     reasons = [...reasons, ...risks(command, cwd).filter((reason) => !before.has(reason))];
   };
   const readings = () => {
+    const keeping = (kept: typeof naming.kept) => { naming.kept = kept; try { read(); } finally { naming.kept = ""; } };
+    // As zsh reads $'...', then bash 3.2, then bash since 4.2, which differs from both only where the text has both kinds of escape.
     read();
-    if (!naming.escaped) return;
-    naming.kept = true;
-    try { read(); } finally { naming.kept = false; }
+    if (naming.unknown || naming.unicode) keeping("all");
+    if (naming.unknown && naming.unicode) keeping("unknown");
   };
   naming.cased = false;
-  naming.escaped = false;
+  naming.unknown = naming.unicode = false;
   naming.asWritten = true;
   try { readings(); } finally { naming.asWritten = false; }
   if (naming.cased) readings();

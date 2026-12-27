@@ -229,8 +229,9 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       if (s[j] !== "\\") { const char = String.fromCodePoint(s.codePointAt(j)!); parts.push(Buffer.from(char)); j += char.length - 1; continue; }
       const c = s[++j] ?? "";
       if (!/[0-7xc'"?\\]/.test(c) && !Object.hasOwn(ANSI, c)) {
-        naming.escaped = true;
-        if (naming.kept) { if (/[CM]/.test(c)) complex = true; parts.push(Buffer.from("\\" + c)); continue; }
+        const unicode = /[uU]/.test(c);
+        naming[unicode ? "unicode" : "unknown"] = true;
+        if (naming.kept === "all" || (naming.kept && !unicode)) { if (/[CM]/.test(c)) complex = true; parts.push(Buffer.from("\\" + c)); continue; }
       }
       const digits = (/[0-7]/.test(c) ? /[0-7]{1,3}/y : c === "x" ? /[\da-f]{1,2}/iy : c === "u" ? /[\da-f]{1,4}/iy : c === "U" ? /[\da-f]{1,8}/iy : undefined);
       if (digits) {
@@ -561,9 +562,9 @@ export const foldCase = (text: string) => FOLDS ? text.toUpperCase().toLowerCase
 const SHELL_ONLY: ReadonlySet<string> = new Set(["cd", "chdir", "pushd", "popd", "eval", "exec", "builtin", "source", "trap", "set", "export", "declare", "typeset", "local", "readonly"]);
 /**
  * How `programName` reads: `asWritten` keeps the case, and `cased` then tells that folding would have changed a name. How `lex` reads $'...':
- * `kept` leaves the backslash of an escape some shells do not know, and `escaped` tells that there was one.
+ * `kept` says which escapes keep their backslash, those no shell knows or `\\u` too, and `unknown` and `unicode` tell that there were such.
  */
-export const naming = { asWritten: false, cased: false, kept: false, escaped: false };
+export const naming = { asWritten: false, cased: false, kept: "" as "" | "unknown" | "all", unknown: false, unicode: false };
 /** The program `word` runs, by the name the guards know it by. */
 export const programName = (word: string) => {
   const name = baseName(word), folded = foldCase(name);
