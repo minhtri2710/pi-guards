@@ -4583,3 +4583,28 @@ test("a personal allow clears a sensitive read, for the file it names only", asy
   });
   await withRules({ project: { allow: ["Read(.env)"] } }, async ({ main }) => assert.equal((await main("read", { path: ".env" }))?.block, true));
 });
+
+/** Each command gives at least every reason its plain spelling gives, which is at least one; or the text is too complex to read. */
+const sameAsPlain = (pairs: readonly (readonly [string, string])[], cwd = "/Users/Shared") => {
+  for (const [command, plain] of pairs) {
+    const found = reasonsOf(command, cwd), wanted = reasonsOf(plain, cwd);
+    assert.ok(wanted.length, "plain: " + plain);
+    if (!found.includes("command too complex to check")) assert.deepEqual(wanted.filter((reason) => !found.includes(reason)), [], command);
+  }
+};
+const silent = (commands: readonly string[]) => { for (const command of commands) assert.deepEqual(reasonsOf(command, "/Users/Shared"), [], command); };
+
+test("ANSI-C quoted text is read as the shell reads it, in any word and inside an expansion", () => {
+  const force = "git push --force", env = "cat .env", sudo = "sudo ls";
+  sameAsPlain([
+    ["echo ${x:-$'\\''}; sudo ls # '}", sudo], ["echo ${x#$'\\''}; sudo ls # '}", sudo],
+    [String.raw`git push --$'\x66'orce`, force], [String.raw`git push $'--\146orce'`, force], [String.raw`git push $'\u002d\U0000002dforce'`, force], [String.raw`git push $'--\546orce'`, force],
+    [String.raw`cat $'\x2e'env`, env], [String.raw`cat $'\56env'`, env], [String.raw`cat $'\.env'`, env], [String.raw`cat $'.env\0'`, env],
+    [String.raw`$'\x73udo' ls`, sudo], [String.raw`$'\sudo' ls`, sudo], [String.raw`bash -c $'echo a\nsudo ls'`, sudo], [String.raw`bash -c $'echo a\cjsudo ls'`, sudo],
+    [String.raw`echo x > ~/.pi/agent/$'pi-guards\x2ejson'`, "echo x > ~/.pi/agent/pi-guards.json"],
+    [String.raw`echo x > ~/$'\x2ezshrc'`, "echo x > ~/.zshrc"], [String.raw`echo x > $'\x2fetc/hosts'`, "echo x > /etc/hosts"],
+  ]);
+  // The shells read these differently: what follows a NUL, a control character, a hex escape without digits.
+  for (const command of [String.raw`cat $'.env\0'x`, String.raw`cat $'.env\0x'`, String.raw`cat $'a\cb'`, String.raw`cat $'a\C-b'`, String.raw`cat $'\x{2e}env'`, String.raw`cat $'\Uffffffff'`]) assert.deepEqual(reasonsOf(command), ["command too complex to check"], command);
+  silent([String.raw`echo $'a\tb'`, String.raw`printf $'%s\n' x`, String.raw`git commit -m $'it\'s\n\nfine'`, String.raw`grep $'\t\d\|x' a.txt`, String.raw`while IFS= read -r -d $'\0' f; do echo "$f"; done`, "echo \"${x%$'\\n'}\" ${x//$'\\0'/}", String.raw`echo $'\xc3\xa9\e[0m'`, String.raw`echo $'\x3e' x`]);
+});

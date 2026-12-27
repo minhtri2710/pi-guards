@@ -104,6 +104,9 @@ function assignable(words: readonly string[]): boolean {
   return !rest.length || KEYWORDS.has(rest.at(-1)!);
 }
 
+/** What an escape of one letter in $'...' stands for; any other character stands for itself. */
+const ANSI: Readonly<Record<string, string>> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+
 /**
  * Splits shell text into simple commands, at `; & | ( )`, newlines, `$(...)`, `<(...)` and backticks. Quotes and heredoc
  * bodies become words or bodies of their command, never commands; substitutions inside double quotes and unquoted
@@ -213,6 +216,49 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     return end;
   };
   const add = (text: string) => { word = `${word ?? ""}${text}`; };
+  // The body of a $'...' string from `start`, after its opening quote, into `word`, decoded; the index of the closing quote. An escape no shell
+  // knows loses its backslash, as in zsh; bash keeps it, which names nothing. `more`: text glued to the quote belongs to the same word.
+  const ansi = (start: number, more = true): number => {
+    const parts: Buffer[] = [];
+    let j = start, nul = false;
+    for (; j < s.length && s[j] !== "'"; j++) {
+      // bash ends the string at a NUL, zsh keeps it and the system ends the word there.
+      if (nul) complex = true;
+      if (s[j] !== "\\") { const char = String.fromCodePoint(s.codePointAt(j)!); parts.push(Buffer.from(char)); j += char.length - 1; continue; }
+      const c = s[++j] ?? "";
+      const digits = (/[0-7]/.test(c) ? /[0-7]{1,3}/y : c === "x" ? /[\da-f]{1,2}/iy : c === "u" ? /[\da-f]{1,4}/iy : c === "U" ? /[\da-f]{1,8}/iy : undefined);
+      if (digits) {
+        digits.lastIndex = /\d/.test(c) ? j : j + 1;
+        const found = digits.exec(s)?.[0], code = parseInt(found ?? "", /\d/.test(c) ? 8 : 16);
+        // Without digits, or past Unicode, each shell makes something else of it.
+        if (found === undefined || code > 0x10ffff) { complex = true; parts.push(Buffer.from(c)); continue; }
+        parts.push(/[uU]/.test(c) ? Buffer.from(String.fromCodePoint(code)) : Buffer.from([code & 255]));
+        nul = (/[uU]/.test(c) ? code : code & 255) === 0;
+        j = digits.lastIndex - 1;
+      } else {
+        // Control and meta characters are written another way in each shell.
+        if (/[cCM]/.test(c)) complex = true;
+        parts.push(Buffer.from(Object.hasOwn(ANSI, c) ? ANSI[c] : c));
+      }
+    }
+    if (j >= s.length) closed = false;
+    if (nul && more && !/^(?:[\s;&|()<>]|$)/.test(s[j + 1] ?? "")) complex = true;
+    add(Buffer.concat(parts).toString().replaceAll("\0", ""));
+    return j;
+  };
+  // Where the text ends differs between shells: it asks, and each word is checked as a command's start.
+  const unsure = () => { complex = true; closed = false; };
+  // The single-quoted text in [from, to) where the shell computes, in arithmetic or an array index: its substitutions run all the same. Shells
+  // differ on whether the quotes hide a bracket in `ends`, or the end of a substitution. Read alone, so that nested ones are read once.
+  const computedQuote = (from: number, to: number, ends = "") => {
+    const text = s.slice(from, to);
+    for (let j = 0; j < text.length; j++) {
+      if (text.startsWith("$(", j)) j = paren(text, j + 2);
+      else if (text[j] === "`") j = tick(text, j + 1, false);
+      else if (ends.includes(text[j])) unsure();
+    }
+    if (!closed) complex = true;
+  };
   // The body of a double-quoted string from `start`, after its opening quote, into `word`; the index of the closing quote.
   const dquote = (start: number): number => {
     let j = start, end: number;
@@ -240,6 +286,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
         if (close < 0) { closed = false; add(s.slice(j + 1)); return s.length; }
         add(s.slice(j + 1, close)); j = close;
       }
+      else if (d === "$" && s[j + 1] === "'" && !inQuotes) j = ansi(j + 2, false);
       else if (d === "$" && (end = dollar(j, inQuotes)) >= 0) j = end;
       else if (s.startsWith("$(", j)) { j = paren(s, j + 2); add(SUBSTITUTED); }
       else if (d === "`") { j = tick(s, j + 1, inQuotes); add(SUBSTITUTED); }
@@ -324,13 +371,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       else { word = `${word ?? ""}${s.slice(i + 1, end)}`; i = end; }
     } else if (c === "$" && s[i + 1] === "'") {
       quoting();
-      // ANSI-C quoting: an escape may spell any text, so a body with one keeps a `$` and counts as an expansion.
-      let end = i + 2;
-      while (end < s.length && s[end] !== "'") end += s[end] === "\\" ? 2 : 1;
-      if (end >= s.length) closed = false;
-      const body = s.slice(i + 2, end);
-      word = `${word ?? ""}${body.includes("\\") ? `$${body}` : body}`;
-      i = end;
+      i = ansi(i + 2);
     } else if (c === "$" && s[i + 1] === '"') continue;
     else if (c === '"') {
       quoting();

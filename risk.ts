@@ -117,8 +117,6 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
       return [letters];
     })
     .join("");
-  // An ANSI-C quoted flag (`$'--\x68ard'`) may spell any flag.
-  if (/^(?:reset|clean|checkout|switch|push)$/.test(sub) && has(/^\$-/)) return ["history-changing git command"];
   const forced = flags.includes("f") || named("--force");
   // Expiring the reflog or pruning now drops the commits a reset or rebase would otherwise leave recoverable.
   if ((sub === "reflog" && /^(?:expire|delete)$/.test(rest[0] ?? "")) || (sub === "gc" && has(/^--prune=(?:now|all)$/))) return ["history-changing git command"];
