@@ -4766,3 +4766,13 @@ test("an escape in ANSI-C quotes that shells read differently is read both ways"
     }
   });
 });
+
+test("a substitution in ANSI-C quotes runs where the shell computes", () => {
+  for (const command of ["echo ${x:$'$(sudo ls)'}", "echo ${x:$'\\'$(sudo ls)'}", "echo ${x:$'\\x24(sudo ls)'}", "echo ${a[$'\\44(sudo ls)']}", String.raw`echo $(( $'\x24(sudo ls)' ))`, String.raw`echo $(( $'\'$(sudo ls)' ))`,
+    String.raw`echo $(( $'\' + $(sudo ls) ))`, String.raw`echo $[ $'\x60sudo ls\x60' ]`, String.raw`(( $'\x24(sudo ls)' ))`, "a[$'$(sudo ls)']=1", "read a[$'$(sudo ls)']", String.raw`printf -v a[$'\x24(sudo ls)'] x`, "test -v a[$'$(sudo ls)']"])
+    assert.ok(reasonsOf(command, "/w").includes("privilege escalation"), command);
+  const from = performance.now();
+  for (const [open, end] of [["$(( $'$(echo ", ")' ))"], ["${x:$'$(echo ", ")'}"], ["$[ $'", "' ]"]]) reasonsOf("echo " + open.repeat(40) + end.repeat(40));
+  assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
+  silent(["echo ${x:$'1'}", "echo ${x#$'$(sudo ls)'}", "echo $'$(sudo ls)'", "echo ${a[$'k\\t']}"]);
+});

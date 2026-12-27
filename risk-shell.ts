@@ -254,16 +254,21 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   };
   // Where the text ends differs between shells: it asks, and each word is checked as a command's start.
   const unsure = () => { complex = true; closed = false; };
-  // The single-quoted text in [from, to) where the shell computes, in arithmetic or an array index: its substitutions run all the same. Shells
+  // The single-quoted `text` where the shell computes, in arithmetic or an array index: its substitutions run all the same. Shells
   // differ on whether the quotes hide a bracket in `ends`, or the end of a substitution. Read alone, so that nested ones are read once.
-  const computedQuote = (from: number, to: number, ends = "") => {
-    const text = s.slice(from, to);
+  const computedQuote = (text: string, ends = "") => {
     for (let j = 0; j < text.length; j++) {
       if (text.startsWith("$(", j)) j = paren(text, j + 2);
       else if (text[j] === "`") j = tick(text, j + 1, false);
       else if (ends.includes(text[j])) unsure();
     }
     if (!closed) complex = true;
+  };
+  // `ansi` where the shell computes.
+  const computedAnsi = (start: number, more = true, ends = ""): number => {
+    const at = (word ?? "").length, end = ansi(start, more);
+    if (end < s.length) computedQuote(word!.slice(at), ends);
+    return end;
   };
   // The body of a double-quoted string from `start`, after its opening quote, into `word`; the index of the closing quote.
   const dquote = (start: number): number => {
@@ -293,10 +298,10 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       else if (d === "'" && !inQuotes) {
         const close = s.indexOf("'", j + 1);
         if (close < 0) { closed = false; add(s.slice(j + 1)); return s.length; }
-        if (index) computedQuote(j + 1, close);
+        if (index) computedQuote(s.slice(j + 1, close));
         add(s.slice(j + 1, close)); j = close;
       }
-      else if (d === "$" && s[j + 1] === "'" && !inQuotes) j = ansi(j + 2, false);
+      else if (d === "$" && s[j + 1] === "'" && !inQuotes) j = (index ? computedAnsi : ansi)(j + 2, false);
       else if (d === "$" && (end = dollar(j, inQuotes)) >= 0) j = end;
       else if (s.startsWith("$(", j)) { j = paren(s, j + 2); add(SUBSTITUTED); }
       else if (d === "`") { j = tick(s, j + 1, inQuotes); add(SUBSTITUTED); }
@@ -320,7 +325,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     for (let j = from, end = -1; j < s.length; j++) {
       const d = s[j];
       if (d === "\\") j++;
-      else if (d === "'") { const quote = s.indexOf("'", j + 1); if (quote < 0) break; computedQuote(j + 1, quote, kind + close); j = quote; }
+      else if (s.startsWith("$'", j) && (end = computedAnsi(j + 2, false, kind + close)) < s.length) j = end;
+      else if (d === "'") { const quote = s.indexOf("'", j + 1); if (quote < 0) break; computedQuote(s.slice(j + 1, quote), kind + close); j = quote; }
       else if (d === '"') { j = dquote(j + 1); if (j >= s.length) break; }
       else if (d === "$" && (end = dollar(j, true)) >= 0) j = end;
       else if (s.startsWith("$(", j)) j = paren(s, j + 2);
@@ -384,10 +390,10 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       quoting();
       const end = s.indexOf("'", i + 1);
       if (end < 0) { closed = false; word = `${word ?? ""}${s.slice(i + 1)}`; i = s.length; }
-      else { if (index) computedQuote(i + 1, end); word = `${word ?? ""}${s.slice(i + 1, end)}`; i = end; }
+      else { if (index) computedQuote(s.slice(i + 1, end)); word = `${word ?? ""}${s.slice(i + 1, end)}`; i = end; }
     } else if (c === "$" && s[i + 1] === "'") {
       quoting();
-      i = ansi(i + 2);
+      i = (index ? computedAnsi : ansi)(i + 2);
     } else if (c === "$" && s[i + 1] === '"') continue;
     else if (c === '"') {
       quoting();
