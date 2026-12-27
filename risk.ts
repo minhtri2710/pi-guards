@@ -102,7 +102,10 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   if (sub === "bisect" && rest[0] === "run") return [...inline, ...commandRisks(rest.slice(1), [], false, cwd)];
   // `rebase --exec`, `fetch --upload-pack` and the like run their value as a command.
   const ran = gitShellValues(sub, rest).flatMap((value) => risks(value, cwd));
-  if (config || ran.length) return [...inline, ...ran];
+  return [...inline, ...ran, ...subcommandRisk(sub, rest, cwd, repo)];
+}
+/** What a git subcommand itself risks, whatever runs beside it. `repo` is where git's own options place it. */
+function subcommandRisk(sub: string, rest: readonly string[], cwd: Cwd, repo: Cwd): string[] {
   const has = (pattern: RegExp) => rest.some((arg) => pattern.test(arg));
   const named = (...longs: string[]) => rest.some((arg) => names(arg, ...longs));
   // Short flags of every word, so `-df` counts as `-d -f`.
@@ -128,7 +131,7 @@ function gitRisk(args: readonly string[], cwd: Cwd): string[] {
   if (sub === "push" && (forced || flags.includes("d") || named("--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune") || rest.some((arg) => /^[+:]/.test(arg)))) return [PUSH];
   if (sub === "config") return configRisk(rest, cwd);
   if (/^(?:filter-branch|filter-repo|prune|prune-packed|fast-import|unpack-objects|update-ref)$/.test(sub)
-    || (sub === "symbolic-ref" && (flags.includes("d") || named("--delete")))) return ["history-changing git command", ...inline];
+    || (sub === "symbolic-ref" && (flags.includes("d") || named("--delete")))) return ["history-changing git command"];
   if (/^(?:send-pack|http-push|send-email)$/.test(sub)) return [PUBLISH];
   const separator = rest.indexOf("--");
   const checkoutArgs = separator < 0 ? rest : rest.slice(0, separator);

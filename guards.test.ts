@@ -4665,3 +4665,9 @@ test("a secret file under a new name counts for every copying program, and throu
   ]);
   silent(["mv .env .env.bak", "mv -t out .env", "mv a b", "ln -s ../a b", "install -d .ssh sub", "rsync -avhP src/ dst/", "cat *.md", "cat *", "cat src/*.ts", "cat *.json", "cat .eslintrc*", "cat [a-z]*", "cat package*.json", "cat i*", "ls .e*", "sed 's/.*//' a.txt", "sed -e 's/.*/x/' a.txt", "grep -o '.*' a.txt", "cat a/**/*.ts"]);
 });
+
+test("git with inline config keeps what the command itself risks", () => {
+  sameAsPlain(["push --force", "reset --hard", "clean -fdx", "checkout -- ."].map((rest) => ["git -c x=y " + rest, "git " + rest] as const));
+  for (const rest of ["status", "log -1", "push origin main"]) assert.deepEqual(reasonsOf("git -c x=y " + rest), ["git with inline config"], rest);
+  sameAsPlain([["git push --force --exec 'sudo ls' origin", "git push --force"], ["git push --force --exec 'sudo ls' origin", "sudo ls"]]);
+});
