@@ -4978,3 +4978,8 @@ test("ssh's HostName counts however -o is written", async () => {
     }
   });
 });
+
+test("an array behind text that does not end keeps the reason of that text", () => {
+  for (const command of ["x=( *(N) )\ny=( 1 )", "x=( *(N) )\ny=( 'a[$(ls)]' )"]) assert.deepEqual([...new Set(reasonsOf(command, "/w"))], ["command hidden in an expansion"], command);
+  silent(["x=( a(b) )\ny=( 1 )"]);
+});

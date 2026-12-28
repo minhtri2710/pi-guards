@@ -275,8 +275,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     }
     if (!closed) complex = true;
   };
-  // The same for text that is computed later.
-  const computedLater = (text: string) => { const later = laterRun(text); if (later) computedQuote(later); };
+  // The same for text that is computed later; whether what stands before it ended is not its matter.
+  const computedLater = (text: string) => { const later = laterRun(text); if (!later) return; const before = closed; closed = true; computedQuote(later); closed &&= before; };
   // `ansi` where the shell computes.
   const computedAnsi = (start: number, more = true, ends = ""): number => {
     const at = (word ?? "").length, end = ansi(start, more);
@@ -384,7 +384,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     if (array) {
       if (c === ")") {
         endWord();
-        for (const item of words) computedQuote(laterRun(item));
+        for (const item of words) computedLater(item);
         ({ words, word } = array); array = undefined;
         // zsh runs text glued to the ")" as a command, bash joins it to the word or refuses it.
         let next = i + 1;
