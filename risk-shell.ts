@@ -334,6 +334,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     closed = false;
     return j;
   };
+  // How many arithmetic expressions are open.
+  let computing = 0;
   // An arithmetic expression, from the index after its opener: `((...))` and `$((...))` (kind "("), or `$[...]` (kind "["). `<<` shifts there and
   // starts no heredoc, and only its substitutions run, so they alone become commands. The index of its last character; -1,
   // with nothing taken, when it is none (`((a); b)` is two subshells).
@@ -342,6 +344,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     const mark = nested.length, wasClosed = closed, wasComplex = complex, wasUnread = unread, saved = word;
     const close = kind === "(" ? ")" : "]";
     let level = 0;
+    computing++;
     for (let j = from, end = -1; j < s.length; j++) {
       const d = s[j];
       if (d === "\\") j++;
@@ -359,10 +362,16 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       else if (d === kind) level++;
       else if (d === close) {
         if (level) level--;
-        else if (kind === "[" || s[j + 1] === ")") { word = saved; return kind === "[" ? j : j + 1; }
+        else if (kind === "[" || s[j + 1] === ")") {
+          // bash 3.2 and zsh compute an index again without its backslashes. What is not escaped was read above, and the outermost reads for those in it.
+          const inner = s.slice(from, j);
+          if (!--computing && /\\[$`]/.test(inner)) computedLater(inner.replace(/\\([^])|\$\(|`/g, (_, escaped) => escaped ?? " "));
+          word = saved; return kind === "[" ? j : j + 1;
+        }
         else break;
       }
     }
+    computing--;
     nested.length = mark; closed = wasClosed; complex = wasComplex; unread = wasUnread; word = saved;
     failed.add(from);
     return -1;

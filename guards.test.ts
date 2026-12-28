@@ -5006,3 +5006,18 @@ test("a name with more brace spellings than are read counts as secret", async ()
 test("many equal elements that hold a substitution are read once", () => {
   silent(["x=(" + "'a[$(date)]' ".repeat(6000) + ")", "set -- " + "'a[$(date)]' ".repeat(6000)]);
 });
+
+test("an escaped substitution in an index inside arithmetic is read", async () => {
+  const hidden = ["echo $(( a[\\$(sudo ls)] ))", "echo $(( a[\"\\$(sudo ls)\"] ))", "(( a[\"\\`sudo ls\\`\"] ))", "echo $[ a[\\$(sudo ls)] ]"];
+  for (const command of hidden) assert.ok(reasonsOf(command, "/w").includes("privilege escalation"), command);
+  silent(["echo $(( \\$x + 1 ))", "echo $(( a[\\$x] ))", "echo \"a[\\$(sudo ls)]\""]);
+  const from = performance.now();
+  reasonsOf("echo " + "$(( a[\\$(".repeat(300) + ")] ))".repeat(300), "/w");
+  assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
+  await withRules({ user: { deny: ["Bash(sudo *)"] } }, async ({ main, worker }) => {
+    for (const command of hidden) {
+      assert.match((await main("bash", { command }))?.reason ?? "", /rule Bash\(sudo/, command);
+      assert.equal((await worker("bash", { command })).ran, false, command);
+    }
+  });
+});
