@@ -617,12 +617,24 @@ const NET_OPTIONS: readonly { names: RegExp; valued: RegExp; proxy: RegExp }[] =
   { names: /^(?:nc|ncat|netcat)$/, valued: /^(?:-[^wspiqGg-]*[wspiqGg]|--(?:source|source-port|wait|delay|idle-timeout|max-conns))$/, proxy: /^-[a-zA-Z]*x|^--proxy/ },
   { names: /^(?:https?|xhs?)$/, valued: /^(?:-[^aAspo-]*[aAspo]|--(?:auth|auth-type|style|print|output|timeout|session|session-read-only|pretty|verify|cert|cert-key|max-redirects|ssl|ciphers|boundary|default-scheme))$/, proxy: /^--proxy/ },
 ];
+/** The hosts that `-o HostName=` names in place of ssh's operand. ssh reads options before its host and behind it, up to the remote command or a `--`. */
+function sshHostNames(args: readonly string[]): string[] {
+  const hosts: string[] = [];
+  for (let index = 0, host = false; index < args.length && args[index] !== "--"; index++) {
+    const option = args[index].startsWith("-") ? sshOption(args[index]) : undefined;
+    if (!args[index].startsWith("-")) { if (host) break; host = true; }
+    if (!option) continue;
+    const value = (option[2] || (args[++index] ?? "")).replace(/["']/g, "");
+    const named = option[1] === "o" ? /^\s*hostname(?:\s*=\s*|\s+)([^]*)$/i.exec(value) : null;
+    if (named) hosts.push(named[1].trim());
+  }
+  return hosts;
+}
 /** Whether nc, httpie, ssh or socat may reach beyond this machine: the host is the first operand, or for httpie the URL behind the method. */
 export function reachesRemote(name: string, args: readonly string[]) {
   const tool = NET_OPTIONS.find((item) => item.names.test(name)), valued = (arg: string) => name === "ssh" ? sshTakesValue(arg) : !!tool?.valued.test(arg);
   if (!tool && name !== "ssh" || args.some((arg) => (tool?.proxy ?? /^-[a-zA-Z\d]*J|proxy/i).test(arg))) return true;
-  // `-o HostName=` names the host in place of the operand.
-  if (name === "ssh" && args.some((arg, index) => { const option = sshOption(arg); return option?.[1] === "o" && /^\s*hostname[\s=]/i.test((option[2] || (args[index + 1] ?? "")).replace(/["']/g, "")); })) return true;
+  if (name === "ssh" && sshHostNames(args).some((host) => !LOCAL_URL.test(host))) return true;
   const operands = args.filter((arg, index) => !arg.startsWith("-") && !valued(args[index - 1] ?? ""));
   return !LOCAL_URL.test(operands[/^(?:https?|xhs?)$/.test(name) && /^(?:get|post|put|patch|delete|head|options)$/i.test(operands[0] ?? "") ? 1 : 0] ?? "");
 }
