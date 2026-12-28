@@ -9,7 +9,7 @@ import type { CalibrationInput } from "./calibration.ts";
 import { classifierLabel, type Decider, type Verdict } from "./decision.ts";
 import { LEFT_OUT, textOf, uncommented, type Judge, type Judgement, type Words } from "./judge.ts";
 import { JUDGE_ONLY, MCP_REASON, PERSON_ONLY, needsExactText, strongest } from "./risk-reasons.ts";
-import { fileRisk, FILE_TOOLS, remembering, type Target } from "./risk-paths.ts";
+import { fileReasons, fileRisk, FILE_TOOLS, remembering, type Target } from "./risk-paths.ts";
 import { deletionTargets, reasonsOf, riskOf } from "./risk.ts";
 import type { Ruling } from "./rules.ts";
 
@@ -47,7 +47,7 @@ export function flagged(rules: Pick<Rules, "riskOf" | "fileRisk">, tool: string,
   const hits = (call.edit === undefined ? call.reads ?? [] : [call.edit]).flatMap((path) => { const reason = rules.fileRisk(tool, path, cwd); return reason ? [{ path, reason }] : []; });
   if (!hits.length) return undefined;
   const reasons = hits.map((hit) => hit.reason), text = tool === "generate_image" ? `${tool} ${hits.map((hit) => hit.path).join(" ")}` : command;
-  return { command: text, judged: text, reason: strongest(reasons)!, ...marks(reasons) };
+  return { command: text, judged: text, reason: strongest(reasons)!, ...marks(hits.flatMap((hit) => fileReasons(tool, hit.path, cwd))) };
 }
 const marks = (reasons: readonly string[]) => ({ ...(needsExactText(reasons) ? { exact: true as const } : {}), ...(reasons.some((reason) => PERSON_ONLY.has(reason)) ? { person: true as const } : {}), ...(reasons.some((reason) => JUDGE_ONLY.has(reason)) ? { judgeOnly: true as const } : {}) });
 /**

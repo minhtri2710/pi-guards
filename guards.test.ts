@@ -4894,3 +4894,23 @@ test("one check of a call reads its command once, in both gates", async () => {
     } finally { Object.defineProperty(check, "late", { configurable: true, enumerable: true, writable: true, value: late }); }
   });
 });
+
+test("a spelling of a file's path that cannot be resolved is a person's to answer, also beside one that ranks first", async () => {
+  const home = realpathSync(await mkdtemp(join(tmpdir(), "guards-spellings-"))), agents = join(home, "Library", "LaunchAgents"), before = process.env.HOME;
+  await mkdir(agents, { recursive: true });
+  // An edit also tries the name with a curly apostrophe, here a link to itself.
+  await symlink("it\u2019s.plist", join(agents, "it\u2019s.plist"));
+  process.env.HOME = home;
+  try {
+    await withRules({}, async ({ main, worker, judged }) => {
+      const input = { path: join(agents, "it's.plist") };
+      assert.match((await main("edit", input))?.reason ?? "", /writing a system or startup file/);
+      const { ran, parked } = await worker("edit", input);
+      assert.ok(!ran && parked);
+      assert.deepEqual(judged, [], "a model was asked");
+    });
+  } finally {
+    process.env.HOME = before;
+    await rm(home, { recursive: true });
+  }
+});

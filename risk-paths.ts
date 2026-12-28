@@ -410,20 +410,24 @@ const inRepo = (file: string) => { for (let dir = dirname(file); ; dir = dirname
  * exists when they run, which an earlier call or a long wait for approval can change: every spelling is judged.
  */
 export function fileRisk(tool: string, path: string, directory?: string): string | undefined {
+  const found = fileReasons(tool, path, directory);
+  return found.includes(GRANTS) ? GRANTS : strongest(found);
+}
+/** Every reason fileRisk finds, over all spellings of the path. */
+export function fileReasons(tool: string, path: string, directory?: string): string[] {
   if (tool === "read" || tool === "grep") {
     const base = resolve(directory ?? process.cwd());
     let paths = [path];
     // A malformed file URL opens nothing, or is taken as a plain path.
     try { paths = readPaths(path, base); } catch { /* judged as spelled */ }
-    return paths.some((path) => sensitive(path, [base])) ? SENSITIVE_READ : undefined;
+    return paths.some((path) => sensitive(path, [base])) ? [SENSITIVE_READ] : [];
   }
-  if (!FILE_TOOLS.has(tool) && tool !== "generate_image") return undefined;
+  if (!FILE_TOOLS.has(tool) && tool !== "generate_image") return [];
   // Pi places a relative path in the directory as given, before any symlink in it is followed.
   const base = resolve(directory ?? process.cwd());
   let paths: string[];
-  try { paths = tool === "write" ? [writtenPath(path, base)] : readPaths(path, base); } catch { return TOO_COMPLEX; }
-  const found = paths.flatMap((path) => placeRisk(tool, path, base) ?? []);
-  return found.includes(GRANTS) ? GRANTS : strongest(found);
+  try { paths = tool === "write" ? [writtenPath(path, base)] : readPaths(path, base); } catch { return [TOO_COMPLEX]; }
+  return paths.flatMap((path) => placeRisk(tool, path, base) ?? []);
 }
 /** fileRisk for one absolute path the tool may open. */
 function placeRisk(tool: string, path: string, directory: string): string | undefined {
