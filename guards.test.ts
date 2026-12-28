@@ -5002,3 +5002,7 @@ test("a name with more brace spellings than are read counts as secret", async ()
   silent(["cat " + letters + "/{a,b,c}.ts", "cat {" + Array.from({ length: 100 }, (_, at) => "f" + at).join(",") + "}", "echo " + letters + letters + letters]);
   await withRules({}, async ({ main }) => { assert.ok((await main("bash", { command }, false))?.block); });
 });
+
+test("many equal elements that hold a substitution are read once", () => {
+  silent(["x=(" + "'a[$(date)]' ".repeat(6000) + ")", "set -- " + "'a[$(date)]' ".repeat(6000)]);
+});

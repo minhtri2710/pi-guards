@@ -386,7 +386,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     if (array) {
       if (c === ")") {
         endWord();
-        for (const item of words) computedLater(item);
+        for (const item of new Set(words)) computedLater(item);
         ({ words, word } = array); array = undefined;
         // zsh runs text glued to the ")" as a command, bash joins it to the word or refuses it.
         let next = i + 1;
