@@ -300,6 +300,8 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   if (!name) return reasons;
   if (--check.budget < 0) return [TOO_COMPLEX];
   if (computed(name) && name !== "[" && name !== "[[") return [...reasons, HIDDEN_IN_EXPANSION];
+  // `let` reads a word as `((...))` does: an index in it that has no certain end hides what runs.
+  if (name === "let") for (const arg of args) if (/\[[^]*(?:\$\(|`)/.test(arg.replaceAll(SUBSTITUTED, ""))) reasons.push(...risks(`(( ${arg} ))`, cwd));
   if (name === "rm") { const risk = rmRisk(args, cwd); if (risk) reasons.push(risk); }
   else if (name === "git") {
     reasons.push(...gitRisk(args, cwd));

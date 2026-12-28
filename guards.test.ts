@@ -5065,3 +5065,17 @@ test("only finished brace spellings count towards the 64 that are read", async (
     assert.equal(judged.length, 0);
   });
 });
+
+test("a let whose index cannot be read is a person's to answer", async () => {
+  const hidden = ["let 'a[$(sudo ls))]'", "let 'a[$(sudo ls)]' 'a[$('"];
+  for (const command of hidden) assert.ok(reasonsOf(command, "/w").includes("command behind an array index that cannot be read"), command);
+  await withRules({}, async ({ main, worker, judged }) => {
+    for (const command of hidden) {
+      assert.ok((await main("bash", { command }, false))?.block, command);
+      const held = await worker("bash", { command });
+      assert.equal(held.ran, false, command);
+      assert.ok(held.parked, command);
+    }
+    assert.equal(judged.length, 0);
+  });
+});
