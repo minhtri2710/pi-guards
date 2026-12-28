@@ -160,8 +160,11 @@ export const mcpRules = (rules: PermissionRules, tool: string, { server: name, f
 export const suggestRule = (...call: Parameters<typeof suggested>) => remembering(() => suggested(...call));
 function suggested(rules: PermissionRules, tool: string, args: unknown, cwd: string | undefined, reason: string): { kind: Kind; content: string } | undefined {
   const clears = (kind: Kind, content: string) => { const rule = ruleOf(kind, content); return typeof rule !== "string" && rulingOn({ ...rules, allow: [...rules.allow, rule] }, tool, args, cwd, reason)?.kind === "allow"; };
-  const kind = ([["bash", "*"], ["edit", "//**"], ["read", "//**"]] as const).find(([kind, all]) => clears(kind, all))?.[0], call = callOf(tool, args, cwd);
-  if (!kind || !call) return undefined;
+  const call = callOf(tool, args, cwd);
+  // Told first: with such a reason no rule is worth trying.
+  if (!call || call.shell?.texts.some((text) => call.shell!.dirs.some((dir) => runsOf(text, dir).reasons.some((item) => NEVER.has(item))))) return undefined;
+  const kind = ([["bash", "*"], ["edit", "//**"], ["read", "//**"]] as const).find(([kind, all]) => clears(kind, all))?.[0];
+  if (!kind) return undefined;
   const here = resolve(cwd ?? process.cwd()), texts = call.shell?.texts ?? [], runs = texts.flatMap((text) => runsOf(text, cwd).runs).filter((run) => run.reasons.length);
   const exact: string[] = [], wide: string[] = [];
   if (kind === "bash") {

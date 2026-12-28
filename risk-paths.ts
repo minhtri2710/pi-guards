@@ -61,7 +61,8 @@ const opened = (dir: string, target: string) => { const path = expanded(target);
  * The always-ask reasons fileRisk gives the file a command writes at `written`, besides devices and home config: VCS
  * metadata and Pi's project config, home startup items, and system directories.
  */
-export function writesProtected(written: string, cwd: Cwd): string[] {
+export const writesProtected = (written: string, cwd: Cwd) => fact(["protected", check.workspace, written, ...cwd].join("\0"), () => protectedBy(written, cwd));
+function protectedBy(written: string, cwd: Cwd): readonly string[] {
   const target = normalized(written);
   // A target xargs reads from its input may be any file; its home and device risks already say so.
   if (target.includes(XARGS_INPUT)) return [];
@@ -77,12 +78,12 @@ export function writesProtected(written: string, cwd: Cwd): string[] {
   return reasons;
 }
 /** Every always-ask reason a write of `target` gives. */
-export const writeRisks = (target: string, cwd: Cwd) => [
+export const writeRisks = (target: string, cwd: Cwd): readonly string[] => fact(["write", check.workspace, target, ...cwd].join("\0"), () => [
   ...(writesDevice(target, cwd) ? [DISK_SYSTEM] : []),
   ...(writesHome(target, cwd) ? [HOME_CONFIG] : []),
   ...writesProtected(target, cwd),
   ...(writesOutside(target, cwd) ? [OUTSIDE] : [])
-];
+]);
 /**
  * A change to an existing file outside the workspace, the temp directories and any VCS repository: what the `edit` and
  * `write` tools ask about, so the same change through `>`, `rm` or `mv` asks too. A relative target in an unknown
