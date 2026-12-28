@@ -9,7 +9,7 @@ import type { CalibrationInput } from "./calibration.ts";
 import { classifierLabel, type Decider, type Verdict } from "./decision.ts";
 import { LEFT_OUT, textOf, uncommented, type Judge, type Judgement, type Words } from "./judge.ts";
 import { JUDGE_ONLY, MCP_REASON, PERSON_ONLY, needsExactText, strongest } from "./risk-reasons.ts";
-import { fileRisk, FILE_TOOLS, type Target } from "./risk-paths.ts";
+import { fileRisk, FILE_TOOLS, remembering, type Target } from "./risk-paths.ts";
 import { deletionTargets, reasonsOf, riskOf } from "./risk.ts";
 import type { Ruling } from "./rules.ts";
 
@@ -103,10 +103,12 @@ export function createApprovalExtension(rules: () => Rules = () => ({ riskOf, fi
           const trusted = server?.server.project === undefined && server?.readOnly.includes(call.name);
           // Every call but a trusted read-only one, whatever its arguments: nothing here can read what an MCP tool will do, so only a person answers it, and sees the arguments; no model is asked.
           // Never cut: the approval key is made from the command, so a cut one would let an approval cover calls differing past the cut.
-          const found: ReturnType<typeof flagged> = mcp
-            ? trusted ? undefined : { command: callOf(call.name, call.arguments)!.command, judged: call.name, reason: MCP_REASON, person: true }
-            : flagged(current, call.name, call.arguments, cwd);
-          const ruling = current.off?.() ? undefined : current.ruling?.(call.name, call.arguments, cwd, found?.reason);
+          const { found, ruling } = remembering(() => {
+            const found: ReturnType<typeof flagged> = mcp
+              ? trusted ? undefined : { command: callOf(call.name, call.arguments)!.command, judged: call.name, reason: MCP_REASON, person: true }
+              : flagged(current, call.name, call.arguments, cwd);
+            return { found, ruling: current.off?.() ? undefined : current.ruling?.(call.name, call.arguments, cwd, found?.reason) };
+          });
           // Before the approval is read: a rule forbids what a person allowed too.
           if (ruling?.kind === "deny") return { block: deniedBy(ruling.why) };
           if (ruling?.kind === "allow" || (!found && !ruling)) return undefined;

@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { DISK_SYSTEM, GRANTS, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MANY_FOLDERS, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
 import { type Command, FOLDS, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, naming, optionValues, peel, programName, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected, unseen } from "./risk-shell.ts";
 import { BUDGET, MAX_FOLDERS, REST, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, remembering, real, secretFile, sensitive,
-  namesSecret, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
+  fact, namesSecret, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
   COPIES,
   DELETING_STDIN,
@@ -584,9 +584,15 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
 }
 
 /** The one walk over `command`: every reason it needs a person, and the paths its deletions reach. With a program named in another case it is walked again under the folded names, and with an escape that shells read differently under each reading, which only adds. */
-const walk = (command: string, directory?: string) => remembering(() => walked(command, directory));
-function walked(command: string, directory?: string): { reasons: string[]; targets: Target[] } {
-  const cwd: Cwd = [resolve(directory ?? process.cwd())];
+const walk = (command: string, directory?: string) => remembering(() => {
+  const from = resolve(directory ?? process.cwd());
+  // One check asks for the same walk several times. What it left in `check` is put back, where the callers read it.
+  const { found, left } = fact(JSON.stringify(["walk", from, command]), () => ({ found: walked(command, from), left: { ...check } }));
+  Object.assign(check, left);
+  return found;
+});
+function walked(command: string, directory: string): { reasons: string[]; targets: Target[] } {
+  const cwd: Cwd = [directory];
   check.targets = [];
   check.runs = [];
   check.closed = true;

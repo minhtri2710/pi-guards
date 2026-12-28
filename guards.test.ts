@@ -4878,3 +4878,19 @@ test("a command too complex to check is a person's to answer, whatever else the 
     }
   });
 });
+
+test("one check of a call reads its command once, in both gates", async () => {
+  await withRules({ user: { allow: ["Bash(git push *)"] } }, async ({ main, worker }) => {
+    const readings = new Set<unknown>();
+    let late = check.late;
+    // Every reading starts with a map of its own.
+    Object.defineProperty(check, "late", { configurable: true, enumerable: true, get: () => late, set: (value) => { late = value; readings.add(value); } });
+    try {
+      assert.equal(await main("bash", { command: "git push --force" }), undefined);
+      assert.equal(readings.size, 1, "the main session");
+      readings.clear();
+      assert.equal((await worker("bash", { command: "git push --force" })).ran, true);
+      assert.equal(readings.size, 1, "a worker");
+    } finally { Object.defineProperty(check, "late", { configurable: true, enumerable: true, writable: true, value: late }); }
+  });
+});

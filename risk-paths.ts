@@ -160,7 +160,7 @@ export function remembering<T>(read: () => T): T {
   check.facts = new Map();
   try { return read(); } finally { check.facts = undefined; }
 }
-function fact<T>(key: string, read: () => T): T {
+export function fact<T>(key: string, read: () => T): T {
   const { facts } = check;
   if (!facts) return read();
   if (!facts.has(key)) facts.set(key, read());

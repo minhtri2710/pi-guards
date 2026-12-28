@@ -12,7 +12,7 @@ import { classifierLabel, createDecider, DEFAULT_THRESHOLD, JEV } from "./decisi
 import { createJudge, type RecordUsage, textOf, type Words } from "./judge.ts";
 import { agentSection, loadPolicy, type Policy, remotesAtStart, remotesNow, type SeenRemotes } from "./policy.ts";
 import { afterQuiet, ANY_ARGUMENTS, askPerson, type Question, QUIET_MS } from "./prompt.ts";
-import { CONFIG_FILE, fileRisk } from "./risk-paths.ts";
+import { CONFIG_FILE, fileRisk, remembering } from "./risk-paths.ts";
 import { MCP_REASON } from "./risk-reasons.ts";
 import { commandKeys, foldersOf, riskOf } from "./risk.ts";
 import { callOf, mcpServerFor, mcpServerNamed, mcpServerOf } from "./calls.ts";
@@ -495,8 +495,10 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    const found = flagged({ riskOf, fileRisk }, event.toolName, event.input, ctx.cwd);
-    const rule = off ? undefined : ruling!(event.toolName, event.input, ctx.cwd, found?.reason);
+    const { found, rule } = remembering(() => {
+      const found = flagged({ riskOf, fileRisk }, event.toolName, event.input, ctx.cwd);
+      return { found, rule: off ? undefined : ruling!(event.toolName, event.input, ctx.cwd, found?.reason) };
+    });
     if (rule?.kind === "deny") return { block: true, reason: deniedBy(plain(rule.why)) };
     const asking = rule?.kind === "ask" ? rule : undefined;
     if (!found && !asking) return undefined;
