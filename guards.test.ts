@@ -4947,3 +4947,9 @@ test("a name with many brackets or brace lists stays cheap", () => {
   reasonsOf("cat *" + "{a,b}".repeat(3000), "/w");
   assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
 });
+
+test("arithmetic that never ends stays cheap", () => {
+  const from = performance.now();
+  assert.ok(reasonsOf("echo " + "$(( ".repeat(2250), "/w").includes("command too complex to check"));
+  assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
+});

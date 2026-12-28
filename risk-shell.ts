@@ -107,15 +107,17 @@ function assignable(words: readonly string[]): boolean {
 /** What an escape of one letter in $'...' stands for; any other character stands for itself. */
 const ANSI: Readonly<Record<string, string>> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
 
+type Lexed = { commands: Command[]; end: number; closed: boolean; complex: boolean; defines: boolean; unread: boolean };
 /**
  * Splits shell text into simple commands, at `; & | ( )`, newlines, `$(...)`, `<(...)` and backticks. Quotes and heredoc
  * bodies become words or bodies of their command, never commands; substitutions inside double quotes and unquoted
  * heredocs still run, so they are commands of their own, and the word holding one reads `$()`. `closed` is false when
  * a quote, substitution or heredoc never ends, `defines` true when it may define a function: a `(` follows a word.
- * `failed` holds where in `s` no arithmetic starts, so that nested tries are made once and not twice a level.
+ * `failed` holds where in `s` no arithmetic starts, so that nested tries are made once and not twice a level;
+ * `parens` what each $( in `s` holds, since one in a failed try is read again.
  * `unread` is true when an array index before a program, or in `name=(...)`, has no certain end: what runs is then not known.
  */
-export function lex(s: string, from: number, until?: ")", spans?: [number, number][], failed = new Set<number>()): { commands: Command[]; end: number; closed: boolean; complex: boolean; defines: boolean; unread: boolean } {
+export function lex(s: string, from: number, until?: ")", spans?: [number, number][], failed = new Set<number>(), parens = new Map<number, Lexed>()): Lexed {
   const commands: Command[] = [], nested: Command[] = [];
   const pending: { delimiter: string; strip: boolean; expand: boolean; into: string[] }[] = [];
   let words: string[] = [], heredocs: string[] = [], word: string | undefined, piped = false, pipeBefore = false, closed = true, depth = 0, complex = false, defines = false, unread = false;
@@ -200,7 +202,12 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   };
   const take = (inner: { commands: Command[]; closed: boolean; complex: boolean; defines: boolean; unread: boolean }) => { for (const item of inner.commands) item.substituted = true; nested.push(...inner.commands); closed &&= inner.closed; complex ||= inner.complex; defines ||= inner.defines; unread ||= inner.unread; };
   // `$(...)` in `text` from `start`, the index after `$(`: returns the index of its `)`.
-  const paren = (text: string, start: number) => { const inner = text === s ? lex(text, start, ")", spans, failed) : lex(text, start, ")"); take(inner); return inner.end; };
+  const paren = (text: string, start: number) => {
+    const known = text === s ? parens.get(start) : undefined, inner = known ?? (text === s ? lex(text, start, ")", spans, failed, parens) : lex(text, start, ")"));
+    if (text === s) parens.set(start, inner);
+    take(inner);
+    return inner.end;
+  };
   // A backtick substitution, as the shell reads it: `\\`, `` \` `` and `\$` (and `\"` inside double quotes) unescaped.
   const tick = (text: string, start: number, quoted: boolean) => {
     let end = start, raw = "";
