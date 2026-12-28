@@ -3256,7 +3256,7 @@ test("/permissions adds and removes the user's rules, which holds at once in bot
     assert.match(text(), /mcp__a\\u\{200b\}__b +project file/);
     const own = await readFile(join(project, ".pi", "pi-guards.json"), "utf8");
     await press("down", "enter");
-    assert.match(text(), /is not changed here[\s\S]*→ Close/);
+    assert.match(text(), /is not changed\s+here[\s\S]*→ Close/);
     assert.doesNotMatch(text(), /Remove/);
     await press("enter", "right", "down");
     assert.equal(await readFile(join(project, ".pi", "pi-guards.json"), "utf8"), own);
@@ -3523,7 +3523,7 @@ async function asking(config: unknown, use: (session: ReturnType<typeof terminal
 }) => Promise<void>) {
   const { default: guards } = await import("./index.ts"), handlers: Record<string, Function> = {}, commands: Record<string, any> = {}, shown = terminal(), closing: (() => Promise<unknown>)[] = [];
   guards({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerMessageRenderer: () => {}, registerFlag: () => {}, getFlag: () => undefined, appendUsage: () => {}, appendEntry: () => {} } as any);
-  const root = realpathSync(await mkdtemp(join(OUTSIDE, "guards-asking-"))), project = join(root, "project");
+  const root = realpathSync(await mkdtemp(join(tmpdir(), "guards-asking-"))), project = join(root, "project");
   await mkdir(join(project, ".pi"), { recursive: true });
   let ctx: any, hosts = 0;
   try {
