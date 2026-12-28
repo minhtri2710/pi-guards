@@ -260,7 +260,8 @@ const GLOB_PART = /\[[!^]?\]?(?:\[:\w+:\]|[^\]])*\]|[\s\S]/g;
  * `*.json` and `[a-z]*` may reach one too, but are how any files are named.
  */
 function maySecret(part: string): boolean {
-  const tokens: readonly string[] = part.match(GLOB_PART) ?? [], wild = (token: string) => token === "*" || token === "?" || token.length > 1;
+  // Behind the last `]` no bracket expression ends, and looking for one from each `[` is slow.
+  const end = part.lastIndexOf("]") + 1, tokens: readonly string[] = [...(part.slice(0, end).match(GLOB_PART) ?? []), ...part.slice(end)], wild = (token: string) => token === "*" || token === "?" || token.length > 1;
   const lead = tokens.findIndex(wild), dot = tokens.lastIndexOf("."), tail = tokens.slice(dot + 1), spelled = tokens.filter((token) => !wild(token)).length;
   const fits = (names: readonly string[], from = tokens) => names.some((name) => globFits(from, name));
   return part === "*.env" || (tokens[0] !== "*" && (lead > 0 || tokens.some((token) => /\w/.test(token) && !wild(token))) && fits(HIDDEN_SECRETS))
