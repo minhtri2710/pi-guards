@@ -625,7 +625,7 @@ function sshHostNames(args: readonly string[]): string[] {
     if (!args[index].startsWith("-")) { if (host) break; host = true; }
     if (!option) continue;
     const value = (option[2] || (args[++index] ?? "")).replace(/["']/g, "");
-    const named = option[1] === "o" ? /^\s*hostname(?:\s*=\s*|\s+)([^]*)$/i.exec(value) : null;
+    const named = option[1] === "o" ? /^[\s=]*hostname(?:\s*=\s*|\s+)([^]*)$/i.exec(value) : null;
     if (named) hosts.push(named[1].trim());
   }
   return hosts;
