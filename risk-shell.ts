@@ -361,7 +361,9 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     } else if (c === "(" && words.at(-1) === "=~" && words.includes("[[")) { add(c); regex = 1; continue; }
     if (array) {
       if (c === ")") {
-        endWord(); ({ words, word } = array); array = undefined;
+        endWord();
+        for (const item of words) computedQuote(laterRun(item));
+        ({ words, word } = array); array = undefined;
         // zsh runs text glued to the ")" as a command, bash joins it to the word or refuses it.
         let next = i + 1;
         while (s.startsWith("\\\n", next)) next += 2;
@@ -533,6 +535,11 @@ export const unseen = (): Seen => ({ ids: new Map(), runners: new Map(), fetched
 
 /** A redirect operator whose target is the next word, as `>` in `> out.txt`. */
 export const BARE_REDIRECT = /^(?:\d*|&)[<>]+(?:&[|!]?|[|!])?$/;
+/** What of `text`, once a shell computes it as a number or a variable's name, may run: all from its first array index, when a whole substitution is there. */
+export const laterRun = (text: string) => {
+  const from = text.replaceAll(SUBSTITUTED, ""), at = from.search(/\w\[/), rest = at < 0 ? "" : from.slice(at), open = rest.indexOf("$(");
+  return (open >= 0 && rest.lastIndexOf(")") > open) || rest.indexOf("`") < rest.lastIndexOf("`") ? rest : "";
+};
 /** The start of an assignment to an array element, `name[0]=x`. */
 export const SUBSCRIPT = /^[A-Za-z_]\w*\[/;
 /** Where the assignment `name[0]=x` at `index` ends, -1 when none starts there; spaces in the subscript split it (`a[ 0 ]=x`). */

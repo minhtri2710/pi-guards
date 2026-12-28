@@ -4914,3 +4914,12 @@ test("a spelling of a file's path that cannot be resolved is a person's to answe
     await rm(home, { recursive: true });
   }
 });
+
+test("text that a builtin or arithmetic computes later runs the substitution in its index", () => {
+  for (const command of ["[[ 1 -eq 'a[$(sudo ls)]' ]]", "[[ ! 'a[$(sudo ls)]' -lt 1 ]]", "[[ -v 'a[$(sudo ls)]' ]]", "test -v 'a[$(sudo ls)]'", "[ -v 'a[$(sudo ls)]' ]", "declare -i 'x=a[$(sudo ls)]'", "declare 'a[$(sudo ls)]=1'", "f() { local -i 'x=a[$(sudo ls)]'; }; f",
+    "printf -v 'a[$(sudo ls)]' x", "read -r x 'a[$(sudo ls)]' <<< '1 2'", "read x <<< 'a[$(sudo ls)]'; echo $((x))", "x='a[$(sudo ls)]'; echo $((x))", "x='1+a[`sudo ls`]'; (( x ))", "x=(1 'a[$(sudo ls)]'); echo $((x[1]))", "for x in 'a[$(sudo ls)]'; do echo $((x)); done", "set -- 'a[$(sudo ls)]'; echo $(($1))"])
+    assert.ok(reasonsOf(command, "/w").includes("privilege escalation"), command);
+  silent(["[[ 1 = 'a[$(sudo ls)]' ]]", "test 'a[$(sudo ls)]' = x", "echo 'a[$(sudo ls)]'", "grep 'a[$(sudo ls)]' f", "x='$(sudo ls)'; echo $x", "x='a[$(date)]'", "declare -A m=([a]=1)", "read -r a b", "[[ $n -eq 1 ]]",
+    // A substitution that never ends runs nothing.
+    "re='x[^`]*'; grep \"$re\" f", "P='s/foo[$(]/x/'; sed \"$P\" f", "for f in 'a[1] `b' c; do echo $f; done"]);
+});

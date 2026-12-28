@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { DISK_SYSTEM, GRANTS, SECRET_UPLOAD, SENSITIVE_READ, DOWNLOAD_INTO_SHELL, HIDDEN_IN_EXPANSION, HOME_CONFIG, INLINE_CODE, MANY_FOLDERS, MAY_DEPLOY, METADATA_REASON, OUTSIDE, PRIVILEGE, PUBLISH, PUSH, TEXT_INTO_SHELL, TOO_COMPLEX, UNREAD_INDEX, VARIABLE_RUNS_CODE, strongest } from "./risk-reasons.ts";
-import { type Command, FOLDS, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, lex, names, naming, optionValues, peel, programName, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected, unseen } from "./risk-shell.ts";
+import { ASSIGNMENT, type Command, FOLDS, LITERAL, OUTPUT, REDIRECT, SUBSTITUTED, WRAPPERS, XARGS_INPUT, baseName, computed, hereStrings, laterRun, lex, names, naming, optionValues, peel, programName, programOf, start, stdinFrom, SUBSCRIPT, subscripted, unredirected, unseen } from "./risk-shell.ts";
 import { BUDGET, MAX_FOLDERS, REST, type Cwd, FILE_CHANGERS, type Run, type Target, addTarget, changesRules, check, grants, homeRoots, inWorkspace, isDirectory, moved, normalized, noteDeletion, present, remembering, real, secretFile, sensitive,
   fact, namesSecret, writeRisks, writesDevice, writesHome, writesOutside, writesProtected } from "./risk-paths.ts";
 import {
@@ -288,11 +288,15 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   const mvSources = name === "mv" ? (optionValues(args, "t", ["--target-directory"]).length > 0 ? copyOperands("mv", args) : copyOperands("mv", args).slice(0, -1)) : [];
   if ((name === "mv" ? mvSources : /^(?:rm|rmdir|unlink|truncate|shred)$/.test(name) ? operands : []).some((target) => writesOutside(target, cwd))) reasons.push(OUTSIDE);
   if (readsSecret(name, args, words, cwd)) reasons.push(SENSITIVE_READ);
+  // Text that is computed as a number or a name, now or once it is stored, runs a substitution in an index, quoted or not: `let 'a[$(x)]=1'`, `x='a[$(x)]'; echo $((x))`.
+  const computes = /^(?:let|declare|typeset|local|readonly|export|read|getopts|for|select|set)$/.test(name) || (name === "[[" && args.some((arg) => /^-(?:eq|ne|lt|le|gt|ge|v)$/.test(arg))) || (/^(?:test|\[|printf)$/.test(name) && args.some((arg) => arg.startsWith("-v")));
+  for (const text of [...words.slice(0, at).filter((word) => ASSIGNMENT.test(word)), ...(computes ? args : []), ...(name === "read" ? heredocs : [])]) {
+    const later = laterRun(text), end = "x" + later.replace(/[^x]/g, "");
+    if (later) reasons.push(...risks(`: <<${end}\n${later}\n${end}\n`, cwd));
+  }
   if (!name) return reasons;
   if (--check.budget < 0) return [TOO_COMPLEX];
   if (computed(name) && name !== "[" && name !== "[[") return [...reasons, HIDDEN_IN_EXPANSION];
-  // `let` evaluates an index in its words again, quoted or not: `let 'a[$(x)]=1'` runs x.
-  if (name === "let") for (const arg of args) if (/\[[^]*(?:\$\(|`)/.test(arg.replaceAll(SUBSTITUTED, ""))) reasons.push(...risks(`(( ${arg} ))`, cwd));
   if (name === "rm") { const risk = rmRisk(args, cwd); if (risk) reasons.push(risk); }
   else if (name === "git") {
     reasons.push(...gitRisk(args, cwd));
