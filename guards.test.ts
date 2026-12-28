@@ -4948,10 +4948,14 @@ test("a name with many brackets or brace lists stays cheap", () => {
   assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
 });
 
-test("arithmetic that never ends stays cheap", () => {
+test("arithmetic that never ends stays cheap", async () => {
   const from = performance.now();
   assert.ok(reasonsOf("echo " + "$(( ".repeat(2250), "/w").includes("command too complex to check"));
   assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
+  // Reading the text alone: the walk behind it costs more, and hides what this guards.
+  const { lex } = await import("./risk-shell.ts"), start = performance.now();
+  lex("echo " + "$(( $(a) ".repeat(1500), 0);
+  assert.ok(performance.now() - start < 5_000, "took " + (performance.now() - start) + " ms");
 });
 
 test("each part of a [[ ]] is read for what it computes", async () => {
