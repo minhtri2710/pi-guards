@@ -306,7 +306,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     add("${");
     let j = start + 2, end: number;
     // Where an index opens, and how deep in it `j` is; the offset of `${x:1}` is computed to the end, as an index is.
-    const head = /^[#!=~^]*(?:\([^()]*\))?(?:\w+|[@*])?(\[|:(?![-=?+]))?/.exec(s.slice(j, j + 200)), nested = s.startsWith("${", j), open = head?.[1] === "[" ? j + head[0].length - 1 : -1;
+    const head = /^[#!=~^+]*(?:\([^\s'"`{}]*?\)(?=[\w$@*?!-]))?(?:\w+|[@*?!-])?(\[|:(?![-=?+]))?/.exec(s.slice(j, j + 200)), nested = /^\$[{(]/.test(s.slice(j + (head?.[0].length ?? 0), j + 202)), open = head?.[1] === "[" ? j + head[0].length - 1 : -1;
     // `${x:=text}` stores the text.
     const stores = /^\w+:{0,2}=/.test(s.slice(j, j + 200)) ? word!.length : -1;
     let index = head?.[1] === ":" ? Infinity : 0;
@@ -326,7 +326,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       else if (s.startsWith("$(", j)) { j = paren(s, j + 2); add(SUBSTITUTED); }
       else if (d === "`") { j = tick(s, j + 1, inQuotes); add(SUBSTITUTED); }
       else {
-        if (d === "[" && (index || j === open || (nested && s[j - 1] === "}"))) index++;
+        if (d === "[" && (index || j === open || (nested && /[})]/.test(s[j - 1])))) index++;
         else if (d === "]" && index && !--index && /^:(?![-=?+])/.test(s.slice(j + 1, j + 3))) index = Infinity;
         add(d);
       }
@@ -407,7 +407,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       if (/[;|&(\n]/.test(c) || (/[<>]/.test(c) && s[i + 1] !== "(")) { closed = false; words = [...array.words, array.word, ...words]; array = undefined; }
     } else if (c === "(" && word !== undefined && !quoted && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/.test(word)) { array = { words, word: `${word}()` }; words = []; word = undefined; plain = false; continue; }
     if (c === "[" && (index || (!quoted && (word === undefined ? array : /^[A-Za-z_]\w*$/.test(word))))) index++;
-    else if (c === "[" && /\$\w+$/.test((word ?? "").slice(-200))) index++;
+    else if (c === "[" && /\$[#+]?(?:\w+|[@*?])$/.test((word ?? "").slice(-200))) index++;
     else if (c === "]" && index) index--;
     if (c === "[" && !unread && !quoted && (word === undefined ? array : /^[A-Za-z_]\w*$/.test(word)) && !pattern()) {
       INDEX.lastIndex = i;

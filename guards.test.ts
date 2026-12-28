@@ -5021,3 +5021,15 @@ test("an escaped substitution in an index inside arithmetic is read", async () =
     }
   });
 });
+
+test("zsh's other parameters and flags take an index too", async () => {
+  const hidden = ["echo $@['$(sudo ls)']", "echo $*['$(sudo ls)']", "echo $?['$(sudo ls)']", "echo $#x['$(sudo ls)']", "echo $+x['$(sudo ls)']", "echo ${+x['$(sudo ls)']}", "echo ${?['$(sudo ls)']}", "echo ${-['$(sudo ls)']}", "echo ${#${x}['$(sudo ls)']}", "echo ${$(echo a)['$(sudo ls)']}", "echo ${(s/)/)x['$(sudo ls)']}", "echo ${(j:(:)x['$(sudo ls)']}"];
+  for (const command of hidden) assert.ok(reasonsOf(command, "/w").includes("privilege escalation"), command);
+  silent(["echo ${x:-'$(sudo ls)'} ${?} ${-} $@ $#", "echo ${x-'[$(sudo ls)]'}", "echo ${(f)x}"]);
+  await withRules({ user: { deny: ["Bash(sudo *)"] } }, async ({ main, worker }) => {
+    for (const command of hidden) {
+      assert.match((await main("bash", { command }))?.reason ?? "", /rule Bash\(sudo/, command);
+      assert.equal((await worker("bash", { command })).ran, false, command);
+    }
+  });
+});
