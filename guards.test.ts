@@ -4995,3 +4995,10 @@ test("text stored by a default, read, mapfile or a variable is read as computed"
     }
   });
 });
+
+test("a name with more brace spellings than are read counts as secret", async () => {
+  const letters = "{a,b,c,d,e,f,g,h}", command = "cat " + letters + "/" + letters + "/{.env,x}";
+  assert.ok(reasonsOf(command, "/w").includes("reading a sensitive file"));
+  silent(["cat " + letters + "/{a,b,c}.ts", "cat {" + Array.from({ length: 100 }, (_, at) => "f" + at).join(",") + "}", "echo " + letters + letters + letters]);
+  await withRules({}, async ({ main }) => { assert.ok((await main("bash", { command }, false))?.block); });
+});

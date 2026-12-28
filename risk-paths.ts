@@ -238,17 +238,18 @@ export function places(written: string, cwd: Cwd): { spelled: string[]; leads: s
 }
 const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:(?:mcp-)?auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
 const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
-/** Whether `file` is named like one that holds keys, tokens or passwords. */
-/** `file`, and what the shell makes of its brace lists, `.{env,x}`; past 64 spellings the rest stay as written. */
-function spellings(file: string): string[] {
+/** `file`, and what the shell makes of its brace lists, `.{env,x}`; undefined when lists are left past 64 spellings. */
+function spellings(file: string): string[] | undefined {
   const all = [file];
-  for (let at = 0; at < all.length && all.length < 64; at++) {
+  for (let at = 0; at < all.length; at++) {
     const list = /\{([^{},]*,[^{}]*)\}/.exec(all[at]);
+    if (list && all.length >= 64) return undefined;
     if (list) all.push(...list[1].split(",").map((item) => all[at].slice(0, list.index) + item + all[at].slice(list.index + list[0].length)));
   }
   return all;
 }
-export const secretFile = (written: string) => spellings(written).some((file) => namesSecret(file) || (/[*?[]/.test(file) && file.toLowerCase().split("/").some((part) => /[*?[]/.test(part) && maySecret(part))));
+/** Whether `file` is named like one that holds keys, tokens or passwords. */
+export const secretFile = (written: string) => spellings(written)?.some((file) => namesSecret(file) || (/[*?[]/.test(file) && file.toLowerCase().split("/").some((part) => /[*?[]/.test(part) && maySecret(part)))) ?? true;
 /** The same, by the name as it is spelled alone. */
 export const namesSecret = (file: string) => SECRET_FILE.test(file) || SECRET_DIRECTORY.test(file) || /^\/proc\/self\/environ$/.test(file);
 const HIDDEN_SECRETS = [".env", ".env.local", ".env.production", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".ssh", ".aws", ".gnupg", ".kube", ".docker"];
