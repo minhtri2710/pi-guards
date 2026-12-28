@@ -4923,3 +4923,9 @@ test("text that a builtin or arithmetic computes later runs the substitution in 
     // A substitution that never ends runs nothing.
     "re='x[^`]*'; grep \"$re\" f", "P='s/foo[$(]/x/'; sed \"$P\" f", "for f in 'a[1] `b' c; do echo $f; done"]);
 });
+
+test("a substitution in quotes behind any bracket the shell computes in is read", () => {
+  for (const command of ["echo ${x#$'\\''}$[${x#[}]'$(sudo ls)']", "echo $[${x#[}]'$(sudo ls)']", "echo ${[$'\\'''$(sudo ls)']}", ": ${[{'$(sudo ls)'}($'\\'')]}", "echo ${#['$(sudo ls)']}", "echo ${@:'a[$(sudo ls)]'}", "echo ${:'$(sudo ls)'}", "echo ${(f)x['$(sudo ls)']}", "echo ${=x['$(sudo ls)']}", "echo ${${x}['$(sudo ls)']}", "echo $x['$(sudo ls)']", String.raw`(( $'\44\#\x60\`sudo ls\`\x60' ))`.replaceAll("\\`", "`")])
+    assert.ok(reasonsOf(command, "/w").some((reason) => reason === "privilege escalation" || reason === "command too complex to check"), command);
+  silent(["echo ${#a[@]} ${@:1} ${*:2:3}", "echo ${x[1]} ${x#[} $x[1]", "echo $[ 1 + 2 ]", "echo ${@:-'$(sudo ls)'}", "echo ${x#'$(sudo ls)'}"]);
+});

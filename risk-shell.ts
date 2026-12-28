@@ -268,7 +268,12 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   // `ansi` where the shell computes.
   const computedAnsi = (start: number, more = true, ends = ""): number => {
     const at = (word ?? "").length, end = ansi(start, more);
-    if (end < s.length) computedQuote(word!.slice(at), ends);
+    if (end < s.length) {
+      const decoded = word!.slice(at), raw = s.slice(start, end);
+      computedQuote(decoded, ends);
+      // zsh looks for them before it decodes.
+      if (raw !== decoded) computedQuote(raw);
+    }
     return end;
   };
   // The body of a double-quoted string from `start`, after its opening quote, into `word`; the index of the closing quote.
@@ -289,7 +294,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     add("${");
     let j = start + 2, end: number;
     // Where an index opens, and how deep in it `j` is; the offset of `${x:1}` is computed to the end, as an index is.
-    const head = /^[#!]?\w+(\[|:(?![-=?+]))?/.exec(s.slice(j, j + 200)), open = head?.[1] === "[" ? j + head[0].length - 1 : -1;
+    const head = /^[#!=~^]*(?:\([^()]*\))?(?:\w+|[@*])?(\[|:(?![-=?+]))?/.exec(s.slice(j, j + 200)), nested = s.startsWith("${", j), open = head?.[1] === "[" ? j + head[0].length - 1 : -1;
     let index = head?.[1] === ":" ? Infinity : 0;
     for (; j < s.length; j++) {
       const d = s[j];
@@ -307,7 +312,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       else if (s.startsWith("$(", j)) { j = paren(s, j + 2); add(SUBSTITUTED); }
       else if (d === "`") { j = tick(s, j + 1, inQuotes); add(SUBSTITUTED); }
       else {
-        if (d === "[" && (index || j === open)) index++;
+        if (d === "[" && (index || j === open || (nested && s[j - 1] === "}"))) index++;
         else if (d === "]" && index && !--index && /^:(?![-=?+])/.test(s.slice(j + 1, j + 3))) index = Infinity;
         add(d);
       }
@@ -329,7 +334,12 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       else if (s.startsWith("$'", j) && (end = computedAnsi(j + 2, false, kind + close)) < s.length) j = end;
       else if (d === "'") { const quote = s.indexOf("'", j + 1); if (quote < 0) break; computedQuote(s.slice(j + 1, quote), kind + close); j = quote; }
       else if (d === '"') { j = dquote(j + 1); if (j >= s.length) break; }
-      else if (d === "$" && (end = dollar(j, true)) >= 0) j = end;
+      else if (d === "$" && (end = dollar(j, true)) >= 0) {
+        // bash counts a bracket inside `${...}` towards the end of `$[...]`.
+        const inner = s.slice(j + 1, end);
+        if (kind === "[" && s[j + 1] === "{" && inner.split("[").length !== inner.split("]").length) unsure();
+        j = end;
+      }
       else if (s.startsWith("$(", j)) j = paren(s, j + 2);
       else if (d === "`") j = tick(s, j + 1, false);
       else if (d === kind) level++;
@@ -374,6 +384,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
       if (/[;|&(\n]/.test(c) || (/[<>]/.test(c) && s[i + 1] !== "(")) { closed = false; words = [...array.words, array.word, ...words]; array = undefined; }
     } else if (c === "(" && word !== undefined && !quoted && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/.test(word)) { array = { words, word: `${word}()` }; words = []; word = undefined; plain = false; continue; }
     if (c === "[" && (index || (!quoted && (word === undefined ? array : /^[A-Za-z_]\w*$/.test(word))))) index++;
+    else if (c === "[" && /\$\w+$/.test((word ?? "").slice(-200))) index++;
     else if (c === "]" && index) index--;
     if (c === "[" && !unread && !quoted && (word === undefined ? array : /^[A-Za-z_]\w*$/.test(word)) && !pattern()) {
       INDEX.lastIndex = i;
