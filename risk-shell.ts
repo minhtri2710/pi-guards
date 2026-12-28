@@ -149,6 +149,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   const grouped = () => groups.some((group) => group.reads);
   // Closes the innermost group that ends with `end`, and what was left open in it.
   const close = (end: string) => { const at = groups.findLastIndex((group) => group.end === end); if (at >= 0) groups.length = at; };
+  // A number or a name in `[[ ... ]]` is computed, in each part that `&&`, `||` and a group split it into.
+  const tested = () => { if (words.some((item) => /^-(?:eq|ne|lt|le|gt|ge|v)$/.test(item))) for (const item of words) computedLater(item); };
   const quoting = () => { if (/^(?:\d*|&)$/.test(word ?? "")) literal = true; };
   const endWord = () => {
     if (word !== undefined) {
@@ -178,7 +180,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
         if (/^(?:for|select|function)$/.test(bare)) name = words.length + 1;
         if (bare === "[[") test = true;
       }
-      if (complete) test = false;
+      if (complete && test) { tested(); test = false; }
       // `time` with its options, and `function f`, stand before a command as a keyword does.
       plain = (plain && bare !== undefined && (KEYWORDS.has(bare) || bare === "time" || (/^-[p-]$/.test(bare) && (last === "time" || last === "-p")))) || (named && last === "function");
       quoted = false;
@@ -188,6 +190,7 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
   };
   const endCommand = (nextPiped = false, joined = false) => {
     endWord();
+    if (test) tested();
     const empty = !words.length && !heredocs.length;
     if (!empty) {
       commands.push({ words, heredocs, piped, joined: pipeBefore });
@@ -272,6 +275,8 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     }
     if (!closed) complex = true;
   };
+  // The same for text that is computed later.
+  const computedLater = (text: string) => { const later = laterRun(text); if (later) computedQuote(later); };
   // `ansi` where the shell computes.
   const computedAnsi = (start: number, more = true, ends = ""): number => {
     const at = (word ?? "").length, end = ansi(start, more);
@@ -491,9 +496,10 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     else if (c === ")") { depth = Math.max(0, depth - 1); endCommand(); close(")"); piped = grouped(); }
     else if (c === ";" || c === "&") {
       const open = cases.at(-1), next = c === ";" && /[;&]/.test(s[i + 1] ?? "") && open?.depth === depth && open.head < 0;
-      if (s[i + 1] === c) i++;
-      else test = false;
+      const single = s[i + 1] !== c;
+      if (!single) i++;
       endCommand();
+      if (single) test = false;
       // `;;`, `;&` and `;;&` end a branch: a pattern or `esac` follows.
       if (next) open!.from = 0;
     }

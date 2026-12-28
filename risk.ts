@@ -289,7 +289,7 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   if ((name === "mv" ? mvSources : /^(?:rm|rmdir|unlink|truncate|shred)$/.test(name) ? operands : []).some((target) => writesOutside(target, cwd))) reasons.push(OUTSIDE);
   if (readsSecret(name, args, words, cwd)) reasons.push(SENSITIVE_READ);
   // Text that is computed as a number or a name, now or once it is stored, runs a substitution in an index, quoted or not: `let 'a[$(x)]=1'`, `x='a[$(x)]'; echo $((x))`.
-  const computes = /^(?:let|declare|typeset|local|readonly|export|read|getopts|for|select|set)$/.test(name) || (name === "[[" && args.some((arg) => /^-(?:eq|ne|lt|le|gt|ge|v)$/.test(arg))) || (/^(?:test|\[|printf)$/.test(name) && args.some((arg) => arg.startsWith("-v")));
+  const computes = /^(?:let|declare|typeset|local|readonly|export|read|getopts|for|select|set)$/.test(name) || (/^(?:test|\[|printf)$/.test(name) && args.some((arg) => arg.startsWith("-v")));
   for (const text of [...words.slice(0, at).filter((word) => ASSIGNMENT.test(word)), ...(computes ? args : []), ...(name === "read" ? heredocs : [])]) {
     const later = laterRun(text), end = "x" + later.replace(/[^x]/g, "");
     if (later) reasons.push(...risks(`: <<${end}\n${later}\n${end}\n`, cwd));

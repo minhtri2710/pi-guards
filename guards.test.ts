@@ -4953,3 +4953,15 @@ test("arithmetic that never ends stays cheap", () => {
   assert.ok(reasonsOf("echo " + "$(( ".repeat(2250), "/w").includes("command too complex to check"));
   assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
 });
+
+test("each part of a [[ ]] is read for what it computes", async () => {
+  const hidden = ["[[ -n x && 1 -lt 'a[$(sudo ls)]' ]]", "[[ (1 -eq 'a[$(sudo ls)]') ]]", "[[ -z x || -v 'a[$(sudo ls)]' ]]", "[[ ! ( -n x && ( 'a[$(sudo ls)]' -eq 1 ) ) ]]", "[[ a =~ (b|a) && 1 -eq 'a[$(sudo ls)]' ]]", "if [[ 1 -eq 'a[$(sudo ls)]' ]]; then :; fi", "{ [[ -n x && 1 -eq 'a[$(sudo ls)]' ]]; }"];
+  for (const command of hidden) assert.ok(reasonsOf(command, "/w").includes("privilege escalation"), command);
+  silent(["[[ 1 = 1 && x = 'a[$(sudo ls)]' ]]", "[[ (x = 'a[$(sudo ls)]') ]]", "[[ 1 -eq 1 ]] && echo 'a[$(sudo ls)]'"]);
+  await withRules({ user: { deny: ["Bash(sudo *)"] } }, async ({ main, worker }) => {
+    for (const command of hidden) {
+      assert.match((await main("bash", { command }))?.reason ?? "", /rule Bash\(sudo/, command);
+      assert.equal((await worker("bash", { command })).ran, false, command);
+    }
+  });
+});
