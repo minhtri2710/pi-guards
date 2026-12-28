@@ -496,7 +496,7 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
   // `x='$(y)'; let "a[$x]"` runs y: a stored substitution counts where an index is made of its variable.
   const stored = commands.flatMap((item) => item.words.filter((word) => ASSIGNMENT.test(word) && laterRun(`x[${word}]`)));
   if (stored.length) {
-    const used = new Set(commands.flatMap((item) => item.words.flatMap((word) => [...word.matchAll(/\w\[([^\]]*)/g)].flatMap((index) => [...index[1].matchAll(/\$\{?(\w+)/g)].map((name) => name[1])))));
+    const used = new Set([...command.matchAll(/\w\[([^\]]*)/g)].flatMap((index) => [...index[1].matchAll(/\$\{?(\w+)/g)].map((name) => name[1])));
     for (const word of new Set(stored)) if (used.has(/^\w+/.exec(word)![0])) reasons.push(...laterRisks(`x[${word}]`, cwd));
   }
   // A download is code to what reads it through a pipe as code, and may be what any other command in the text runs:

@@ -4997,7 +4997,7 @@ test("an array behind text that does not end keeps the reason of that text", asy
 });
 
 test("text stored by a default, read, mapfile or a variable is read as computed", async () => {
-  const hidden = ["a=(1); unset 'a[$(sudo ls)]'", "read x <<< 'a[\\$(sudo ls)]'; echo $((x))", "mapfile n <<< 'a[$(sudo ls)]'; echo $((n))", "readarray n <<< 'a[$(sudo ls)]'; echo $((n))", ": ${n:='a[$(sudo ls)]'}; echo $((n))", ": \"${n:=a[\\$(sudo ls)]}\"; echo $((n))", "x='$(sudo ls)'; let \"a[$x]\"", "export x='`sudo ls`'; declare \"a[${x}]=1\""];
+  const hidden = ["a=(1); unset 'a[$(sudo ls)]'", "read x <<< 'a[\\$(sudo ls)]'; echo $((x))", "mapfile n <<< 'a[$(sudo ls)]'; echo $((n))", "readarray n <<< 'a[$(sudo ls)]'; echo $((n))", ": ${n:='a[$(sudo ls)]'}; echo $((n))", ": \"${n:=a[\\$(sudo ls)]}\"; echo $((n))", "x='$(sudo ls)'; let \"a[$x]\"", "a=(1 2); x='$(sudo ls)'; (( a[$x] ))", "a=(1 2); x='$(sudo ls)'; echo $(( a[$x] ))", "export x='`sudo ls`'; declare \"a[${x}]=1\""];
   for (const command of hidden) assert.ok(reasonsOf(command, "/w").includes("privilege escalation"), command);
   silent(["read -r x <<< 'a[\\$(sudo ls)]'", "echo ${n:-'a[$(sudo ls)]'}", "x='$(sudo ls)'; echo \"$x\"", "x='$(sudo ls)'; echo \"a[$y]\"", "unset 'a[1]' b", "x='$(date)'; let \"a[$x]\""]);
   await withRules({ user: { deny: ["Bash(sudo *)"] } }, async ({ main, worker }) => {
