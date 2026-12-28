@@ -2466,7 +2466,7 @@ async function withRules(files: { user?: unknown; project?: unknown }, use: (gat
   const gate = (globalThis as any)[Symbol.for("pi-guards.host")].extensions("rules")[0];
   const worker = async (tool: string, input: JsonObject, cwd = project) => {
     let ranTool = false;
-    const extra = defineExtension({ name: "rules-tools", tools: ["bash", "read", "grep", "edit", "mcp__docs__lookup"].map((name) => defineTool({ name, description: name, parameters: Type.Object({}, { additionalProperties: true }), execute: async () => { ranTool = true; return { output: [{ type: "text", text: "ok" }] }; } })) });
+    const extra = defineExtension({ name: "rules-tools", tools: ["bash", "read", "grep", "edit", "swarm", "mcp__docs__lookup"].map((name) => defineTool({ name, description: name, parameters: Type.Object({}, { additionalProperties: true }), execute: async () => { ranTool = true; return { output: [{ type: "text", text: "ok" }] }; } })) });
     const faux = fauxProvider(), models = createModels(), registry = createRegistry();
     models.setProvider(faux.provider);
     let system = "";
@@ -4086,7 +4086,7 @@ test("a keyword that is an argument hides no word behind it, also in brackets, f
 
 test("the judge, not the decision model, answers a call the guard could not read", async () => {
   await withRules({}, async ({ main, worker, judged }) => {
-    for (const [command, reason] of [["$x ls", "command hidden in an expansion"], ["printf '%s' 'sudo ls' | sh", "piping text into a shell"], ["a=(1)ls", "command too complex to check"], ["LD_PRELOAD=./x.so ls", "setting a variable that runs code"]]) {
+    for (const [command, reason] of [["$x ls", "command hidden in an expansion"], ["printf '%s' 'sudo ls' | sh", "piping text into a shell"], ["LD_PRELOAD=./x.so ls", "setting a variable that runs code"]]) {
       assert.equal(riskOf(command), reason, command);
       for (const gate of [main, worker]) { judged.length = 0; await gate("bash", { command }); assert.deepEqual(judged, ["model"], command); }
     }
@@ -4347,9 +4347,8 @@ test("past the limits of the walk a command still asks, a deny rule still denies
     assert.deepEqual(harmless.map((command) => [riskOf(command, "/w"), check.budget < 0, check.rest < 0]), [[TOO_COMPLEX, true, false], [TOO_COMPLEX, true, true]]);
     await withRules({ user: { allow: ["Bash(*)"] } }, async ({ main, worker, judged }) => {
       for (const command of harmless) for (const run of [main, worker]) {
-        judged.length = 0;
         await run("bash", { command });
-        assert.deepEqual(judged, ["model"], "only the judge may clear it");
+        assert.deepEqual(judged, [], "only a person may clear it");
       }
     });
     await withRules({ user: { deny: ["Bash(npm publish *)"], allow: ["Bash(*)"] } }, async ({ main, worker, judged }) => {
@@ -4854,4 +4853,28 @@ test("a session allow for a command too complex to check covers its exact text a
   assert.ok(offered[0].includes("Allow this exact command for this session"));
   answer = "Deny once";
   assert.match((await main.call(spent + "git push --force")).reason, /did not allow/);
+});
+
+test("a command too complex to check is a person's to answer, whatever else the call does", async () => {
+  const hidden = "env -Z ".repeat(12) + "ls; cat .env", complex = /too complex to check/;
+  const calls: [string, JsonObject, RegExp][] = [
+    ["bash", { command: hidden }, complex],
+    ["bash", { command: "a=(1)ls" }, complex],
+    ["bash", { command: "git push; a=(1)ls" }, complex],
+    ["bash", { command: "a=(1)ls; sudo ls" }, /privilege escalation/],
+    ["swarm", { action: "verify", checks: ["git push", "a=(1)ls"] }, complex],
+    ["edit", { path: "file://%ZZ" }, complex],
+  ];
+  await withRules({}, async ({ main, worker, judged, prompts }) => {
+    for (const [tool, input, reason] of calls) {
+      const name = JSON.stringify(input);
+      assert.match((await main(tool, input))?.reason ?? "", reason, name);
+      prompts.length = 0;
+      await main(tool, input, true);
+      assert.equal(prompts.length, 1, name);
+      const { ran, parked } = await worker(tool, input);
+      assert.ok(!ran && parked, name);
+      assert.deepEqual(judged, [], name);
+    }
+  });
 });

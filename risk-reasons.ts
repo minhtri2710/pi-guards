@@ -19,6 +19,7 @@ export const SECRET_UPLOAD = "sending secrets to another machine";
 export const VARIABLE_RUNS_CODE = "setting a variable that runs code";
 export const TEXT_INTO_SHELL = "piping text into a shell";
 export const HIDDEN_IN_EXPANSION = "command hidden in an expansion";
+/** Not all of the call was read, so it may have any other reason. */
 export const TOO_COMPLEX = "command too complex to check";
 /** Some of the folders a command may run in were left out, so what it does there may have any other reason. */
 export const MANY_FOLDERS = "running in too many folders to check";
@@ -56,12 +57,12 @@ export const HARD_REASONS: ReadonlySet<string> = new Set([
 export const ALWAYS_ASK: ReadonlySet<string> = new Set([PRIVILEGE, DISK_SYSTEM, SYSTEM_FILE, DOWNLOAD_INTO_SHELL, SECRET_UPLOAD]);
 
 /** Reasons only a person answers, whatever other reason the call has: no model sees the call. */
-export const PERSON_ONLY: ReadonlySet<string> = new Set([MCP_REASON, SENSITIVE_READ, UNREAD_INDEX, MANY_FOLDERS, GRANTS]);
-/** Reasons the decision model may not clear, whatever other reason the call has: the judge reads what the user asked for. The guard could not read what runs for the last four, so they may hide any of the others. */
-export const JUDGE_ONLY: ReadonlySet<string> = new Set([PUSH, PUBLISH, MAY_DEPLOY, METADATA_REASON, ...ALWAYS_ASK, HIDDEN_IN_EXPANSION, TEXT_INTO_SHELL, TOO_COMPLEX, VARIABLE_RUNS_CODE]);
+export const PERSON_ONLY: ReadonlySet<string> = new Set([MCP_REASON, SENSITIVE_READ, TOO_COMPLEX, UNREAD_INDEX, MANY_FOLDERS, GRANTS]);
+/** Reasons the decision model may not clear, whatever other reason the call has: the judge reads what the user asked for. The guard could not read what runs for the last three, so they may hide any of the others. */
+export const JUDGE_ONLY: ReadonlySet<string> = new Set([PUSH, PUBLISH, MAY_DEPLOY, METADATA_REASON, ...ALWAYS_ASK, HIDDEN_IN_EXPANSION, TEXT_INTO_SHELL, VARIABLE_RUNS_CODE]);
 
-/** True when any of `reasons` is person-only, names a file or says that not all was read: a session key for the program would clear the command it hides, so only its exact text may be allowed. */
-export const needsExactText = (reasons: readonly string[]) => reasons.some((reason) => reason === TOO_COMPLEX || ALWAYS_ASK.has(reason) || PERSON_ONLY.has(reason) || FILE_TARGET_REASONS.has(reason));
+/** True when any of `reasons` is person-only or names a file: a session key for the program would clear the command it hides, so only its exact text may be allowed. */
+export const needsExactText = (reasons: readonly string[]) => reasons.some((reason) => ALWAYS_ASK.has(reason) || PERSON_ONLY.has(reason) || FILE_TARGET_REASONS.has(reason));
 
 /** The reason that decides who answers when a call has several: an always-ask one, then a person-only one, then a hard one, then a file-target one (it keeps a session key from clearing the call), then the first. */
 export function strongest(reasons: readonly string[]): string | undefined {
