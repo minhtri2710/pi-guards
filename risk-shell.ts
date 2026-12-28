@@ -307,10 +307,12 @@ export function lex(s: string, from: number, until?: ")", spans?: [number, numbe
     let j = start + 2, end: number;
     // Where an index opens, and how deep in it `j` is; the offset of `${x:1}` is computed to the end, as an index is.
     const head = /^[#!=~^]*(?:\([^()]*\))?(?:\w+|[@*])?(\[|:(?![-=?+]))?/.exec(s.slice(j, j + 200)), nested = s.startsWith("${", j), open = head?.[1] === "[" ? j + head[0].length - 1 : -1;
+    // `${x:=text}` stores the text.
+    const stores = /^\w+:{0,2}=/.test(s.slice(j, j + 200)) ? word!.length : -1;
     let index = head?.[1] === ":" ? Infinity : 0;
     for (; j < s.length; j++) {
       const d = s[j];
-      if (d === "}") { add(d); return j; }
+      if (d === "}") { if (stores >= 0) computedLater(word!.slice(stores)); add(d); return j; }
       if (d === "\\") { if (s[j + 1] !== "\n") add(s[j + 1] ?? ""); j++; }
       else if (d === '"') j = dquote(j + 1);
       else if (d === "'" && !inQuotes) {

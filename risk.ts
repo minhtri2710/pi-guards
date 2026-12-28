@@ -245,6 +245,11 @@ function readCommand(words: readonly string[], bodies: readonly string[], piped:
   check.runs[at] = { words, cwd, reasons };
   return reasons;
 }
+/** What `text` runs once it is computed. */
+function laterRisks(text: string, cwd: Cwd): string[] {
+  const later = laterRun(text), end = "x" + later.replace(/[^x]/g, "");
+  return later ? risks(`: <<${end}\n${later}\n${end}\n`, cwd) : [];
+}
 function programRisks(words: readonly string[], bodies: readonly string[], piped: boolean, cwd: Cwd): string[] {
   const name = programOf(words), at = start(words);
   // Redirects are not arguments: `cp evil ~/.bashrc 2> /dev/null` copies to ~/.bashrc. A here-string is input.
@@ -289,11 +294,9 @@ function programRisks(words: readonly string[], bodies: readonly string[], piped
   if ((name === "mv" ? mvSources : /^(?:rm|rmdir|unlink|truncate|shred)$/.test(name) ? operands : []).some((target) => writesOutside(target, cwd))) reasons.push(OUTSIDE);
   if (readsSecret(name, args, words, cwd)) reasons.push(SENSITIVE_READ);
   // Text that is computed as a number or a name, now or once it is stored, runs a substitution in an index, quoted or not: `let 'a[$(x)]=1'`, `x='a[$(x)]'; echo $((x))`.
-  const computes = /^(?:let|declare|typeset|local|readonly|export|read|getopts|for|select|set)$/.test(name) || (/^(?:test|\[|printf)$/.test(name) && args.some((arg) => arg.startsWith("-v")));
-  for (const text of [...words.slice(0, at).filter((word) => ASSIGNMENT.test(word)), ...(computes ? args : []), ...(name === "read" ? heredocs : [])]) {
-    const later = laterRun(text), end = "x" + later.replace(/[^x]/g, "");
-    if (later) reasons.push(...risks(`: <<${end}\n${later}\n${end}\n`, cwd));
-  }
+  const computes = /^(?:let|declare|typeset|local|readonly|export|read|getopts|for|select|set|unset|integer|exit|return|shift|repeat)$/.test(name) || (/^(?:test|\[|printf)$/.test(name) && args.some((arg) => arg.startsWith("-v")));
+  for (const text of [...words.slice(0, at).filter((word) => ASSIGNMENT.test(word)), ...(computes ? args : []), ...(/^(?:read|mapfile|readarray)$/.test(name) ? heredocs.map((body) => name === "read" && !args.some((arg) => /^-[a-zA-Z]*r/.test(arg)) ? body.replace(/\\([^])/g, "$1") : body) : [])])
+    reasons.push(...laterRisks(text, cwd));
   if (!name) return reasons;
   if (--check.budget < 0) return [TOO_COMPLEX];
   if (computed(name) && name !== "[" && name !== "[[") return [...reasons, HIDDEN_IN_EXPANSION];
@@ -489,6 +492,12 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
     check.closed = false;
     const words = command.split(/[\s;&|()`'"]+/).filter(Boolean);
     for (let index = 0; index < words.length; index++) reasons.push(...commandRisks(words.slice(index), [], false, cwd));
+  }
+  // `x='$(y)'; let "a[$x]"` runs y: a stored substitution counts where an index is made of its variable.
+  const stored = commands.flatMap((item) => item.words.filter((word) => ASSIGNMENT.test(word) && laterRun(`x[${word}]`)));
+  if (stored.length) {
+    const used = new Set(commands.flatMap((item) => item.words.flatMap((word) => [...word.matchAll(/\w\[([^\]]*)/g)].flatMap((index) => [...index[1].matchAll(/\$\{?(\w+)/g)].map((name) => name[1])))));
+    for (const word of new Set(stored)) if (used.has(/^\w+/.exec(word)![0])) reasons.push(...laterRisks(`x[${word}]`, cwd));
   }
   // A download is code to what reads it through a pipe as code, and may be what any other command in the text runs:
   // saved first (`curl -o a.sh x && sh a.sh`), or read through a substitution (`python3 <(curl x)`).
