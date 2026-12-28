@@ -149,7 +149,8 @@ export const namesShell = (words: readonly string[]) => /(?:^|[\s\/;&|('"])(?:ba
 export const codeVariable = (word: string) => CODE_VARIABLE.test(word) || /^NODE_OPTIONS\+?=(?:.*\s)?(?:-r|--require|--import|--loader|--experimental-loader)(?:[\s=]|$)/.test(word);
 
 /** ssh options that take the next word as their value. */
-export const sshTakesValue = (arg: string) => { const found = /^-[a-zA-Z]*?([BbcDEeFIiJLlmOoPpQRSWw])(.*)$/.exec(arg); return !!found && found[2] === ""; };
+const sshOption = (arg: string) => /^-[a-zA-Z\d]*?([BbcDEeFIiJLlmOoPpQRSWw])([^]*)$/.exec(arg);
+export const sshTakesValue = (arg: string) => sshOption(arg)?.[2] === "";
 // Windows spells programs with .exe in any case: PowerShell.EXE is powershell.
 export const interpreterOf = (name: string) => INTERPRETERS.find((program) => program.test(name.replace(/\.exe$/i, "")));
 
@@ -619,7 +620,9 @@ const NET_OPTIONS: readonly { names: RegExp; valued: RegExp; proxy: RegExp }[] =
 /** Whether nc, httpie, ssh or socat may reach beyond this machine: the host is the first operand, or for httpie the URL behind the method. */
 export function reachesRemote(name: string, args: readonly string[]) {
   const tool = NET_OPTIONS.find((item) => item.names.test(name)), valued = (arg: string) => name === "ssh" ? sshTakesValue(arg) : !!tool?.valued.test(arg);
-  if (!tool && name !== "ssh" || args.some((arg) => (tool?.proxy ?? /^-[a-zA-Z]*J|proxy|^(?:-o\s*)?hostname[\s=]/i).test(arg))) return true;
+  if (!tool && name !== "ssh" || args.some((arg) => (tool?.proxy ?? /^-[a-zA-Z\d]*J|proxy/i).test(arg))) return true;
+  // `-o HostName=` names the host in place of the operand.
+  if (name === "ssh" && args.some((arg, index) => { const option = sshOption(arg); return option?.[1] === "o" && /^\s*hostname[\s=]/i.test((option[2] || (args[index + 1] ?? "")).replace(/["']/g, "")); })) return true;
   const operands = args.filter((arg, index) => !arg.startsWith("-") && !valued(args[index - 1] ?? ""));
   return !LOCAL_URL.test(operands[/^(?:https?|xhs?)$/.test(name) && /^(?:get|post|put|patch|delete|head|options)$/i.test(operands[0] ?? "") ? 1 : 0] ?? "");
 }
