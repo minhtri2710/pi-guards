@@ -239,7 +239,16 @@ export function places(written: string, cwd: Cwd): { spelled: string[]; leads: s
 const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:(?:mcp-)?auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
 const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
 /** Whether `file` is named like one that holds keys, tokens or passwords. */
-export const secretFile = (file: string) => namesSecret(file) || (/[*?[]/.test(file) && file.toLowerCase().split("/").some((part) => /[*?[]/.test(part) && maySecret(part)));
+/** `file`, and what the shell makes of its brace lists, `.{env,x}`; past 64 spellings the rest stay as written. */
+function spellings(file: string): string[] {
+  const all = [file];
+  for (let at = 0; at < all.length && all.length < 64; at++) {
+    const list = /\{([^{},]*,[^{}]*)\}/.exec(all[at]);
+    if (list) all.push(...list[1].split(",").map((item) => all[at].slice(0, list.index) + item + all[at].slice(list.index + list[0].length)));
+  }
+  return all;
+}
+export const secretFile = (written: string) => spellings(written).some((file) => namesSecret(file) || (/[*?[]/.test(file) && file.toLowerCase().split("/").some((part) => /[*?[]/.test(part) && maySecret(part))));
 /** The same, by the name as it is spelled alone. */
 export const namesSecret = (file: string) => SECRET_FILE.test(file) || SECRET_DIRECTORY.test(file) || /^\/proc\/self\/environ$/.test(file);
 const HIDDEN_SECRETS = [".env", ".env.local", ".env.production", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".ssh", ".aws", ".gnupg", ".kube", ".docker"];
@@ -252,11 +261,11 @@ const GLOB_PART = /\[[!^]?\]?(?:\[:\w+:\]|[^\]])*\]|[\s\S]/g;
  */
 function maySecret(part: string): boolean {
   const tokens: readonly string[] = part.match(GLOB_PART) ?? [], wild = (token: string) => token === "*" || token === "?" || token.length > 1;
-  const lead = tokens.findIndex(wild), dot = tokens.lastIndexOf("."), tail = tokens.slice(dot + 1);
+  const lead = tokens.findIndex(wild), dot = tokens.lastIndexOf("."), tail = tokens.slice(dot + 1), spelled = tokens.filter((token) => !wild(token)).length;
   const fits = (names: readonly string[], from = tokens) => names.some((name) => globFits(from, name));
   return part === "*.env" || (tokens[0] !== "*" && (lead > 0 || tokens.some((token) => /\w/.test(token) && !wild(token))) && fits(HIDDEN_SECRETS))
-    || (lead > 1 && (fits(KEY_FILES) || (dot > 0 && fits(SECRET_JSON))))
-    || (dot > 0 && tail.some(wild) && tail.filter((token) => !wild(token)).length > 1 && fits(["pem", "key", "p12", "pfx"], tail));
+    || (lead >= 0 && (lead > 1 || spelled > 3) && fits(KEY_FILES)) || (lead > 1 && dot > 0 && fits(SECRET_JSON))
+    || (dot > 0 && tail.some(wild) && (tail.filter((token) => !wild(token)).length > 1 || (tail.length > 2 && tail.every((token) => token !== "*" && token !== "?") && tail.some((token) => !wild(token)))) && fits(["pem", "key", "p12", "pfx"], tail));
 }
 /** Whether the glob made of `tokens` fits all of `name`, in time that grows with both. */
 function globFits(tokens: readonly string[], name: string): boolean {

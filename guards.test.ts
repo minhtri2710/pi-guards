@@ -4935,3 +4935,8 @@ test("the host an option names or hides counts", () => {
     assert.ok(reasonsOf(command, "/w").includes("sending secrets to another machine"), command);
   silent(["env | http --ssl tls1.2 http://localhost:3000", "env | ssh localhost hostname"]);
 });
+
+test("more spellings of a secret file name count", () => {
+  for (const command of ["cat ?d_rsa", "cat i[d]_rsa", "cat *_rsa", "cat .{env,x}", "cat .{e,x}n{v,y}", "cat server.[pk]e[my]"]) assert.ok(reasonsOf(command, "/w").includes("reading a sensitive file"), command);
+  silent(["cat *.[jt]s", "cat src/{a,b}.ts", "cat *.{json,md}", "cat *"]);
+});

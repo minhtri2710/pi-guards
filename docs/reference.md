@@ -228,7 +228,7 @@ What an agent reads goes to its model's provider. So reading a file that is name
 
 `.env.example`, `.env.sample`, `.env.template` and public keys do not ask.
 
-This covers `read`, `grep` when its path or glob names such a file, and shell commands that visibly read one: `cat`, `head`, `grep`, `jq`, `sed` and similar, `git show HEAD:.env`, `< .env`, and copying, moving or linking one to another name (`cp`, `mv`, `ln`, `install`, `rsync`). A pattern counts when it spells part of such a name, as `cat .e*` or `cat .en[v]` do; `cat *` and `cat *.json` do not. Calls from code mode scripts are checked the same way. Listing names (`ls ~/.ssh`) and using a key (`ssh host`) do not ask.
+This covers `read`, `grep` when its path or glob names such a file, and shell commands that visibly read one: `cat`, `head`, `grep`, `jq`, `sed` and similar, `git show HEAD:.env`, `< .env`, and copying, moving or linking one to another name (`cp`, `mv`, `ln`, `install`, `rsync`). A pattern counts when it spells part of such a name, as `cat .e*`, `cat .en[v]` or `cat .{env,x}` do; `cat *` and `cat *.json` do not. Calls from code mode scripts are checked the same way. Listing names (`ls ~/.ssh`) and using a key (`ssh host`) do not ask.
 
 To read one without a question, allow it: `Read(~/.kube/config)` in [your own rules](#your-own-rules).
 
