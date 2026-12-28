@@ -238,15 +238,32 @@ export function places(written: string, cwd: Cwd): { spelled: string[]; leads: s
 }
 const SECRET_FILE = /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/]+\.(?:pem|key|p12|pfx)|(?:(?:mcp-)?auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/\d+\/environ)$/i;
 const SECRET_DIRECTORY = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
-/** `file`, and what the shell makes of its brace lists, `.{env,x}`; undefined when lists are left past 64 spellings. */
-function spellings(file: string): string[] | undefined {
-  const all = [file];
-  for (let at = 0; at < all.length; at++) {
-    const list = /\{([^{},]*,[^{}]*)\}/.exec(all[at]);
-    if (list && all.length >= 64) return undefined;
-    if (list) all.push(...list[1].split(",").map((item) => all[at].slice(0, list.index) + item + all[at].slice(list.index + list[0].length)));
+/** The first brace list of `file` that stands in no other: where it opens, its own commas and its end. */
+function braceList(file: string): number[] | undefined {
+  const open: number[][] = [];
+  let found: number[] | undefined;
+  for (let at = 0; at < file.length; at++) {
+    if (file[at] === "{") open.push([at]);
+    else if (file[at] === ",") open.at(-1)?.push(at);
+    else if (file[at] === "}") {
+      const list = open.pop();
+      if (list && list.length > 1) found = [...list, at];
+      if (found && !open.length) break;
+    }
   }
-  return all;
+  return found;
+}
+/** `file`, and the names the shell makes of its brace lists, `.{env,x}`; undefined when they are more than 64. */
+function spellings(file: string): string[] | undefined {
+  const names = [file];
+  for (let at = 0; at < names.length;) {
+    const name = names[at], list = braceList(name);
+    if (!list) { at++; continue; }
+    // Each name here makes one finished name or more.
+    if (names.length + list.length - 2 > 64) return undefined;
+    names.splice(at, 1, ...list.slice(1).map((end, item) => name.slice(0, list[0]) + name.slice(list[item] + 1, end) + name.slice(list.at(-1)! + 1)));
+  }
+  return [file, ...names];
 }
 /** Whether `file` is named like one that holds keys, tokens or passwords. */
 export const secretFile = (written: string) => spellings(written)?.some((file) => namesSecret(file) || (/[*?[]/.test(file) && file.toLowerCase().split("/").some((part) => /[*?[]/.test(part) && maySecret(part)))) ?? true;

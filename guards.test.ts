@@ -5011,7 +5011,7 @@ test("text stored by a default, read, mapfile or a variable is read as computed"
 test("a name with more brace spellings than are read counts as secret", async () => {
   const letters = "{a,b,c,d,e,f,g,h}", command = "cat " + letters + "/" + letters + "/{.env,x}";
   assert.ok(reasonsOf(command, "/w").includes("reading a sensitive file"));
-  silent(["cat " + letters + "/{a,b,c}.ts", "cat {" + Array.from({ length: 100 }, (_, at) => "f" + at).join(",") + "}", "echo " + letters + letters + letters]);
+  silent(["cat " + letters + "/{a,b,c}.ts", "echo " + letters + letters + letters]);
   await withRules({}, async ({ main, worker }) => {
     assert.ok((await main("bash", { command }, false))?.block);
     const held = await worker("bash", { command });
@@ -5048,5 +5048,20 @@ test("zsh's other parameters and flags take an index too", async () => {
       assert.match((await main("bash", { command }))?.reason ?? "", /rule Bash\(sudo/, command);
       assert.equal((await worker("bash", { command })).ran, false, command);
     }
+  });
+});
+
+test("only finished brace spellings count towards the 64 that are read", async () => {
+  const list = (count: number, name = "f") => "{" + Array.from({ length: count }, (_, at) => name + at).join(",") + "}";
+  const silently = ["cat " + list(4, "a") + list(4, "b") + list(3, "c") + ".ts", "cat " + list(2) + list(2) + list(2) + list(2) + list(3) + ".ts", "cat " + list(8) + "/" + list(8) + ".ts", "cat " + list(64) + ".ts", "cat {a/" + list(20) + ",b/" + list(20) + ",c/" + list(20) + "}.ts"];
+  silent(silently);
+  for (const command of ["cat " + list(65) + ".ts", "cat " + list(5) + list(13) + ".ts", "cat " + list(8) + list(8) + "/{.env,x}", "cat {a/" + list(20) + ",b/{c,.env}}", "cat {x/{a,.env}", "cat .env{,.bak}"]) assert.ok(reasonsOf(command, "/w").includes("reading a sensitive file"), command);
+  const from = performance.now();
+  for (const name of ["{a,b}".repeat(20_000), "{".repeat(20_000) + "a,b" + "}".repeat(20_000), "{" + "a,".repeat(20_000) + "b}", "{a,".repeat(20_000)]) reasonsOf("cat " + name, "/w");
+  assert.ok(performance.now() - from < 20_000, "took " + (performance.now() - from) + " ms");
+  await withRules({}, async ({ main, worker, judged }) => {
+    assert.equal(await main("bash", { command: silently[0] }, false), undefined);
+    assert.equal((await worker("bash", { command: silently[0] })).ran, true);
+    assert.equal(judged.length, 0);
   });
 });
