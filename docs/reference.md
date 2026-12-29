@@ -58,7 +58,7 @@ A command that removes, moves or overwrites an existing file outside the workspa
 ### System changes
 
 - `sudo`, `su` and `doas`
-- `dd` and anything that writes to a disk
+- `dd` to a disk and anything else that writes to one
 - `crontab` and `defaults write`
 - Writing to a hidden file in your home folder, such as `~/.zshrc`
 - Setting a variable that makes another program run code, such as `LD_PRELOAD` or `GIT_SSH_COMMAND`
