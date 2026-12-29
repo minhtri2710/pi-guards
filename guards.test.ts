@@ -12,7 +12,7 @@ import { createRegistry, defineExtension, defineSignal, defineTool, Harness, Mem
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { ApprovalDecision, createApprovalExtension, decide, flagged, watchPending, type ApprovalRequest } from "./approval.ts";
 import { ALWAYS_ASK, FILE_TARGET_REASONS, HARD_REASONS, JUDGE_ONLY, strongest } from "./risk-reasons.ts";
@@ -24,6 +24,7 @@ import { createDecider, DEFAULT_THRESHOLD } from "./decision.ts";
 import { createJudge, LEFT_OUT, parseJudgement, uncommented, type Words } from "./judge.ts";
 import { wordsOf } from "./index.ts";
 import { agentSection, DEFAULTS, loadPolicy, type Policy, remotesAtStart } from "./policy.ts";
+import { RulesScreen, settingsScreen } from "./screens.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 import { WORKER_MCP_KEY, type WorkerMcpEntry } from "@minhtri2710/pi-durable-shared/guards-host";
 import { holdWorkerMcp, releaseWorkerMcp, workerMcpReady } from "@minhtri2710/pi-durable-shared/mcp-tools";
@@ -3167,6 +3168,17 @@ function terminal(rows = 40) {
 }
 const KEY: Record<string, string> = { up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D", enter: "\r", esc: "\x1b", clear: "\x15" };
 const stripAnsi = (text: string) => text.replace(/\x1b(?:\[[0-9;?]*[A-Za-z]|_[^\x07]*\x07)/g, "");
+
+test("the screens of /guards and /permissions fit a narrow terminal, where a wider line stops Pi", () => {
+  const stage = { theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text } as never, keys: new KeybindingsManager(TUI_KEYBINDINGS) as never, rows: () => 24, redraw: () => {}, waiting: () => "2 questions are waiting for you" };
+  const fits = (view: { render(width: number): readonly string[] }) => { for (const line of view.render(20)) assert.ok(visibleWidth(line) <= 20, line); };
+  const book = { lists: [{ name: "Block", color: "error" as const, about: "Calls these rules match never run.", rows: [{ key: "a", kind: "Command", text: "git push --force origin main", from: "all projects", about: "Saved in pi-guards.json", pick: async () => {} }] }, { name: "Ask", color: "warning" as const, about: "", rows: [] }, { name: "Allow", color: "success" as const, about: "", rows: [] }], notes: [] };
+  const choice = { label: "Command", hint: "a shell command, by its first words", question: "Which command?" };
+  const rules = new RulesScreen(stage, () => book, { actions: [choice], kinds: [choice], about: () => "The command and its arguments", preview: () => ["Saved as Bash(git push *)"], save: async () => ({ refused: "nothing is typed yet" }) }, () => {});
+  // The list, then each step of adding a rule.
+  for (let step = 0; step < 4; step++) { fits(rules); rules.handleInput(KEY.enter); }
+  fits(settingsScreen(stage, [{ id: "judge", label: "AI judge", about: "Reads a risky call, then allows it, blocks it or asks you.", value: "p/model", kind: "model", models: [] }], async () => ({}), () => {}));
+});
 
 test("/guards shows one row per setting, takes each choice in place, and shows what was saved", async () => {
   const { default: guards } = await import("./index.ts"), commands: Record<string, any> = {}, entries: any[] = [];

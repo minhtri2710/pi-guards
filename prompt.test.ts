@@ -19,6 +19,8 @@ test("the question shows the whole command and fits any width", () => {
     const command = lines.filter((line) => line.includes("┃")).map((line) => line.replace(/^ ┃ /, "")).join("").replace(/\s/g, "");
     assert.equal(command, question.command.replace(/\s/g, ""));
   }
+  // Too few rows for the question: what is shown instead fits as well.
+  for (const line of questionView(question, theme, keys, () => {}, () => {}, () => 8).render(10)) assert.ok(visibleWidth(line) <= 10, line);
 });
 
 test("the first option is preselected, the arrows move within the list, and Esc picks nothing", () => {

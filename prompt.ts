@@ -56,7 +56,7 @@ export function questionView(question: Question, theme: Theme, keys: Keybindings
       if (page < MIN_PAGE) {
         page = selected = 0;
         whole = false;
-        return [...head.slice(0, 1), ...note("This window is too small to show the whole question. Make it larger to answer it."), ` ${theme.fg("accent", "→")} ${options[0]}`, ...foot.slice(1)];
+        return [...head.slice(0, 1), ...note("This window is too small to show the whole question. Make it larger to answer it."), ...block(options[0], width, 3, ` ${theme.fg("accent", "→")} `, "   "), ...foot.slice(1)];
       }
       top = Math.max(0, Math.min(top, body.length - page));
       if (top <= read) read = Math.max(read, top + page);

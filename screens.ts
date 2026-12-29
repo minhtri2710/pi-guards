@@ -11,8 +11,8 @@ type Screen = Component & Focusable & { readonly capturesViewportInput?: boolean
 const wrapped = (text: string, width: number, indent = 2) => wrapTextWithAnsi(text, Math.max(1, width - indent)).map((line) => " ".repeat(indent) + line);
 const frame = ({ theme, waiting }: Stage, title: string, body: readonly string[], width: number) => {
   const [line] = new DynamicBorder((text) => theme.fg("border", text)).render(width), wait = waiting();
-  // Above the rest: in a small window Pi cuts the last lines.
-  return [line, truncateToWidth(title, width), ...(wait ? wrapped(theme.fg("warning", wait), width) : []), "", ...body, line];
+  // Above the rest: in a small window Pi cuts the last lines. No line is wider than the terminal, where Pi would stop.
+  return [line, title, ...(wait ? wrapped(theme.fg("warning", wait), width) : []), "", ...body, line].map((row) => truncateToWidth(row, width));
 };
 
 /** One line to type in. `submit` says why the text is refused, which leaves it there to correct, or takes it; `close` is Esc, with the text as it is then. `below` tells of the text as it is typed. */
@@ -158,7 +158,7 @@ export class AddRule implements Screen {
     const { choices } = this, side = Math.max(...choices.map(({ label }) => label.length)) + 2;
     return frame(this.stage, "Add a rule", [
       ...head(this.step + 1, this.step ? "For what?" : "What should happen?"),
-      ...choices.map(({ label, hint }, index) => truncateToWidth((index === this.at[this.step] ? theme.fg("accent", "→ " + label) : "  " + label) + " ".repeat(side - label.length) + theme.fg("dim", hint), width)),
+      ...choices.map(({ label, hint }, index) => (index === this.at[this.step] ? theme.fg("accent", "→ " + label) : "  " + label) + " ".repeat(side - label.length) + theme.fg("dim", hint)),
       "", ...wrapped(theme.fg("dim", "↑↓ move · enter choose · esc back"), width),
     ], width);
   }
@@ -233,7 +233,7 @@ export class RulesScreen implements Screen {
     });
     return frame(this.stage, "Permissions", [
       "  " + tabs, "",
-      ...lines.map((line) => truncateToWidth(line, width)),
+      ...lines,
       ...(all.length > height ? [theme.fg("dim", "  (" + (this.at + 1) + "/" + all.length + ")")] : []),
       ...below,
     ], width);
