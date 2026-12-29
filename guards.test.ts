@@ -331,7 +331,7 @@ test("deletionTargets gives the guard's own resolution of each path a command de
 test("allowing a command for the session runs that program again whatever its arguments; another program asks; a new session forgets it", async () => {
   const titles: string[] = [];
   let choice = "Allow rm for this session, any arguments";
-  const ui = { select: async (title: string, options: string[]) => { titles.push(options.join("|")); return choice; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
+  const ui = { select: async (_title: string, options: string[]) => { titles.push(options.join("|")); return choice; }, notify: () => {}, setWidget: () => {}, setStatus: () => {} };
   const main = await mainAgent({ findOfType: () => undefined, find: () => undefined }, ui);
   assert.equal(await main.call("rm -rf ../dist"), undefined);
   assert.equal(titles.length, 1);

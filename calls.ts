@@ -38,7 +38,7 @@ export function fileInput(tool: string, args: unknown): { path?: string; glob?: 
 }
 
 /** `command` is the call as a person reads it, whole: the approval key is made from it. `shell` holds the texts a shell runs and the directories each may run in. */
-export type Call = { command: string; shell?: { texts: readonly string[]; dirs: readonly (string | undefined)[] }; edit?: string; reads?: readonly string[]; mcp?: true };
+type Call = { command: string; shell?: { texts: readonly string[]; dirs: readonly (string | undefined)[] }; edit?: string; reads?: readonly string[]; mcp?: true };
 
 /** Undefined for a call the guards do not read. */
 export function callOf(tool: string, args: unknown, cwd?: string): Call | undefined {

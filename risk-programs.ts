@@ -437,7 +437,7 @@ function findFetch(words: readonly string[], depth: number, seen: Seen, id: numb
 }
 
 // The host must end at a port, a path or the end: `localhost:80@evil.com` names evil.com.
-export const LOCAL_URL = /^(?:https?:\/\/)?(?:localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:[/?#]|$)/i;
+const LOCAL_URL = /^(?:https?:\/\/)?(?:localhost|127(?:\.\d+){3}|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:[/?#]|$)/i;
 /**
  * Options that make where a fetch goes unknowable from its words: curl's redirects (a local server may send it
  * anywhere) and the files curl and wget read options or URLs from. A fetch with one is remote.

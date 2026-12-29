@@ -14,9 +14,9 @@ import { ASSIGNMENT, FOLDS, LITERAL, XARGS_INPUT, baseName, computed, foldCase, 
 import { commandKeys, runsOf } from "./risk.ts";
 import { settingsFile, updateConfig } from "./settings.ts";
 
-export type Kind = "bash" | "edit" | "read" | "mcp";
+type Kind = "bash" | "edit" | "read" | "mcp";
 /** `server` is set for an MCP rule of `projectAllow`: it holds for that server, as it was defined then, only. */
-export type Rule = { kind: Kind; pattern: string; text: string; file: string; server?: { name: string; fingerprint: string } };
+type Rule = { kind: Kind; pattern: string; text: string; file: string; server?: { name: string; fingerprint: string } };
 /** One entry as a file holds it, `value`, of the user's file, of `projectAllow` there, or of the project's own file. `rule` is absent when it cannot be read; `why` says that, or what else is wrong with it, and `problem` is how the user was told. */
 export type Entry = { list: List; from: "user" | "saved" | "project"; value: unknown; rule?: Rule; why?: string; problem?: string };
 /** `problems` are told to the user. `doubts` are the deny and ask entries nobody can read: what they were to catch is unknown, so every call asks.
@@ -26,7 +26,7 @@ export type PermissionRules = { project: string; trusted: boolean; offered: read
 export type Ruling = { kind: "deny" | "ask"; why: string } | { kind: "allow" };
 
 export const LISTS = ["deny", "ask", "allow"] as const;
-export type List = (typeof LISTS)[number];
+type List = (typeof LISTS)[number];
 /** Longest pattern read, so that none can stall Pi. */
 const MAX_PATTERN = 500;
 
@@ -43,7 +43,7 @@ function instead(text: string): string {
   return "a rule is Bash(git push *), Edit(~/notes/**), Read(~/.ssh/**), mcp__server__tool or mcp__server__*";
 }
 /** One rule, or why it cannot be read. */
-export function parse(value: unknown, file: string): Rule | string {
+function parse(value: unknown, file: string): Rule | string {
   if (typeof value !== "string") return "it is not text";
   const text = value.trim();
   if (text.length > MAX_PATTERN) return `it is longer than ${MAX_PATTERN} characters`;

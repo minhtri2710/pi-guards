@@ -49,7 +49,7 @@ class Field implements Screen {
   }
 }
 
-export type Setting = { id: string; label: string; about: string; value: string } & (
+type Setting = { id: string; label: string; about: string; value: string } & (
   | { kind: "switch" }
   | { kind: "model"; models: readonly string[] }
   | { kind: "text"; check: (text: string) => string | undefined }
@@ -97,7 +97,7 @@ export function settingsScreen(stage: Stage, settings: readonly Setting[], chang
 
 /** A rule, or an action on the list; `from` is where a rule comes from, and `kind` is absent for one that cannot be read. `pick` is what Enter does. */
 export type Row = { key?: string; kind?: string; text: string; from?: string; about: string; warn?: boolean; pick: () => Promise<void> };
-export type RuleList = { name: string; color: "error" | "warning" | "success"; about: string; rows: readonly Row[] };
+type RuleList = { name: string; color: "error" | "warning" | "success"; about: string; rows: readonly Row[] };
 export type Rulebook = { lists: readonly RuleList[]; notes: readonly string[] };
 /** What the steps of adding a rule show and do. `preview` tells what a text would save, and `save` saves it, or says why not. */
 export type Adding = {

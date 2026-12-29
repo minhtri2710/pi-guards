@@ -17,7 +17,7 @@ export type Judgement = { verdict: "allow" | "ask" | "block"; why: string; entry
 /** Undefined when nothing judged: the judge is off, the lists cannot be read, the command is too long, or the turn was cancelled. */
 export type Judge = (input: JudgeInput) => Promise<Judgement | undefined>;
 /** What the judge is told besides the call. */
-export type Briefing = { policy: Policy; remotes: readonly Remotes[]; projectRules: string };
+type Briefing = { policy: Policy; remotes: readonly Remotes[]; projectRules: string };
 /** Where a model call reports what it cost, so the session counts it. */
 export type RecordUsage = (call: { provider: string; model: string; usage: Usage }) => void;
 type Registry = {
@@ -33,7 +33,7 @@ const MAX_TOKENS = 4_000;
 
 const listed = (entries: readonly string[]) => entries.length ? entries.map((entry, index) => `${index + 1}. ${entry}`).join("\n") : "(none)";
 /** The judge's instructions: the same text for the whole session, so a provider can cache it. */
-export const instructions = (policy: Policy) => `You decide whether a coding agent's call may run on the user's machine without asking the user. A rule-based guard flagged the call for the reason in "flag"; most flagged calls are ordinary work.
+const instructions = (policy: Policy) => `You decide whether a coding agent's call may run on the user's machine without asking the user. A rule-based guard flagged the call for the reason in "flag"; most flagged calls are ordinary work.
 
 The user set four lists.
 
