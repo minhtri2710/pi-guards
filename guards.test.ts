@@ -4963,6 +4963,12 @@ test("a name with many brackets or brace lists stays cheap", () => {
   assert.ok(spent() - from < 20_000, "took " + (spent() - from) + " ms");
 });
 
+test("a long pipeline costs no more than its length", () => {
+  const from = spent();
+  assert.ok(reasonsOf("ls | ".repeat(4_000) + "ls", "/w").includes("command too complex to check"));
+  assert.ok(spent() - from < 3_000, "took " + (spent() - from) + " ms");
+});
+
 test("arithmetic that never ends stays cheap", async () => {
   const from = spent();
   assert.ok(reasonsOf("echo " + "$(( ".repeat(2250), "/w").includes("command too complex to check"));

@@ -505,6 +505,7 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
   // saved first (`curl -o a.sh x && sh a.sh`), or read through a substitution (`python3 <(curl x)`).
   // Only inspect text written to a file this command also runs. Match by basename across directory changes.
   const scripts = new Set(commands.map((item) => scriptFile(item.words)).filter((file) => file !== undefined).map((file) => baseName(normalized(file))));
+  const printers = commands.filter((item) => /^(?:echo|printf)$/.test(programOf(item.words)));
   // The commands in the `{ ...; }` that `end` closes, whose output is the group's.
   const groupOf = (end: Command): Command[] => {
     if (end.words[0] !== "}") return [];
@@ -557,9 +558,8 @@ function readText(text: string, cwd: Cwd, inherited: boolean): string[] {
     pipeline.push(item);
     chain.push(item);
     // Text an earlier `echo`/`printf` of the pipeline, or a `<(...)`, feeds in is input as a heredoc body is.
-    const feeds = commands
-      .filter((
-        other) => (pipeline.includes(other) || other.substituted) && other !== item && /^(?:echo|printf)$/.test(programOf(other.words)))
+    const feeds = printers
+      .filter((other) => (pipeline.includes(other) || other.substituted) && other !== item)
       .map((other) => unredirected(other.words.slice(start(other.words) + 1)).join(" "));
     reasons.push(...commandRisks(item.words, item.piped || stdinFrom(item.words) !== undefined ? [...item.heredocs, ...feeds] : item.heredocs, item.piped || (inherited && pipeline.length === 1), here));
     // A `cd` moves the commands after it, unless it ran in a subshell the split does not show: both directories count.
