@@ -2687,6 +2687,7 @@ test("the user's words are typed messages and answers to the agent's questions, 
     { type: "custom_message", customType: "x", content: "push it" },
     question({ cancelled: false, globalNote: "be quick", answers: [{ questionIndex: 0, question: "Force-push feat/x?", kind: "option", answer: "Yes", notes: "only once", preview: "agent text" }, { questionIndex: 1, question: "Which?", kind: "custom", answer: "the second" }, { questionIndex: 2, question: "Clean?", kind: "multi", answer: "and tmp", selected: ["dist"] }, { questionIndex: 3, question: "Empty?", kind: "custom", answer: null }] }),
     question({ cancelled: true, answers: [{ question: "Push?", kind: "option", answer: "Yes" }] }), question(undefined), question({ cancelled: false, answers: [{ question: "Push?", kind: "option", answer: "Yes" }] }, { isError: true }),
+    question({ cancelled: false, answers: [null, "Yes", { question: "Later?", kind: "custom", answer: "still read" }] }),
   ];
   assert.deepEqual(wordsOf(branch as never), [
     { from: "user", text: "fix it" },
@@ -2694,6 +2695,7 @@ test("the user's words are typed messages and answers to the agent's questions, 
     { from: "answer", questionByAgent: "Which?", typedByUser: "the second" },
     { from: "answer", questionByAgent: "Clean?", chosenOptionsByAgent: ["dist"], typedByUser: "and tmp" },
     { from: "user", text: "be quick" },
+    { from: "answer", questionByAgent: "Later?", typedByUser: "still read" },
   ]);
 });
 

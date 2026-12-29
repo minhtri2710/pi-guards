@@ -58,11 +58,13 @@ export const wordsOf = (branch: Branch): Words[] => branch.flatMap((entry): Word
   const { message } = entry;
   if (message.role === "user") { const text = textOf(message as never); return text ? [{ from: "user", text }] : []; }
   if (message.role !== "toolResult" || message.toolName !== QUESTION_TOOL || message.isError) return [];
-  const { answers, cancelled, globalNote } = (message.details ?? {}) as { answers?: { question?: unknown; kind?: unknown; answer?: unknown; selected?: unknown; notes?: unknown }[]; cancelled?: unknown; globalNote?: unknown };
+  const { answers, cancelled, globalNote } = (message.details ?? {}) as { answers?: ({ question?: unknown; kind?: unknown; answer?: unknown; selected?: unknown; notes?: unknown } | null)[]; cancelled?: unknown; globalNote?: unknown };
   if (cancelled !== false || !Array.isArray(answers)) return [];
   const texts = (...values: unknown[]) => values.filter((value): value is string => typeof value === "string" && value.trim() !== "");
   return [
-    ...answers.flatMap(({ question, kind, answer, selected, notes }): Words[] => {
+    // An answer that is no object says nothing, and hides none of the others.
+    ...answers.flatMap((given): Words[] => {
+      const { question, kind, answer, selected, notes } = given ?? {};
       const chosen = kind === "option" ? texts(answer) : Array.isArray(selected) ? texts(...selected) : [], typed = texts(kind === "option" ? undefined : answer, notes).join("\n");
       return typeof question === "string" && (chosen.length || typed) ? [{ from: "answer", questionByAgent: question, ...(chosen.length ? { chosenOptionsByAgent: chosen } : {}), ...(typed ? { typedByUser: typed } : {}) }] : [];
     }),
