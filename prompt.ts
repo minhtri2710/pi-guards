@@ -1,5 +1,5 @@
 import { DynamicBorder, type ExtensionContext, type KeybindingsManager, keyHint, keyText, rawKeyHint, type Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Component, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 /** One approval question. `title` names who asks and why, `command` is what would run, `advice` what the models said of it; all without control characters. `window` opens it over the whole window, however short it is; `cancel` says what Esc does when that is not to deny; `settle` is for one that opens as a screen closes. */
 export type Question = { title: string; command: string; advice: readonly string[]; options: readonly string[]; window?: true; cancel?: string; settle?: boolean };
@@ -22,6 +22,8 @@ export const afterQuiet = (input: (data: string) => void) => {
 };
 /** The fewest rows of a text worth paging through. */
 const MIN_PAGE = 3;
+/** The fewest columns: the arrow before an answer and one wide character. In fewer a line would be cut, or be wider than the terminal, where Pi would stop. */
+const MIN_WIDTH = 5;
 
 /**
  * The question as Pi's dialogs look, with the command set apart. The command is never cut: it is what the person allows.
@@ -48,7 +50,7 @@ export function questionView(question: Question, theme: Theme, keys: Keybindings
       });
       const foot = ["", ...block(`${rawKeyHint("↑↓", "navigate")}  ${keyHint("tui.select.confirm", "select")}  ${keyHint("tui.select.cancel", cancel)}`, width, 1, " "), ...border.render(width)];
       if (width !== wide) { wide = width; top = read = 0; }
-      const rows = room(), around = head.length + 1 + answers(true).length + foot.length;
+      const rows = width < MIN_WIDTH ? 0 : room(), around = head.length + 1 + answers(true).length + foot.length;
       if (around + body.length <= rows) { page = 0; whole = true; return [...head, ...body, "", ...answers(true), ...foot]; }
       const note = (text: string) => block(theme.fg("warning", text), width, 1, " ");
       const where = (from: number, to: number) => note(`Lines ${from}-${to} of ${body.length}. ${keyText("tui.select.pageDown")} and ${keyText("tui.select.pageUp")} turn the page; the other answers open at the end.`);
@@ -56,7 +58,7 @@ export function questionView(question: Question, theme: Theme, keys: Keybindings
       if (page < MIN_PAGE) {
         page = selected = 0;
         whole = false;
-        return [...head.slice(0, 1), ...note("This window is too small to show the whole question. Make it larger to answer it."), ...block(options[0], width, 3, ` ${theme.fg("accent", "→")} `, "   "), ...foot.slice(1)];
+        return [...head.slice(0, 1), ...note("This window is too small to show the whole question. Make it larger to answer it."), ...block(options[0], width, 3, ` ${theme.fg("accent", "→")} `, "   "), ...foot.slice(1)].map((line) => truncateToWidth(line, width));
       }
       top = Math.max(0, Math.min(top, body.length - page));
       if (top <= read) read = Math.max(read, top + page);

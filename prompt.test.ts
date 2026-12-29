@@ -21,6 +21,13 @@ test("the question shows the whole command and fits any width", () => {
   }
   // Too few rows for the question: what is shown instead fits as well.
   for (const line of questionView(question, theme, keys, () => {}, () => {}, () => 8).render(10)) assert.ok(visibleWidth(line) <= 10, line);
+  // Too few columns: nothing but the first answer can be picked, as the command would be cut.
+  const picked: (string | undefined)[] = [], narrow = questionView({ ...question, command: "漢字" }, theme, keys, (choice) => picked.push(choice), () => {}, room);
+  for (const width of [1, 2, 3, 4]) {
+    for (const line of narrow.render(width)) assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
+    for (const input of ["down", "enter"]) narrow.handleInput!(input);
+  }
+  assert.deepEqual(picked, Array(4).fill("Deny once"));
 });
 
 test("the first option is preselected, the arrows move within the list, and Esc picks nothing", () => {
