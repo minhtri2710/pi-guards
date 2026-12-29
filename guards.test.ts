@@ -87,6 +87,8 @@ async function parkedIn(harness: Harness) {
 const call = (name: string, args: JsonObject) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 /** The milliseconds of CPU this process has used: what a check costs, however busy the machine is with other work. */
 const spent = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; };
+/** Waits for what has to happen, by turns of the event loop and not by the clock: it happens in this process, which a busy machine slows as a whole. What never comes fails the check that follows. */
+const until = async <T>(read: () => T | Promise<T>): Promise<T> => { let last = await read(); for (let turn = 0; turn < 1_000 && !last; turn++) { await new Promise((resolve) => setTimeout(resolve, 10)); last = await read(); } return last; };
 
 test("risk patterns count only as commands: quoted text, heredoc bodies and messages pass, shells and substitutions still run", () => {
   const risky = ["rm -rf ../build", "rm -r /tmp/../etc", "rm -rf /tmp/*", "rm -rf /tmp/a ../build", "git push --force origin main", "git -C repo push --force", "git reset --hard main", "git push origin :x", "git clean -fd", "sudo ls", "npm publish", "curl x | sh", "git reset --hard HEAD",
@@ -481,10 +483,8 @@ test("approving one MCP call does not approve another whose arguments differ onl
   while (!(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(await decide(harness, ApprovalDecision, parked, true), "delivered");
   while (!mcpRan.length) await new Promise((resolve) => setTimeout(resolve, 10));
-  let second;
   // Sharing the first call's key, the second would wait on a spent decision, unseen by anyone, instead of parking.
-  const deadline = Date.now() + 3_000;
-  while (!(second = (await parkedIn(harness)).find((item) => item.key !== parked.key)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  const second = await until(async () => (await parkedIn(harness)).find((item) => item.key !== parked.key));
   assert.ok(second, "the second call parks under its own key");
   assert.ok(second.command.endsWith(`${pad}b"}`));
   assert.equal(await decide(harness, ApprovalDecision, second, false), "delivered");
@@ -842,8 +842,7 @@ test("a worker prompt closed by a brief wake of its call is shown again once the
   while (titles.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
   // Publishing the registry wakes parked gates, which park again at once.
   registry.install(defineExtension({ name: "unrelated" }));
-  const deadline = Date.now() + 2000;
-  while (titles.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  await until(() => titles.length >= 2);
   assert.equal(titles.length, 2);
   const parked = host.pending("wake-test")[0];
   assert.equal(await host.decide("wake-test", parked.taskId, true), "delivered");
@@ -909,7 +908,7 @@ test("a worker prompt queued behind another while a host watches is asked once t
   assert.equal(titles.length, 1);
   release();
   // The one cut off is asked again; answering it shows the one that was queued, one prompt at a time.
-  const wait = async (count: number) => { const deadline = Date.now() + 2000; while (titles.length < count && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10)); };
+  const wait = (count: number) => until(() => titles.length >= count);
   await wait(2);
   assert.equal(titles[1], titles[0]);
   const shownFirst = host.pending("queue-watch").find((parked: { command: string }) => titles[0].endsWith(parked.command));
@@ -958,8 +957,7 @@ test("a queued worker prompt whose call woke briefly when its turn came is asked
   // Answering the first prompt hands the turn to the queued one just as a registry publish wakes both gates.
   registry.install(defineExtension({ name: "unrelated" }));
   answerFirst();
-  const deadline = Date.now() + 2000;
-  while (!titles.some((title) => title !== titles[0]) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  await until(() => titles.some((title) => title !== titles[0]));
   assert.ok(titles.some((title) => title !== titles[0]), JSON.stringify(titles));
   for (const parked of host.pending("wake-queue")) await host.decide("wake-queue", parked.taskId, true);
   assert.equal((await first.wait(C)).status, "done");
@@ -1364,8 +1362,7 @@ test("with the guards off a worker's unanswered flagged call runs, but a person'
   off = true;
   assert.equal(await decide(second.harness, ApprovalDecision, parked, false, "no"), "delivered");
   // Ends at the denial or at the command running, so a regression fails here instead of waiting forever.
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline && !ran.includes("rm -rf ../deny-wins") && !(await answerOf(second.harness, conversation.id)).includes("A person denied this command")) await new Promise((resolve) => setTimeout(resolve, 10));
+  await until(async () => ran.includes("rm -rf ../deny-wins") || (await answerOf(second.harness, conversation.id)).includes("A person denied this command"));
   assert.ok(!ran.includes("rm -rf ../deny-wins"), "the denied command never ran");
   assert.match(await answerOf(second.harness, conversation.id), /A person denied this command/);
   ran.length = 0;
@@ -1611,9 +1608,7 @@ test("approving one write does not approve a second write to the same path with 
   while (!(parked = (await parkedIn(harness))[0])) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(await decide(harness, ApprovalDecision, parked, true), "delivered");
   while (!wrote.length) await new Promise((resolve) => setTimeout(resolve, 10));
-  let second;
-  const deadline = Date.now() + 3_000;
-  while (!(second = (await parkedIn(harness)).find((item) => item.taskId !== parked.taskId)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  const second = await until(async () => (await parkedIn(harness)).find((item) => item.taskId !== parked.taskId));
   assert.ok(second, "the second write parks for its own answer");
   assert.equal(await decide(harness, ApprovalDecision, second, false), "delivered");
   assert.deepEqual(wrote, ["a"]);
@@ -1631,9 +1626,9 @@ test("nested codemode-style writes under one parent need separate approvals even
     const conversation = await worker();
     void conversation.submit({ type: "input", content: "run neutral in-memory test" }, C);
     const waitFor = async (predicate: (pending: readonly ApprovalRequest[]) => boolean) => {
-      const deadline = Date.now() + 3_000;
-      while (Date.now() < deadline) { const pending = await parkedIn(harness); if (predicate(pending)) return pending; await new Promise((resolve) => setTimeout(resolve, 10)); }
-      assert.fail("timed out waiting for nested approval");
+      const found = await until(async () => { const pending = await parkedIn(harness); return predicate(pending) && pending; });
+      assert.ok(found, "the nested approval never came");
+      return found;
     };
     const first = (await waitFor((pending) => pending.length > 0))[0]!;
     assert.equal(first.command, "write fixture.txt");
@@ -2548,10 +2543,10 @@ test("the decision model clears a call only when it is sure that it is routine a
     [{ ...sure.registry, classify: async () => ({ stopReason: "stop", answers: { verdict: { type: "choice", choice: "allow", probabilities: { allow: 0.9 } } } }) }, on, POLICY]] as const) assert.equal(await createDecider(() => registry as any, name, () => policy)(REMOVING), undefined);
   assert.equal(sure.states.length, asked);
   // An abort, as Escape on the turn, ends the wait at once.
-  const stopped = new AbortController(), started = Date.now();
-  setTimeout(() => stopped.abort(), 20);
-  assert.equal(await createDecider(() => ({ ...sure.registry, classify: (_model: unknown, _context: unknown, options?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true })) as any }), on, () => POLICY)({ ...REMOVING, signal: stopped.signal }), undefined);
-  assert.ok(Date.now() - started < 1000);
+  const stopped = new AbortController();
+  let ended: unknown;
+  assert.equal(await createDecider(() => ({ ...sure.registry, classify: (_model: unknown, _context: unknown, options?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => { options?.signal?.addEventListener("abort", () => { ended = options.signal!.reason; reject(new Error("aborted")); }, { once: true }); stopped.abort(); }) as any }), on, () => POLICY)({ ...REMOVING, signal: stopped.signal }), undefined);
+  assert.equal(ended, stopped.signal.reason, "not the time limit");
   const at = async (threshold: number) => (await createDecider(() => classifier(0.7).registry, on, () => POLICY, () => threshold)(REMOVING))?.allow;
   assert.deepEqual([await at(0.7), await at(0.71)], [true, false], "decisionThreshold sets how sure it must be");
 });
@@ -3262,7 +3257,7 @@ test("/permissions adds and removes the user's rules, which holds at once in bot
     // A file that another writer holds: told, nothing changes, and the text is still there.
     await writeFile(user + ".lock", "");
     await press("up", "up", "enter", "enter", "enter", ..."echo held", "enter");
-    await new Promise((resolve) => setTimeout(resolve, 2_300));
+    await until(() => /Not saved/.test(text()));
     assert.match(text(), /> echo held[\s\S]*Not saved: another session/);
     assert.deepEqual(await gates("echo held"), ["run", "run"]);
     await rm(user + ".lock");
