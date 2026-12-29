@@ -2272,15 +2272,15 @@ test("a call whose answer could not be delivered is asked again, from the prompt
   (harness as any).signal = async () => { throw new Error("database is locked"); };
   host.opened("lost-answer", harness, defineSignal);
   await submit();
-  const refreshed = async () => { host.watch("lost-answer")(); await new Promise((resolve) => setTimeout(resolve, 100)); };
+  const refreshed = async (asked: number) => { host.watch("lost-answer")(); while (selects < asked) await new Promise((resolve) => setTimeout(resolve, 10)); };
   try {
     while (!host.pending("lost-answer")[0] || selects < 1) await new Promise((resolve) => setTimeout(resolve, 10));
     await new Promise((resolve) => setTimeout(resolve, 50));
     choice = undefined;
-    await refreshed();
+    await refreshed(2);
     assert.equal(selects, 2, "asked again after the prompt's answer was lost");
     await assert.rejects(host.decide("lost-answer", host.pending("lost-answer")[0].taskId, true), /locked/);
-    await refreshed();
+    await refreshed(3);
     assert.equal(selects, 3, "asked again after the host's answer was lost");
   } finally {
     (harness as any).signal = signal;
