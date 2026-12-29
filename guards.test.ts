@@ -4,7 +4,7 @@ import { realpathSync, rmSync } from "node:fs";
 import { link, chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { BACKGROUND_CONTEXT as C } from "@earendil-works/chord/context";
 import type { JsonObject } from "@earendil-works/pi-durable";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-ai";
@@ -3385,21 +3385,23 @@ for (const name of ["permissions", "guards"]) test(`a question that arrives whil
         assert.match(text(), /2 questions are waiting for you/, "between two screens nothing opens");
         assert.equal(open(), 1);
       }
+      // From here the clock is the test's: how long a pause was does not depend on how busy the machine is.
+      mock.timers.enable({ apis: ["Date"], now: Date.now() });
       await press("esc");
       await closed;
       assert.match(text(), /wants approval|Allow pushing/);
       // Longer than the pause it waits for, but never that long without a key.
-      for (const key of ["j", "j", "j", "enter"]) { await press(key); await new Promise((resolve) => setTimeout(resolve, 200)); }
+      for (const key of ["j", "j", "j", "enter"]) { await press(key); mock.timers.tick(200); }
       assert.equal(open(), 1, "keys that still come answer nothing");
       assert.deepEqual([ran, (await parkedIn(harness)).map((request) => request.command)], [[], ["git push -f"]]);
       for (let left = 2; left; left--) {
-        await new Promise((resolve) => setTimeout(resolve, 600));
+        mock.timers.tick(600);
         await press("enter");
       }
       assert.match((await mine).reason, /did not allow/);
       await submission.wait(C);
       assert.deepEqual([ran, open()], [[], 0]);
-    } finally { handlers.session_shutdown({}); await harness.close(C); }
+    } finally { mock.timers.reset(); handlers.session_shutdown({}); await harness.close(C); }
   });
 });
 
@@ -3545,7 +3547,9 @@ async function asking(config: unknown, use: (session: ReturnType<typeof terminal
   try {
     await withConfig(config, async (file) => {
       const start = (trusted: boolean, cwd = project) => { ctx = { hasUI: true, mode: "tui", ui: shown.ui, cwd, isProjectTrusted: () => trusted, modelRegistry: { findOfType: () => undefined, getAvailable: () => [] }, sessionManager: { getEntries: () => [], getBranch: () => [] } }; handlers.session_start({}, ctx); };
-      const flat = () => shown.text().replace(/\s+/g, " "), quiet = () => new Promise<void>((resolve) => setTimeout(resolve, 600));
+      // The pause after a screen closes is passed on a clock the test moves, not waited out: only the dates are held, the timers run.
+      const flat = () => shown.text().replace(/\s+/g, " "), quiet = async () => { mock.timers.tick(600); };
+      mock.timers.enable({ apis: ["Date"], now: Date.now() });
       start(true);
       try {
         await use({
@@ -3564,7 +3568,7 @@ async function asking(config: unknown, use: (session: ReturnType<typeof terminal
             return { ended, done: () => over, answer: () => answerOf(harness, conversation.id), harness };
           },
         });
-      } finally { handlers.session_shutdown({}); for (const close of closing) await close(); }
+      } finally { mock.timers.reset(); handlers.session_shutdown({}); for (const close of closing) await close(); }
     });
   } finally { publishDocs(); await rm(root, { recursive: true, force: true }); }
 }
