@@ -126,27 +126,41 @@ export function heardAs(run: Run): string[] {
   if (verb) texts.push(joined([name, ...args.slice(verb)]));
   return texts.filter(Boolean);
 }
-/** Whether an allow rule covers the command: "exactly" when only a rule without a wildcard may. */
+/**
+ * Whether an allow rule covers the command: "exactly" when only a rule without a wildcard may. What a variable holds is in
+ * no rule, and one set for the command must be harmless or be set in the rule too.
+ */
 function matchedBy(run: Run, rules: readonly BashRule[], exactly: boolean): boolean {
   const { words, program } = run,
     from = afterKeywords(run),
     at = strippedAt(run);
+  if (words.some(computed)) return false;
+  const leading = words.slice(from, at).map((word) => ASSIGNMENT.exec(word)?.[1]),
+    isSet = leading.some((name) => name !== undefined && !SAFE_VARIABLE.test(name));
   // Words apart: "rm 'a b'" is not the command "rm a b".
   const plain = words.every((word) => !/\s/.test(word)),
-    texts = [joined(words.slice(from)), joined(words.slice(at))];
+    texts = [joined(words.slice(from)), ...(isSet ? [] : [joined(words.slice(at))])];
   if (plain && rules.some((rule) => !rule.pattern.includes("*") && texts.some(rule.matches))) return true;
   if (
     exactly ||
+    isSet ||
     !program.name ||
-    words.some(computed) ||
     EXECUTES.test(program.via.find((via) => !isWrapper(via))?.name ?? run.name)
   )
     return false;
   if (run.name === "find" && run.args.some((arg) => FIND_ACTION.test(arg))) return false;
-  const leading = words.slice(from, at).map((word) => ASSIGNMENT.exec(word)?.[1]);
-  if (leading.some((name) => name !== undefined && !SAFE_VARIABLE.test(name))) return false;
   return rules.some((rule) => rule.pattern.includes("*") && rule.matches(texts[1]));
 }
+/** Whether the command changes where git pushes to. */
+function changesRemote({ name, args }: Run): boolean {
+  const [verb, form] = name === "git" ? operandsAt("git", args, 2) : [];
+  return form !== undefined && args[verb!] === "remote" && /^(?:add|set-url|rename|remove|rm)$/.test(args[form]);
+}
+/** The command of the text itself that holds this one. */
+const outermost = (run: Run): Run => {
+  while (run.from) run = run.from;
+  return run;
+};
 /** Whether the command sets, for those behind it, what may change what they do: a rule names their text alone. */
 function changesShell({ words, name, program }: Run): boolean {
   if (/^(?:alias|source|\.|eval|enable|hash)$/.test(name)) return true;
@@ -230,6 +244,17 @@ function allowed(rules: PermissionRules, call: Call): boolean {
     if (is === undefined) exactly.set(run, (is = matchedBy(run, commands, true)));
     return is;
   };
+  // A rule names a command as the project stands: not behind one that put something else in a file or remote it may use.
+  const runs = call.shell.flatMap((danger) => danger.runs),
+    order = new Map(runs.map((run, at) => [run, at]));
+  const steers = (run: Run) =>
+    run.files.some(
+      (file) =>
+        file.use === "write" && !file.gone && file.real !== undefined && within(files.project, file.real) && !clears(file),
+    ) ||
+    (changesRemote(run) && !matchedBy(run, commands, false));
+  let steered = Infinity;
+  for (const run of runs) if (steers(run)) steered = Math.min(steered, order.get(outermost(run))!);
   const covered = (run: Run) => {
     // A redirect is no part of the command a Bash rule names, and a secret needs a rule of its own.
     const isOwn = (file: FileUse) => file.redirect || file.use === "read",
@@ -246,13 +271,13 @@ function allowed(rules: PermissionRules, call: Call): boolean {
     // A pattern may name anything in its folder.
     const reached = others.map(({ path, real }) => (/[*?[]/.test(path) ? dirname(real!) : real!));
     if (reached.some((real) => files.holdsRules(real) || files.place(real) === "metadata")) return false;
-    if (!here(run)) return false;
+    if (!here(run) || order.get(outermost(run))! > steered) return false;
     if (run.from === undefined && matchedBy(run, commands, false)) return true;
     // A script in a command is cleared with the exact command that holds it.
     for (let outer = run.from; outer; outer = outer.from) if (named(outer)) return true;
     return false;
   };
-  return call.shell.every((danger) => danger.runs.every(covered));
+  return runs.every(covered);
 }
 
 // Rules to offer.

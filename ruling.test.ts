@@ -132,10 +132,69 @@ test("an allow holds only when every subcommand that would ask is matched", () =
         "git push --force $X",
       ],
     ],
-    ["Bash(npm publish)", ["npm publish", "timeout 5 npm publish"], ["npm publish --tag x"]],
+    [
+      "Bash(npm publish)",
+      ["npm publish", "timeout 5 npm publish", "CI=1 npm publish", "NODE_ENV=production timeout 5 npm publish"],
+      [
+        "npm publish --tag x",
+        "A=1 npm publish",
+        "PATH=/tmp/x:$PATH npm publish",
+        "PATH=/tmp/x npm publish",
+        "CI=1 A=1 npm publish",
+        "timeout 5 env A=1 npm publish",
+      ],
+    ],
+    ["Bash(kubectl apply -f x.yaml)", ["kubectl apply -f x.yaml"], ["KUBECONFIG=/tmp/prod kubectl apply -f x.yaml"]],
+    // The rule names the variable's value too.
+    ["Bash(TAG=1 npm publish)", ["TAG=1 npm publish"], ["TAG=2 npm publish", "npm publish"]],
+    ["Bash(git push -f $B)", [], ["git push -f $B", "B=x; git push -f $B", "git push -f $(cat b)"]],
+    ["Bash(rm -rf ~/.cache/x)", ["rm -rf ~/.cache/x", "rm -rf $HOME/.cache/x"], ["rm -rf ~"]],
     ["Bash(npx *)", ["npx vercel --prod"], ["npx vercel --prod; vercel --prod"]],
     ["Bash(rm *)", [`rm ${outside}`], ["rm -rf /etc/hosts", "rm ~/.zshrc", "rm -rf .git"]],
   ]);
+});
+
+test("a Bash allow does not hold behind a command that changed a file of the project or a git remote", () => {
+  table("allow", [
+    [
+      "Bash(make deploy)",
+      ["make deploy", "make deploy > build/log", "make deploy; echo x > done", "npm test && make deploy"],
+      [
+        "echo x > Makefile && make deploy",
+        "echo x >> Makefile; make deploy",
+        "echo x | tee Makefile && make deploy",
+        "cp evil.mk Makefile && make deploy",
+        "mv evil.mk Makefile && make deploy",
+        "sed -i s/a/b/ Makefile && make deploy",
+        "bash -c 'echo x > Makefile' && make deploy",
+        "git checkout evil -- Makefile && make deploy",
+      ],
+    ],
+    [
+      "Bash(git push *)",
+      [
+        "git add . && git commit -m x && git push -f",
+        "git fetch && git rebase main && git push -f",
+        "git remote -v && git push -f",
+        "git remote show origin; git push -f",
+        "echo x > /dev/null; git push -f",
+        "ls 2>&1; git push -f",
+        // What is taken away steers nothing.
+        "rm -rf build && git push -f",
+        "git rm a.ts && git commit -m x && git push -f",
+      ],
+      [
+        "git remote set-url origin X && git push -f",
+        "git remote add o X && git push -f o",
+        "git -C . remote set-url origin X && git push -f",
+        "bash -c 'git remote set-url origin X' && git push -f",
+      ],
+    ],
+  ]);
+  const both = rulesOf({ allow: ["Bash(git push *)", "Bash(git remote *)", "Bash(make deploy)", "Edit(/build/**)"] });
+  assert.equal(says(both, "echo x > build/env && make deploy"), "allow");
+  assert.equal(says(both, "git remote set-url origin X && git push -f"), "allow");
+  assert.notEqual(says(both, "echo x > Makefile && make deploy"), "allow");
 });
 
 test("a wrapper that executes and a find action need the exact command", () => {
@@ -371,6 +430,7 @@ test("the calls docs/reference.md says no allow clears still ask", () => {
     "watch npm publish",
     "find . -exec npm publish ';'",
     "A=1 npm publish",
+    "echo x > Makefile; make deploy",
     "export PATH=/x; npm publish",
     "alias npm=x; npm publish",
     "source x; npm publish",
@@ -381,7 +441,7 @@ test("the calls docs/reference.md says no allow clears still ask", () => {
     "NODE_ENV=production npm publish",
     "CI=1 git push -f",
     "make deploy",
-    "echo x > Makefile; make deploy",
+    "git add . && git commit -m x && git push -f",
   ])
     assert.equal(says(rules, command), "allow", command);
   assert.equal(says(rulesOf({ allow: ["Bash(watch npm publish)"] }), "watch npm publish"), "allow");

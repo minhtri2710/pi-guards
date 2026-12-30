@@ -205,12 +205,13 @@ The rules are written as in [Claude Code](https://code.claude.com/docs/en/permis
 - with a `Bash` rule: what the command does not show, a sensitive file, a home config file, `.git` or Pi's settings. For a file, use an `Edit` or `Read` rule
 - a git command that takes back the project's `pi-guards.json` or a folder that holds it, such as `git checkout .`
 - a command that runs outside the project or in a folder that is not known, as after `cd ../other` or `cd "$d"`
-- a command that takes a word from a variable, or one in `bash -c '...'`
+- a command that takes a word from a variable, also when the rule spells it (`Bash(git push -f $B)`), or one in `bash -c '...'`
 - a command behind `watch`, `find -exec` and similar, unless the rule is that whole command without `*`. A rule cannot hold quotes, a pipe or a redirect
-- a call that sets a variable for the command (`A=1 npm publish`, `export PATH=/x; npm publish`), or uses `alias`, `source` or `eval`. Harmless ones such as `NODE_ENV` and `CI` are fine
+- a call that sets a variable for the command (`A=1 npm publish`, `export PATH=/x; npm publish`), or uses `alias`, `source` or `eval`. Harmless ones such as `NODE_ENV` and `CI` are fine, and so is a variable the rule itself sets, without `*`
+- with a `Bash` rule: a command behind one in the same call that visibly writes a file in the project (`echo x > Makefile && make deploy`), unless an `Edit` rule allows that file, or that changes a git remote (`git remote set-url origin X && git push -f`), unless a rule allows that too. Deleting a file does not count
 - output sent (`>`) outside the project and the temp folder, unless an `Edit` rule allows that file
 
-A rule names a command, not what the command reads. An allowed `make deploy` follows the `Makefile` it finds, and an allowed `git push *` the remote it finds, also when the agent changed it just before.
+A rule names a command, not what the command reads. An allowed `make deploy` follows the `Makefile` it finds, and an allowed `git push *` the remote it finds, also when the agent changed it in an earlier call.
 
 **A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`, which always hold. Its `allow` rules wait until you accept them with **Review the allow rules of this project** in `/permissions`. They hold only while Pi trusts the project, and wait again when the list changes in any way, such as after a `git pull`. What you accept is saved in your own file under `acceptedAllow`. **Take back what you accepted for this project** undoes it.
 
