@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { carriesCredential } from "./calibration.ts";
 import type { Call } from "./calls.ts";
 import type { FileUse, Run } from "./danger.ts";
-import { FOLDS, Files, MAX_PATH, within } from "./paths.ts";
+import { FOLDS, Files, matcher, MAX_PATH, within } from "./paths.ts";
 import { ASSIGNMENT, ELSEWHERE, operandsAt } from "./program.ts";
 import { ALWAYS_ASK, HIDDEN, NO_BASH_RULE, PERSON_ONLY, SECRET_READ } from "./reasons.ts";
 import { type Kind, type PermissionRules, type Rule, ruleOf } from "./rules.ts";
@@ -15,24 +15,6 @@ export type Ruling = { kind: "deny" | "ask"; why: string } | { kind: "allow" };
 
 // Patterns.
 
-/** Tells whether a text is "pattern", where "*" stands for any text: each literal part is found once, left to right. */
-function matcher(pattern: string): (text: string) => boolean {
-  const parts = pattern.split("*"),
-    first = parts.shift()!,
-    last = parts.pop();
-  if (last === undefined) return (text) => text === pattern;
-  return (text) => {
-    const end = text.length - last.length;
-    if (end < first.length || !text.startsWith(first) || !text.endsWith(last)) return false;
-    let at = first.length;
-    for (const part of parts) {
-      const found = text.indexOf(part, at);
-      if (found < 0) return false;
-      at = found + part.length;
-    }
-    return at <= end;
-  };
-}
 /** As "matcher", for a command. A trailing " *" that is the only wildcard covers the command alone too. */
 function commandMatcher(pattern: string): (text: string) => boolean {
   // The reader puts the home folder where a command names it.

@@ -23,6 +23,24 @@ export const rulesFiles = processState("pi-guards.rules-files", () => ({
   project: [] as string[],
 }));
 
+/** Tells whether a text is "pattern", where "*" stands for any text: each literal part is found once, left to right. */
+export function matcher(pattern: string): (text: string) => boolean {
+  const parts = pattern.split("*"),
+    first = parts.shift()!,
+    last = parts.pop();
+  if (last === undefined) return (text) => text === pattern;
+  return (text) => {
+    const end = text.length - last.length;
+    if (end < first.length || !text.startsWith(first) || !text.endsWith(last)) return false;
+    let at = first.length;
+    for (const part of parts) {
+      const found = text.indexOf(part, at);
+      if (found < 0) return false;
+      at = found + part.length;
+    }
+    return at <= end;
+  };
+}
 /** Longer than any system opens. */
 export const MAX_PATH = 4096;
 const MAX_LINKS = 40;
@@ -259,6 +277,22 @@ export class Files {
   holdsGrants(real: string): boolean {
     return /^(?:home|above)$/.test(this.place(real)) || rulesFiles.user.some((file) => within(real, this.real(file) ?? file));
   }
+  /** What of the user's rules, home, the project and its metadata a pattern in the real folder may name: as the paths it would match. */
+  matched(folder: string, pattern: readonly string[]): string[] {
+    const { home, project } = this,
+      depth = folder === "/" ? 1 : folder.split("/").length,
+      tests = pattern.map((part) => {
+        const matches = matcher(folded(part.replace(/\[.*\]|\?/g, "*")));
+        // A pattern leaves out hidden files unless it starts with their dot.
+        return (name: string | undefined) => name !== undefined && (part.startsWith(".") || !name.startsWith(".")) && matches(folded(name));
+      });
+    const kept = [...rulesFiles.user.map((file) => this.real(file) ?? file), ...(home ? [home] : []), project];
+    for (const name of [...VCS, CONFIG_DIR_NAME]) if (this.exists(join(project, name))) kept.push(join(project, name));
+    return kept.flatMap((path) => {
+      const names = path.split("/");
+      return within(folder, path) && tests.every((test, at) => test(names[depth + at])) ? [names.slice(0, depth + tests.length).join("/")] : [];
+    });
+  }
   #rules(real: string): boolean {
     return rulesFiles.project.some((file) => this.#is(file, real));
   }
@@ -287,15 +321,15 @@ const SECRET_FILE =
   /(?:^|[/=@:])(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/=@:]+\.(?:pem|key|p12|pfx)|(?:(?:mcp-)?auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/(?:self|\d+)\/environ)$/i;
 const SECRET_FOLDER = /(?:^|[/=@:])(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
 const PUBLIC_KEY = /\.pub$|(?:^|[/._-])pub(?:lic)?(?:[._-][^/]*)?\.(?:pem|key)$/i;
-/** The texts of a page in one language. */
-const TRANSLATION = /(?:^|\/)(?:locales?|i18n|lang|languages?|translations?|messages)\/(?:[^/]+\/)*[^/]+\.json$/i;
+/** The folder of the texts of a page in one language. */
+const TRANSLATIONS = /(?:^|\/)(?:locales?|i18n|lang|languages?|translations?|messages)\//i;
 /** Whether a file is named like one that holds keys, tokens or passwords. A pattern counts by what is spelled of the name. */
 export const namesSecret = (path: string) => {
   const end = path.slice(-MAX_PATH),
     spelled = end.replace(/[*?[\]{}]/g, "").replace(/\.+$/, "");
   // {,.bak} stands for nothing too.
   return [end, spelled, end.replace(/\{,[^{}]*\}/g, "")].some(
-    (name) => (SECRET_FILE.test(name) || SECRET_FOLDER.test(name)) && !PUBLIC_KEY.test(name) && !TRANSLATION.test(name),
+    (name) => (SECRET_FILE.test(name) || SECRET_FOLDER.test(name)) && !PUBLIC_KEY.test(name) && !(/[^/]\.json$/i.test(name) && TRANSLATIONS.test(name)),
   );
 };
 /** The last name of a path, as programs are told apart. */

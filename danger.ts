@@ -112,6 +112,16 @@ class Call {
   #standing(most?: number) {
     return operandsAt(this.name, this.args, most);
   }
+  /** The same with each name that braces stand for. */
+  get paths(): readonly string[] {
+    // So many are enough to be told apart.
+    let left = 1_000;
+    return this.operands.flatMap((word) => {
+      const found = left > 0 ? alternatives(word, Math.min(left, 100)) : [word];
+      left -= found.length > 1 ? found.length : 0;
+      return found;
+    });
+  }
   /** All words behind the first of them, options too: what ssh runs, or "git submodule foreach". */
   get behindFirst(): readonly string[] {
     const [at] = this.#standing(1);
@@ -160,6 +170,19 @@ class Call {
   }
 }
 
+/** The words that a{b,c} stands for; the word itself when they are more than "most". */
+function alternatives(word: string, most: number): string[] {
+  const found: string[] = [];
+  for (const open = [word]; open.length; ) {
+    const next = open.pop()!,
+      group = /\{([^{},]*(?:,[^{},]*)+)\}/.exec(next);
+    if (!group) found.push(next);
+    else for (const item of group[1].split(",").reverse()) open.push(next.slice(0, group.index) + item + next.slice(group.index + group[0].length));
+    if (found.length + open.length > most) return [word];
+  }
+  return found;
+}
+
 type Check = (call: Call, walk: Walk) => void;
 /** Programs and what is checked of them. "harmful" are those that can do harm by themselves: text that cannot be read asks when it names one. */
 type Row = { programs: readonly string[]; harmful: boolean; checks: readonly Check[] };
@@ -206,7 +229,7 @@ const hidesNames = (path: string) => computed(path) || /[*?[]/.test(path) || /^~
 const destinations: Check = (call, walk) => {
   if (call.name === "rsync" && (call.isTrial || call.has("n"))) return;
   const folder = call.values("-t", "--target-directory")[0],
-    { operands } = call;
+    operands = call.paths;
   if (folder === undefined && operands.length < 2) return;
   const moves = call.name === "mv" || call.has("", "--remove-source-files");
   const to = folder ?? operands.at(-1)!,
@@ -289,7 +312,7 @@ const LIST: readonly Row[] = [
   on("rm rmdir unlink shred rimraf", (call, walk) => {
     const whole = call.name === "rimraf" || (call.name === "rm" && call.has("rR", "--recursive"));
     if (call.xargs && (walk.feeds(whole) || walk.isAway(call.dir))) call.stop(DELETE);
-    for (const path of call.operands) walk.deletes(call, path, whole, whole || call.name === "rmdir");
+    for (const path of call.paths) walk.deletes(call, path, whole, whole || call.name === "rmdir");
   }),
   on("find", (call, walk) => {
     const { tests, starts, worst, filtered } = searched(call, walk),
@@ -320,14 +343,14 @@ const LIST: readonly Row[] = [
   on("chmod chown chgrp", (call, walk) => {
     const whole = call.has("R", "--recursive"),
       named = call.args.some((arg) => arg.startsWith("--reference") || /^-[rwxXst]+$/.test(arg));
-    for (const path of named ? call.operands : call.operands.slice(1)) walk.changes(call, path, whole);
+    for (const path of named ? call.paths : call.paths.slice(1)) walk.changes(call, path, whole);
   }),
   on("tee", (call, walk) => {
     const over = !call.has("a", "--append");
-    for (const path of call.operands) walk.writes(call, path, over, true);
+    for (const path of call.paths) walk.writes(call, path, over, true);
   }),
   on("truncate", (call, walk) => {
-    for (const path of call.operands) walk.writes(call, path);
+    for (const path of call.paths) walk.writes(call, path);
   }),
   on("dd", (call, walk) => {
     for (const arg of call.args) if (arg.startsWith("of=")) walk.writes(call, arg.slice(3));
@@ -1358,7 +1381,11 @@ class Walk {
       file = this.uses(call, "write", word);
     file.gone = true;
     // A pattern that leads up may stop at any folder beside this one.
-    if (folders && !this.#some && !(pattern && path.endsWith("..")) && this.#holdsGrants(call, real)) call.stop(GRANTS, file);
+    if (folders && !this.#some && !(pattern && path.endsWith(".."))) {
+      const reached = [...(pattern ? this.#matched(word, call.dir) : []), real];
+      if (reached.some((path) => this.#holdsGrants(call, path))) call.stop(GRANTS, file);
+      if (reached.some((path) => this.files.place(path) === "metadata")) call.stop(METADATA, file);
+    }
     // Whether one that is computed exists cannot be told.
     const exists = real === undefined || pattern || this.files.exists(real);
     this.#target({
@@ -1394,6 +1421,13 @@ class Walk {
     if (real !== undefined && /^(?:inside|temp|stream|metadata|grants)$/.test(place)) return;
     if (whole || (place !== "unknown" && exists && (all || place === "outside" || place === "home config" || place === "system")))
       call.stop(DELETE);
+  }
+  /** The files that matter most, or folders that hold them, which the pattern may name. */
+  #matched(word: string, dir: string | undefined): readonly string[] {
+    const parts = word.split("/"),
+      at = parts.findIndex((part) => /[*?[{]/.test(part)),
+      folder = this.#real(parts.slice(0, at).join("/") + (at ? "/" : "."), dir);
+    return folder === undefined || word.length > MAX_PATH ? [] : this.files.matched(folder, parts.slice(at));
   }
   #target(target: Target) {
     if (this.#targets.length < MAX_TARGETS && !this.#targets.some(({ arg, path }) => arg === target.arg && path === target.path))
