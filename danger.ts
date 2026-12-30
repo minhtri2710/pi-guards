@@ -27,7 +27,10 @@ import {
   SYSTEM_FILE,
   UNREAD,
 } from "./reasons.ts";
-import { computed, type Command, END, type Range, readShell, type Scope, spelled, SUB, unmarked, VAR, withNames } from "./shell.ts";
+import {
+  computed, spelled, unmarked, withNames,
+  type Command, END, type Range, readShell, type Scope, SUB, VAR,
+} from "./shell.ts";
 
 /** One path a command deletes, as the guard resolves it, for the models that judge the command. */
 export type Target = {
@@ -175,7 +178,9 @@ function alternatives(word: string, most: number): string[] {
     const next = open.pop()!,
       group = /\{([^{},]*(?:,[^{},]*)+)\}/.exec(next);
     if (!group) found.push(next);
-    else for (const item of group[1].split(",").reverse()) open.push(next.slice(0, group.index) + item + next.slice(group.index + group[0].length));
+    else
+      for (const item of group[1].split(",").reverse())
+        open.push(next.slice(0, group.index) + item + next.slice(group.index + group[0].length));
     if (found.length + open.length > most) return [word];
   }
   return found;
@@ -682,8 +687,11 @@ function strays(call: Call, walk: Walk): "outside" | "anywhere" | "some" | undef
       ? searched(call, walk).worst
       : operands.find((path) => /^(?:[\/\u0001]|\.\.)/.test(path) && !walk.disposable(path, call.dir, true));
   if (stray !== undefined)
-    return names && !/^(?:project|inside|temp|temp folder|unknown)$/.test(walk.placeOf(stray, call.dir)) ? "outside" : "anywhere";
-  if (name === "find") return searched(call, walk).starts.every((start) => walk.disposable(start, call.dir, false)) ? undefined : "some";
+    return names && !/^(?:project|inside|temp|temp folder|unknown)$/.test(walk.placeOf(stray, call.dir))
+      ? "outside"
+      : "anywhere";
+  if (name === "find")
+    return searched(call, walk).starts.every((start) => walk.disposable(start, call.dir, false)) ? undefined : "some";
   const some = picks ? operands.length > (name === "git" ? 1 : 0) : operands.length <= (PASSES.get(name) ?? -1);
   return !some ? "anywhere" : picks ? "some" : undefined;
 }
@@ -927,7 +935,9 @@ class Walk {
     const xargs = via.find(({ name }) => name === "xargs"),
       // The word xargs puts a name in the place of.
       item = xargs && new Call("xargs", words.slice(xargs.from + 1, xargs.to), dir, false).values("-I", "-J").at(-1),
-      given = words.slice(at + 1).map((word) => (item ? word.replaceAll(item, () => this.filled(VAR + ITEM + END) ?? SUB) : word));
+      given = words
+        .slice(at + 1)
+        .map((word) => (item ? word.replaceAll(item, () => this.filled(VAR + ITEM + END) ?? SUB) : word));
     if (item && this.#strayInput) this.#strayNames.add(ITEM);
     else if (item) this.#strayNames.delete(ITEM);
     const call = new Call(name, [...first, ...given], away ? undefined : dir, !!xargs);
@@ -1029,7 +1039,9 @@ class Walk {
     );
   }
   #isStrayList(path: string) {
-    return this.#strayLists.size > 0 && this.#soughtBy(path, dirOf(this.#command.scope)).some((key) => this.#strayLists.has(key));
+    return (
+      this.#strayLists.size > 0 && this.#soughtBy(path, dirOf(this.#command.scope)).some((key) => this.#strayLists.has(key))
+    );
   }
   #assign(name: string, value: string) {
     if (this.#isStray(value)) this.#strayNames.add(name);

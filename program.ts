@@ -4,7 +4,8 @@ import { KEYWORDS } from "./shell.ts";
 
 export const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
 export const SHELL = /^(?:ba|z|da|k|fi|a)?sh$/;
-export const INTERPRETER = /^(?:python[\d.]*|node|nodejs|tsx|ts-node|bun|deno|perl|ruby|php|lua|[rR]script|osascript|pwsh|powershell)$/;
+export const INTERPRETER =
+  /^(?:python[\d.]*|node|nodejs|tsx|ts-node|bun|deno|perl|ruby|php|lua|[rR]script|osascript|pwsh|powershell)$/;
 
 /** A program that runs the command behind it: its options that take the next word, how many words stand before the command, and the options whose value is itself a command. */
 type Wrapper = { valued?: string; before?: number; script?: string };

@@ -126,12 +126,7 @@ function matchedBy(run: Run, rules: readonly BashRule[], exactly: boolean): bool
   const plain = words.every((word) => !/\s/.test(word)),
     texts = [joined(words.slice(from)), ...(asWritten ? [] : [joined(words.slice(at))])];
   if (plain && rules.some((rule) => !rule.pattern.includes("*") && texts.some(rule.matches))) return true;
-  if (
-    exactly ||
-    asWritten ||
-    !program.name ||
-    EXECUTES.test(program.via.find((via) => !isWrapper(via))?.name ?? run.name)
-  )
+  if (exactly || asWritten || !program.name || EXECUTES.test(program.via.find((via) => !isWrapper(via))?.name ?? run.name))
     return false;
   if (run.name === "find" && run.args.some((arg) => FIND_ACTION.test(arg))) return false;
   return rules.some((rule) => rule.pattern.includes("*") && rule.matches(texts[1]));
@@ -233,7 +228,8 @@ function allowed(rules: PermissionRules, call: Call): boolean {
   const runs = call.shell.flatMap((danger) => danger.runs),
     order = new Map(runs.map((run, at) => [run, at]));
   let steered = Infinity;
-  for (const run of runs) if (changesRemote(run) && !matchedBy(run, commands, false)) steered = Math.min(steered, order.get(outermost(run))!);
+  for (const run of runs)
+    if (changesRemote(run) && !matchedBy(run, commands, false)) steered = Math.min(steered, order.get(outermost(run))!);
   const covered = (run: Run) => {
     // A redirect is no part of the command a Bash rule names, and a secret needs a rule of its own.
     const isOwn = (file: FileUse) => file.redirect || file.use === "read",

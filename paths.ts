@@ -284,13 +284,16 @@ export class Files {
       tests = pattern.map((part) => {
         const matches = matcher(folded(part.replace(/\[.*\]|\?/g, "*")));
         // A pattern leaves out hidden files unless it starts with their dot.
-        return (name: string | undefined) => name !== undefined && (part.startsWith(".") || !name.startsWith(".")) && matches(folded(name));
+        return (name: string | undefined) =>
+          name !== undefined && (part.startsWith(".") || !name.startsWith(".")) && matches(folded(name));
       });
     const kept = [...rulesFiles.user.map((file) => this.real(file) ?? file), ...(home ? [home] : []), project];
     for (const name of [...VCS, CONFIG_DIR_NAME]) if (this.exists(join(project, name))) kept.push(join(project, name));
     return kept.flatMap((path) => {
       const names = path.split("/");
-      return within(folder, path) && tests.every((test, at) => test(names[depth + at])) ? [names.slice(0, depth + tests.length).join("/")] : [];
+      return within(folder, path) && tests.every((test, at) => test(names[depth + at]))
+        ? [names.slice(0, depth + tests.length).join("/")]
+        : [];
     });
   }
   #rules(real: string): boolean {
@@ -329,7 +332,10 @@ export const namesSecret = (path: string) => {
     spelled = end.replace(/[*?[\]{}]/g, "").replace(/\.+$/, "");
   // {,.bak} stands for nothing too.
   return [end, spelled, end.replace(/\{,[^{}]*\}/g, "")].some(
-    (name) => (SECRET_FILE.test(name) || SECRET_FOLDER.test(name)) && !PUBLIC_KEY.test(name) && !(/[^/]\.json$/i.test(name) && TRANSLATIONS.test(name)),
+    (name) =>
+      (SECRET_FILE.test(name) || SECRET_FOLDER.test(name)) &&
+      !PUBLIC_KEY.test(name) &&
+      !(/[^/]\.json$/i.test(name) && TRANSLATIONS.test(name)),
   );
 };
 /** The last name of a path, as programs are told apart. */
