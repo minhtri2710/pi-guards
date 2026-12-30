@@ -24,7 +24,7 @@ import {
   SYSTEM_FILE,
   UNREAD,
 } from "./reasons.ts";
-import { type Command, type Range, readShell, type Scope, spelled, SUB, unmarked, VAR } from "./shell.ts";
+import { computed, type Command, type Range, readShell, type Scope, spelled, SUB, unmarked, VAR } from "./shell.ts";
 
 /** One path a command deletes, as the guard resolves it, for the models that judge the command. */
 export type Target = {
@@ -34,14 +34,17 @@ export type Target = {
   exists?: boolean;
   why?: string;
 };
-/** One command the reading reached, in nested scripts too: its words from the program on, and the folder it runs in where that is known. */
-export type Run = {
-  words: readonly string[];
+/** A file a command names. "reasons" are why this use of it asks, and "redirect" is set where the shell or tee opens it. */
+export type FileUse = {
+  use: "read" | "write";
+  path: string;
   dir: string | undefined;
-  reasons: ReadonlySet<string>;
-  program: Program;
-  command: Command;
+  real: string | undefined;
+  reasons: string[];
+  redirect: boolean;
 };
+/** One command the reading reached, in nested scripts too. */
+export type Run = Pick<Call, "name" | "words" | "program" | "args" | "dir" | "reasons" | "own" | "files" | "from">;
 /** "unread" is set when some of the text was not read: it has no clear end, or scripts lie too deep in it. */
 export type Danger = { reasons: string[]; runs: Run[]; targets: Target[]; unread: boolean };
 
@@ -55,25 +58,38 @@ const LOCAL = /^(?:[a-z]+:\/\/)?(?:[^\s\/@]+@)?(?:localhost|127\.\d+\.\d+\.\d+|\
 const URL = /^(?:https?|ftp):\/\//i;
 /** A file on another machine, as scp and rsync name it. */
 const REMOTE_FILE = /^(?:[^\s\/@:]+@)?[^\s\/@:]+:|^(?:rsync|scp):\/\//;
-const computed = (word: string) => word.includes(VAR) || word.includes(SUB);
 
 /** One simple command as its checks see it. */
 class Call {
+  /** Why it asks, and which of that is not for a file it names. */
   readonly reasons: Set<string>;
+  readonly own: Set<string>;
+  readonly files: FileUse[];
+  /** All its words, and where in them its program stands. */
+  words: readonly string[] = [];
+  program!: Program;
+  /** The command whose text holds this one; null where a pipe brings it, so that no single command does. */
+  from: Call | null | undefined;
   readonly name: string;
   readonly args: readonly string[];
   readonly dir: string | undefined;
   readonly xargs: boolean;
   #operands: string[] | undefined;
-  constructor(name: string, args: readonly string[], dir: string | undefined, xargs: boolean, reasons = new Set<string>()) {
-    this.reasons = reasons;
+  /** With "whole", it is a part of that command, seen as a command of its own. */
+  constructor(name: string, args: readonly string[], dir: string | undefined, xargs: boolean, whole?: Call) {
+    this.reasons = whole?.reasons ?? new Set();
+    this.own = whole?.own ?? new Set();
+    this.files = whole?.files ?? [];
     this.name = name;
     this.args = args;
     this.dir = dir;
     this.xargs = xargs;
   }
-  stop(reason: string | undefined) {
-    if (reason) this.reasons.add(reason);
+  stop(reason: string | undefined, file?: FileUse) {
+    if (!reason) return;
+    this.reasons.add(reason);
+    if (file) file.reasons.push(reason);
+    else this.own.add(reason);
   }
   /** The words that are neither options nor their values. */
   get operands(): readonly string[] {
@@ -155,15 +171,25 @@ function searched(call: Call, walk: Walk) {
   const filtered = tests.some(narrows);
   return { tests, starts, worst: starts.find((start) => !walk.disposable(start, call.dir, filtered)) };
 }
+/** Whether the word does not show the names of the files it copies: some of them may exist where they go. */
+const hidesNames = (path: string) => computed(path) || /[*?[]/.test(path) || /^~[^/]/.test(path) || /(?:^|\/)\.{0,2}$/.test(path);
 const destinations: Check = (call, walk) => {
   const folder = call.values("-t", "--target-directory")[0],
     { operands } = call;
   if (folder === undefined && operands.length < 2) return;
   const to = folder ?? operands.at(-1)!,
     from = folder === undefined ? operands.slice(0, -1) : operands;
-  if (call.name === "mv") for (const path of from) walk.deletes(call, path, false);
+  for (const path of from)
+    if (call.name === "mv") walk.deletes(call, path, false);
+    else walk.uses(call, "read", path);
   if (REMOTE_FILE.test(to)) return;
-  if (walk.isFolder(to, call.dir)) for (const path of from) walk.writes(call, to + "/" + basename(path));
+  if (walk.isFolder(to, call.dir))
+    for (const path of from) {
+      if (patternOf(basename(path)).all && walk.placeOf(to, call.dir) === "grants") call.stop(GRANTS);
+      walk.writes(call, to + "/" + basename(path));
+      if (call.name !== "rsync" && walk.placeOf(to, call.dir) === "outside" && (call.has("", "--parents") || hidesNames(path)))
+        call.stop(OVERWRITE);
+    }
   else walk.writes(call, to);
 };
 /** Git settings that make git run a program or send what is pushed elsewhere. */
@@ -174,7 +200,7 @@ const SQL =
 const showsFiles =
   (skips: (call: Call) => number): Check =>
   (call, walk) => {
-    if (call.operands.slice(skips(call)).some((path) => walk.isSecret(path, call.dir))) walk.showsSecret(call);
+    for (const path of call.operands.slice(skips(call))) walk.reads(call, path);
   };
 /** Whether a network program goes no further than this machine: curl and wget take any number of addresses, the others one. */
 function isLocal(call: Call): boolean {
@@ -190,6 +216,7 @@ const sends: Check = (call, walk) => {
   ];
   const copies =
     /^(?:scp|rsync)$/.test(call.name) && REMOTE_FILE.test(call.operands.at(-1) ?? "") ? call.operands.slice(0, -1) : [];
+  for (const path of [...uploads, ...copies]) walk.uses(call, "read", path);
   if (walk.readsSecret || [...uploads, ...copies].some((path) => walk.isSecret(path, call.dir))) call.stop(SECRET_SEND);
 };
 /** A container given the host. */
@@ -257,7 +284,7 @@ const LIST: readonly Row[] = [
     for (const path of named ? call.operands : call.operands.slice(1)) walk.changes(call, path, whole);
   }),
   on("tee", (call, walk) => {
-    for (const path of call.operands) walk.writes(call, path, !call.has("a", "--append"));
+    for (const path of call.operands) walk.writes(call, path, !call.has("a", "--append"), true);
   }),
   on("truncate", (call, walk) => {
     for (const path of call.operands) walk.writes(call, path);
@@ -322,6 +349,13 @@ const LIST: readonly Row[] = [
       if (when) call.stop(GIT_LOSS);
     };
     if (computed(sub)) call.stop(HIDDEN);
+    if (/^(?:checkout|restore|rm|clean)$/.test(sub)) {
+      const dir = gitFolder(call, walk.files),
+        dash = rest.indexOf("--");
+      if (rest.some((arg) => arg.startsWith("--pathspec-from-file"))) walk.restores(call, ".", dir);
+      for (const path of git.operands)
+        if (sub !== "checkout" || dash >= 0 || walk.exists(path, dir)) walk.restores(call, path, dir);
+    }
     switch (sub) {
       case "push":
         if (
@@ -363,18 +397,21 @@ const LIST: readonly Row[] = [
         loses(!git.has("S", "--staged") || git.has("W", "--worktree"));
         break;
       case "checkout": {
+        // Nothing behind a last "--": what stands before it is a branch.
         const dash = rest.indexOf("--"),
           branches = git.has("bBt", "--orphan", "--track");
         // A file named alone: git takes it for one unless a branch has its name.
         loses(
           forced ||
             (dash >= 0 && dash < rest.length - 1) ||
-            (!branches && (git.operands.length > 1 || (first !== "" && walk.exists(first, call.dir)))),
+            (dash < 0 &&
+              !branches &&
+              (git.operands.length > 1 || (first !== "" && walk.exists(first, gitFolder(call, walk.files))))),
         );
         break;
       }
       case "mv":
-        destinations(new Call("mv", rest, call.dir, false, call.reasons), walk);
+        destinations(new Call("mv", rest, call.dir, false, call), walk);
         break;
       case "config": {
         const [key = "", value] = /^(?:set|unset)$/.test(first) ? git.operands.slice(1) : git.operands,
@@ -383,7 +420,7 @@ const LIST: readonly Row[] = [
           (removes || value !== undefined) &&
           first !== "get" &&
           !git.has("", "--get", "--get-all", "--get-regexp") &&
-          (STEERS_GIT.test(key) || (/^alias\./i.test(key) && value?.startsWith("!")))
+          (computed(key) || STEERS_GIT.test(key) || (/^alias\./i.test(key) && value?.startsWith("!")))
         )
           call.stop(METADATA);
         break;
@@ -567,6 +604,7 @@ type Script = {
   document: boolean;
   input: "download" | "text" | undefined;
   download: boolean;
+  from: Call["from"];
 };
 /** What is known of the commands of one text, summed up to each, so that a range of them is looked up at once. */
 type Facts = {
@@ -580,7 +618,7 @@ type Facts = {
 
 class Walk {
   readonly files: Files;
-  readonly #runs: Run[] = [];
+  readonly #runs: Call[] = [];
   readonly #reasons = new Set<string>();
   readonly #targets: Target[] = [];
   readonly #queue: Script[] = [];
@@ -592,7 +630,7 @@ class Walk {
   /** Names of the files the text saves a download to, those it writes with their text, and those it runs. */
   readonly #downloads = new Set<string>();
   readonly #written = new Map<string, string[]>();
-  #executed: { path: string; run: Set<string>; script: Omit<Script, "text"> }[] = [];
+  #executed: { path: string; call: Call; script: Omit<Script, "text"> }[] = [];
   unpacked = false;
   // The command at hand.
   #script!: Script;
@@ -614,6 +652,7 @@ class Walk {
       document: false,
       input: undefined,
       download: false,
+      from: undefined,
     });
   }
 
@@ -627,14 +666,14 @@ class Walk {
       // Last, as a file may be written or downloaded by text that is read later than what runs it.
       const executed = this.#executed.splice(0);
       if (!executed.length) break;
-      for (const { path, run, script } of executed) {
+      for (const { path, call, script } of executed) {
         const name = nameOf(path);
         // What is not there yet comes out of the archive.
         if (
           this.#downloads.has(name) ||
           (this.unpacked && this.#downloads.size && !this.#written.has(name) && !this.exists(path, script.dir))
         ) {
-          run.add(DOWNLOAD);
+          call.stop(DOWNLOAD);
           this.#reasons.add(DOWNLOAD);
         }
         for (const text of this.#written.get(name) ?? []) this.#push({ ...script, text });
@@ -687,7 +726,7 @@ class Walk {
       shells += facts.run[index];
       const text = facts.printed[index];
       if (shells > 0 && text !== undefined)
-        this.#push({ ...script, text, level: script.level + 1, document: false, input: undefined });
+        this.#push({ ...script, text, level: script.level + 1, document: false, input: undefined, from: null });
     }
   }
   #one(commands: readonly Command[], command: Command) {
@@ -704,24 +743,32 @@ class Walk {
     if (raw[last]?.includes(VAR) && /\S\s+\S/.test(words[last])) this.script(words.slice(last).join(" "), call);
     this.#redirects(call);
     this.#remember(words.slice(0, last), call);
-    this.#runs.push({ words: words.slice(last), dir, reasons: call.reasons, program, command });
     for (const reason of call.reasons) this.#reasons.add(reason);
     if (/^(?:cd|pushd|popd)$/.test(call.name))
       command.scope.dir =
         call.name === "popd" || call.args[0] === "-" ? undefined : this.#real(call.operands[0] ?? this.files.home ?? "", dir);
   }
   /** Checks one command, its program found already. */
-  #check(words: readonly string[], program: Program, dir: string | undefined): Call {
+  #check(words: readonly string[], program: Program, dir: string | undefined, from = this.#script.from): Call {
     const { name, via, scripts, at } = program,
       started = via.map((item) => item.name),
       away = started.some((item) => ELSEWHERE.test(item));
+    // env -C and sudo -D start the program in another folder.
+    for (const { name, from: start, to } of via) {
+      const moved =
+        /^(?:env|sudo)$/.test(name) &&
+        new Call(name, words.slice(start + 1, to), dir, false).values(name === "env" ? "-C" : "-D", "--chdir").at(-1);
+      if (moved) dir = this.#real(moved, dir);
+    }
     const call = new Call(name, words.slice(at + 1), away ? undefined : dir, started.includes("xargs"));
-    for (const { name, from, to } of via) {
+    call.words = words;
+    call.program = program;
+    call.from = from;
+    this.#runs.push(call);
+    for (const { name, from: start, to } of via) {
       if (/^(?:sudo|doas|pkexec|run0)$/.test(name)) call.stop(PRIVILEGE);
       if (/^(?:docker|podman)$/.test(name)) {
-        const outer = new Call(name, words.slice(from + 1, to), dir, false);
-        mounts(outer, this);
-        for (const reason of outer.reasons) call.stop(reason);
+        mounts(new Call(name, words.slice(start + 1, to), dir, false, call), this);
       }
     }
     for (const text of scripts) this.script(text, call);
@@ -736,7 +783,7 @@ class Walk {
     if (SHELL.test(name) || name === "source" || name === ".") this.#shell(call);
     else if (INTERPRETER.test(name)) this.#interpreter(call);
     else if (name === "eval" || name === "watch" || name === "parallel")
-      this.script(name === "eval" ? call.args.join(" ") : call.operands.join(" "), call);
+      this.script(call.args.slice(name === "eval" ? 0 : (operandsAt(name, call.args, 1)[0] ?? 0)).join(" "), call);
     else if (name === "trap") this.script(call.operands[0] ?? "", call);
     else if (name === "tmux" || name === "screen") {
       for (const arg of call.args) if (/\s/.test(arg)) this.script(arg, call);
@@ -792,10 +839,10 @@ class Walk {
     else if (input.length) printed[this.#index] = input.join("\n");
     for (const { op, path } of redirects) {
       if (op === "<") {
-        if (this.isSecret(path, call.dir)) this.showsSecret(call);
+        this.reads(call, path, true);
         continue;
       }
-      this.writes(call, path, op === ">");
+      this.writes(call, path, op === ">", true);
       if (this.#hasFetched()) this.saves([path]);
     }
     if (call.name === "tee" && this.#hasFetched()) this.saves(call.operands);
@@ -828,8 +875,8 @@ class Walk {
     const { level, input } = this.#script;
     this.#executed.push({
       path,
-      run: call.reasons,
-      script: { level: level + 1, dir: call.dir, document: false, input, download: false },
+      call,
+      script: { level: level + 1, dir: call.dir, document: false, input, download: false, from: call },
     });
   }
   /** Reads text that the command runs in a shell, "away" on another machine. */
@@ -841,6 +888,7 @@ class Walk {
       document: false,
       input: this.#input(),
       download: this.#isDownloaded(),
+      from: call,
     });
   }
   #nesting = 0;
@@ -853,9 +901,8 @@ class Walk {
     }
     this.#nesting++;
     const program = programOf(words, (name) => CHECKS.has(name)),
-      call = this.#check(words, program, outer.dir);
+      call = this.#check(words, program, outer.dir, outer);
     this.#nesting--;
-    this.#runs.push({ words: words.slice(program.at), dir: outer.dir, reasons: call.reasons, program, command: this.#command });
     for (const reason of call.reasons) outer.stop(reason);
   }
   #shell(call: Call) {
@@ -938,9 +985,14 @@ class Walk {
   isSecret(path: string, dir: string | undefined) {
     return namesSecret(path) || namesSecret(this.files.real(path, dir) ?? "");
   }
-  showsSecret(call: Call) {
-    call.stop(SECRET_READ);
+  showsSecret(call: Call, file?: FileUse) {
+    call.stop(SECRET_READ, file);
     this.holdsSecret();
+  }
+  /** Notes a file the command shows. */
+  reads(call: Call, path: string, redirect = false) {
+    const file = this.uses(call, "read", path, redirect);
+    if (this.isSecret(path, call.dir)) this.showsSecret(call, file);
   }
   /** What the command prints holds a secret. */
   holdsSecret() {
@@ -956,8 +1008,14 @@ class Walk {
 
   // Files.
 
+  uses(call: Call, use: FileUse["use"], path: string, redirect = false, dir = call.dir): FileUse {
+    const file: FileUse = { use, path, dir, real: this.#real(path, dir), reasons: [], redirect };
+    call.files.push(file);
+    return file;
+  }
   #real(path: string, dir: string | undefined) {
-    return computed(path) ? undefined : this.files.real(path, dir);
+    // ~name, ~+ and ~1 are folders the shell fills in.
+    return computed(path) || /^~[^/]/.test(path) ? undefined : this.files.real(path, dir);
   }
   placeOf(path: string, dir: string | undefined) {
     return this.files.place(this.#real(path, dir));
@@ -965,6 +1023,11 @@ class Walk {
   exists(path: string, dir: string | undefined) {
     const real = this.#real(path, dir);
     return real !== undefined && this.files.exists(real);
+  }
+  /** Notes a file git takes back or away. */
+  restores(call: Call, path: string, dir: string | undefined) {
+    const file = this.uses(call, "write", path, false, dir);
+    if (this.files.place(file.real) === "grants") call.stop(GRANTS, file);
   }
   isFolder(path: string, dir: string | undefined) {
     const real = this.#real(path, dir);
@@ -980,7 +1043,8 @@ class Walk {
     const { path, all } = patternOf(word),
       real = this.#real(path, call.dir),
       place = this.files.place(real),
-      pattern = path !== word;
+      pattern = path !== word,
+      file = this.uses(call, "write", word);
     const exists = real !== undefined && (pattern || this.files.exists(real));
     this.#target({
       arg: spelled(word),
@@ -998,7 +1062,7 @@ class Walk {
       ...(pattern || real === undefined ? {} : { exists }),
       ...(real === undefined ? { why: computed(word) ? "expansion" : "cannot be resolved" } : pattern ? { why: "pattern" } : {}),
     });
-    if (PROTECTED[place]) call.stop(PROTECTED[place]);
+    if (PROTECTED[place]) call.stop(PROTECTED[place], file);
     this.#namesRules(call, word, real);
     // A pattern in the folder that holds the rules may name them.
     if (
@@ -1018,13 +1082,17 @@ class Walk {
   }
   /** In a folder that is not known, its name is all there is to tell a rules file by. */
   #namesRules(call: Call, path: string, real: string | undefined) {
-    if (real === undefined && nameOf(path) === CONFIG_FILE) call.stop(GRANTS);
+    if (real !== undefined) return;
+    const folder = path.slice(0, path.lastIndexOf("/"));
+    if (nameOf(path) === CONFIG_FILE || (folder && !computed(folder) && this.placeOf(folder, call.dir) === "grants"))
+      call.stop(GRANTS);
   }
   /** Checks a file the command writes; "over" when what it held is lost. */
-  writes(call: Call, path: string, over = true) {
+  writes(call: Call, path: string, over = true, redirect = false) {
     const real = this.#real(path, call.dir),
-      place = this.files.place(real);
-    if (PROTECTED[place]) call.stop(PROTECTED[place]);
+      place = this.files.place(real),
+      file = this.uses(call, "write", path, redirect);
+    if (PROTECTED[place]) call.stop(PROTECTED[place], file);
     this.#namesRules(call, path, real);
     if (
       over &&
@@ -1034,7 +1102,7 @@ class Walk {
       !this.files.isFolder(real) &&
       !this.files.inRepository(real)
     )
-      call.stop(OVERWRITE);
+      call.stop(OVERWRITE, file);
     const text = this.#facts.printed[this.#index];
     if (text !== undefined) {
       const name = nameOf(path);
@@ -1044,7 +1112,7 @@ class Walk {
   /** Checks a change of mode or owner. */
   changes(call: Call, path: string, whole: boolean) {
     const place = this.placeOf(patternOf(path).path, call.dir);
-    if (PROTECTED[place]) call.stop(PROTECTED[place]);
+    if (PROTECTED[place]) call.stop(PROTECTED[place], this.uses(call, "write", path));
     if (whole && !/^(?:inside|temp|project)$/.test(place) && !PROTECTED[place]) call.stop(SYSTEM_FILE);
   }
   /** Checks a folder an archive is unpacked into: which files it writes there is not known. */
@@ -1094,6 +1162,23 @@ function patternOf(word: string): { path: string; all: boolean } {
   return named.length ? { path: folder + named.join("/"), all: false } : { path: folder || ".", all: true };
 }
 
+/** The folder git works in, behind its own -C. */
+const gitFolder = ({ args, dir }: Pick<Call, "args" | "dir">, files: Files) => {
+  const own = args.slice(0, operandsAt("git", args, 1)[0]);
+  return own.reduce((dir: string | undefined, word, at) => (word === "-C" ? files.real(own[at + 1] ?? "", dir) : dir), dir);
+};
+/** The folders the command runs git or anything else in, as far as they are known: where its remotes are looked up. */
+export function foldersOf(command: string, cwd?: string): string[] {
+  const files = new Files(cwd ?? process.cwd()),
+    { runs } = readDanger(command, cwd, files);
+  // One command may name git's folder for those behind it.
+  if (runs.some((run) => run.words.some((word) => /^GIT_(?:DIR|WORK_TREE|COMMON_DIR)=/.test(word)))) return [];
+  const folders = runs.map((run) => {
+    if (run.name !== "git") return run.dir;
+    return run.args.some((arg) => arg.startsWith("--git-dir")) ? undefined : gitFolder(run, files);
+  });
+  return [...new Set(folders.filter((folder) => folder !== undefined))];
+}
 /** Reads a command and says why it should not run unasked, if anything. "cwd" is the folder it runs in, Pi's own by default. */
 export const readDanger = (command: string, cwd: string = process.cwd(), files = new Files(cwd)): Danger =>
   new Walk(command, files).run();

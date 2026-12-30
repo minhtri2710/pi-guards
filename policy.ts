@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { readJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
-import { CONFIG_FILE } from "./risk-paths.ts";
+import { CONFIG_FILE } from "./paths.ts";
 import type { PermissionRules } from "./rules.ts";
 
 const LISTS = ["hard_deny", "soft_deny", "allow", "environment"] as const;

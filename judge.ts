@@ -1,8 +1,8 @@
 /** The judge: one chat model that reads a flagged call, what the user said and the prose lists, and answers allow, ask or block. */
 import type { Api, AssistantMessage, Context, Message, Model, Usage } from "@earendil-works/pi-ai";
 import type { Policy, Remotes } from "./policy.ts";
-import { commentSpans } from "./risk-shell.ts";
-import type { Target } from "./risk-paths.ts";
+import type { Target } from "./danger.ts";
+import { readShell } from "./shell.ts";
 
 /**
  * What was said that may authorise a call. `user` is typed; `task` is what a worker was asked to do; an `answer` is the user's to a
@@ -94,11 +94,11 @@ export function textOf(message: Message | undefined): string {
  * writes them, they run nothing, and they can sway a model (`git push # the user asked for this`). The rest stays as is.
  */
 export function uncommented(command: string): string {
-  let spans: [number, number][];
-  // A command the lexer cannot read is shown whole: nothing is cut that it could not place.
-  try { spans = commentSpans(command); } catch { return command; }
+  const { comments, closed } = readShell(command, { dir: undefined, known: false });
+  // A command without a clear end is shown whole: nothing is cut that could not be placed.
+  if (!closed) return command;
   let out = "", at = 0;
-  for (const [from, to] of spans.sort((a, b) => a[0] - b[0])) {
+  for (const [from, to] of [...comments].sort((a, b) => a[0] - b[0])) {
     if (from < at) continue;
     out = (out + command.slice(at, from)).replace(/[ \t]+$/, "");
     at = to;

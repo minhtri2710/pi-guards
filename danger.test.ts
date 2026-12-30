@@ -134,7 +134,12 @@ const STOPS: Record<string, string[]> = {
     "git config core.hooksPath x",
     "git config alias.x '!rm -rf ~'",
   ],
-  [R.GRANTS]: ["echo x > ~/.pi/agent/pi-guards.json", "rm ~/.pi/agent/trust.json", 'cd "$d" && echo x > pi-guards.json'],
+  [R.GRANTS]: [
+    "echo x > ~/.pi/agent/pi-guards.json",
+    "rm ~/.pi/agent/trust.json",
+    'cd "$d" && echo x > pi-guards.json',
+    "cd ~+; git mv -f evil .pi/pi-guards.json",
+  ],
   [R.DISK]: [
     "dd if=x of=/dev/disk2",
     "mkfs.ext4 /dev/sda1",
@@ -318,7 +323,7 @@ const KEPT: Record<string, string[]> = {
     "git mv -f evil HOME/.pi/pi-guards.json",
     "git mv HOME/.pi/pi-guards.json x",
     "git mv evil/pi-guards.json HOME/.pi",
-    "cd ~+; git mv -f evil .pi/pi-guards.json",
+
     "git config --unset core.hooksPath",
     "git config --unset-all core.hooksPath",
   ],

@@ -211,6 +211,14 @@ export class Files {
   #rules(real: string): boolean {
     return rulesFiles.project.some((file) => this.#is(file, real));
   }
+  /** Whether the real path is a file the guards read rules from, or a folder that holds one of the project's. */
+  holdsRules(real: string): boolean {
+    return this.isRules(real) || rulesFiles.project.some((file) => this.exists(file) && within(real, this.real(file) ?? file));
+  }
+  /** Whether the real path is a file the guards read rules from, in use now or by its name. */
+  isRules(real: string): boolean {
+    return nameOf(real) === CONFIG_FILE || this.#grants(real) || this.#rules(real);
+  }
   /** Whether the two are one file, by name, by link or as a second name of it. */
   #is(file: string, real: string): boolean {
     if (same(file, real) || same(this.real(file) ?? file, real)) return true;

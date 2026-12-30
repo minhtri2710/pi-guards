@@ -1,6 +1,9 @@
 /** Why a call is stopped, and who may answer for each reason. A reason is what a person reads and what the models are told. */
 export const DELETE = "deleting the project, files outside it, or what cannot be told";
 export const OVERWRITE = "overwriting a file outside the project";
+export const EDIT_OUTSIDE = "editing a file outside the project";
+export const EDIT_HIDDEN = "editing a hidden file outside the project";
+export const IMAGE_OUTSIDE = "reading an image outside the project";
 export const HOME_CONFIG = "changing a home config file";
 export const SYSTEM_FILE = "writing a system or startup file";
 export const METADATA = "changing VCS metadata or agent config";
@@ -25,6 +28,8 @@ export const UNREAD = "command that cannot be read to its end";
 export const ALWAYS_ASK: ReadonlySet<string> = new Set([PRIVILEGE, DISK, SYSTEM_FILE, DOWNLOAD, SECRET_SEND]);
 /** Reasons only a person answers: no model sees the call. */
 export const PERSON_ONLY: ReadonlySet<string> = new Set([GRANTS, SECRET_READ, UNREAD]);
+/** Reasons no Bash allow rule clears: a file that grants permission or steers later runs, a secret, and what is not shown. */
+export const NO_BASH_RULE: ReadonlySet<string> = new Set([...ALWAYS_ASK, ...PERSON_ONLY, HIDDEN, HOME_CONFIG, METADATA]);
 /** Reasons the decision model may not clear, whatever other reason the call has: the judge reads what the user asked for. */
 export const JUDGE_ONLY: ReadonlySet<string> = new Set([...ALWAYS_ASK, PUSH, PUBLISH, METADATA, HIDDEN]);
 

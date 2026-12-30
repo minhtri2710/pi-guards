@@ -3,8 +3,6 @@ import { type Component, truncateToWidth, wrapTextWithAnsi } from "@earendil-wor
 
 /** One approval question. `title` names who asks and why, `command` is what would run, `advice` what the models said of it; all without control characters. `window` opens it over the whole window, however short it is; `cancel` says what Esc does when that is not to deny; `settle` is for one that opens as a screen closes. */
 export type Question = { title: string; command: string; advice: readonly string[]; options: readonly string[]; window?: true; cancel?: string; settle?: boolean };
-/** Ends the label of an answer that holds for a program with any arguments; shown dim. */
-export const ANY_ARGUMENTS = ", any arguments";
 
 /** The rows Pi may need around a question in its editor's place: a widget (10 lines and its frame), the status, the footer and a line of the transcript. */
 const AROUND = 18;
@@ -44,9 +42,8 @@ export function questionView(question: Question, theme: Theme, keys: Keybindings
       const head = [...border.render(width), ...block(theme.fg("warning", theme.bold(title)), width, 3, ` ${theme.fg("warning", "▲")} `, "   "), ""];
       const body = [...block(command, width, 3, ` ${theme.fg("warning", "┃")} `), ...(advice.length ? ["", ...advice.flatMap((line) => block(theme.fg("muted", line), width, 1, " "))] : [])];
       const answers = (open: boolean) => options.flatMap((option, index) => {
-        const label = option.endsWith(ANY_ARGUMENTS) ? option.slice(0, -ANY_ARGUMENTS.length) : option, color = index === selected ? "accent" : open || !index ? "text" : "dim";
-        const text = theme.fg(color, label) + (label === option ? "" : theme.fg("dim", ANY_ARGUMENTS));
-        return block(text, width, 3, index === selected ? ` ${theme.fg("accent", "→")} ` : "   ", "   ");
+        const color = index === selected ? "accent" : open || !index ? "text" : "dim";
+        return block(theme.fg(color, option), width, 3, index === selected ? ` ${theme.fg("accent", "→")} ` : "   ", "   ");
       });
       const foot = ["", ...block(`${rawKeyHint("↑↓", "navigate")}  ${keyHint("tui.select.confirm", "select")}  ${keyHint("tui.select.cancel", cancel)}`, width, 1, " "), ...border.render(width)];
       if (width !== wide) { wide = width; top = read = 0; }

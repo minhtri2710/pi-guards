@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { readJsonObject, updateJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_THRESHOLD } from "./decision.ts";
-import { CONFIG_FILE } from "./risk-paths.ts";
+import { CONFIG_FILE } from "./paths.ts";
 
 /** The chat model that judges a flagged call unless `judgeModel` names another. */
 export const DEFAULT_JUDGE = "claude-code/claude-sonnet-5-6";

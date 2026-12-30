@@ -41,6 +41,9 @@ export const unmarked = (text: string) => text.replace(MARKS, "");
 export const spelled = (word: string) =>
   word.replace(/\u0001([^\u0002]*)\u0002/g, (_, name: string) => (name === "HOME" ? "~" : `$${name}`)).replaceAll(SUB, "$()");
 
+/** Whether the shell fills in part of the word when it runs. */
+export const computed = (word: string) => word.includes(VAR) || word.includes(SUB);
+
 /** Words that open a group with an end word of its own. */
 const OPENERS: ReadonlySet<string> = new Set(["{", "if", "while", "until", "for", "select", "case"]);
 const CLOSERS: ReadonlySet<string> = new Set(["}", "fi", "done", "esac"]);
