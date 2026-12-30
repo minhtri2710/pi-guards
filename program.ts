@@ -46,6 +46,9 @@ const RUNNERS: ReadonlyMap<string, string> = new Map(
     "shell|develop|run": "nix",
   }).flatMap(([how, names]) => names.split(" ").map((name) => [name, how] as const)),
 );
+export const isRunner = (name: string) => RUNNERS.has(name);
+/** Runners with a word of their own before the command. */
+const BEFORE_COMMAND = /^(?:direnv|aws-vault)$/;
 /** The options of a runner whose value is a command. */
 const RUNNER_SCRIPT = "-c --call --command --run";
 /** Programs that are a subcommand of another. */
@@ -207,9 +210,14 @@ export type Program = {
 
 /**
  * Every step moves right, so this is one pass over the words. "listed" tells the programs a runner is searched for: a
- * runner's options are not known, so the first of its words that names one is taken for what it runs.
+ * runner's options are not known, so the first of its words that names one is taken for what it runs. One that "ships"
+ * may be named like a file to work on, so it counts only where the command starts.
  */
-export function programOf(words: readonly string[], listed: (name: string) => boolean): Program {
+export function programOf(
+  words: readonly string[],
+  listed: (name: string) => boolean,
+  ships: (name: string) => boolean,
+): Program {
   const via: { name: string; from: number; to: number }[] = [],
     scripts: string[] = [];
   let at = 0,
@@ -263,7 +271,11 @@ export function programOf(words: readonly string[], listed: (name: string) => bo
         [first = "", second = ""] = operandsAt(name, near, 2).map((at) => near[at]);
       let to = words.length;
       if (subcommands === "" || subcommands.split("|").some((item) => item === first || item === first + " " + second)) {
-        const from = subcommands === "" ? at : words.indexOf(subcommands.split("|").includes(first) ? first : second, at + 1);
+        const from = subcommands === "" ? at : words.indexOf(subcommands.split("|").includes(first) ? first : second, at + 1),
+          dashes = words.slice(from + 1, from + 20).indexOf("--"),
+          skipped = BEFORE_COMMAND.test(name) ? 1 : 0,
+          start = dashes < 0 ? operandsAt(name, words.slice(from + 1, from + 20), 1 + skipped)[skipped] : dashes + 1,
+          command = start === undefined || ELSEWHERE.test(name) ? -1 : from + 1 + start;
         for (let next = from + 1; next < words.length; next++) {
           // The package to take it from may have its name.
           if (words[next] === "-p" || words[next] === "--package") {
@@ -277,7 +289,7 @@ export function programOf(words: readonly string[], listed: (name: string) => bo
           if (script !== undefined) {
             scripts.push(script);
             if (!words[next].includes(script)) next++;
-          } else if (starts(words[next])) {
+          } else if (starts(words[next]) || (next === command && ships(named(words[next])))) {
             to = next;
             break;
           }

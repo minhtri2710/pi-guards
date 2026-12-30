@@ -5,7 +5,7 @@
 import { basename } from "node:path";
 import {
   ASSIGNMENT, ELSEWHERE, INTERPRETER, SHELL,
-  operandsAt, type Program, programOf, SUBCOMMAND_OF, valuedBy, valueFor,
+  isRunner, operandsAt, type Program, programOf, SUBCOMMAND_OF, valuedBy, valueFor,
 } from "./program.ts";
 import { CONFIG_FILE, Files, folded, MAX_PATH, nameOf, namesSecret, PROTECTED } from "./paths.ts";
 import {
@@ -171,9 +171,11 @@ const asks =
   (call) => {
     if (when(call) && !(reason === PUBLISH && call.isTrial)) call.stop(reason);
   };
-/** Names people give to a script or target that ships something, not to one that looks at it. */
-const SHIPS = String.raw`(?:\S+:)?(?:deploy|release|publish)(?![\w.:-]*(?:[.:_-](?:checks?|notes?|status|logs?|plan|verify|validate|lint|utils?|helpers?|config|dry)|[._-]tests?)\b)(?:[.:_-][\w.:-]*)?`;
+/** Names people give to a script or target that ships something, not to one whose last part says that it looks at it. */
+const SHIPS = String.raw`(?:\S+:)?(?:deploy|release|publish)(?!(?:[.:_-][\w.:-]*)?(?:[.:_-](?:build|checks?|notes?|status|logs?|plan|verify|validate|lint|dry(?:[_-]run)?)|[._-]tests?)(?:\.\w+)?(?: |$))(?:[.:_-][\w.:-]*)?`;
 const SHIPPER = new RegExp(`^${SHIPS}$`);
+/** No script has a longer name. */
+const ships = (name: string) => name.length <= 255 && SHIPPER.test(name);
 const verb = (reason: string, pattern: string): Check => {
   const verbs = new RegExp("^(?:" + pattern + ")(?: |$)");
   return asks(reason, (call) => verbs.test(call.verbs));
@@ -499,13 +501,13 @@ const LIST: readonly Row[] = [
   ),
   on(
     "node",
-    asks(PUBLISH, (call) => call.values("--run").some((script) => SHIPPER.test(script))),
+    asks(PUBLISH, (call) => call.values("--run").some(ships)),
   ),
   on(
-    "make just task",
+    "make just task rake cap fastlane",
     asks(
       PUBLISH,
-      (call) => !call.has("n", "--dry", "--just-print", "--recon") && call.operands.some((target) => SHIPPER.test(target)),
+      (call) => !call.has("n", "--dry", "--just-print", "--recon") && call.operands.some(ships),
     ),
   ),
   on("cargo gem twine uv poetry pdm hatch flit", verb(PUBLISH, "(?:\\+\\S+ )?(?:publish|yank|push|upload|owner)")),
@@ -856,7 +858,7 @@ class Walk {
     const words = raw.map((word) => this.#expand(word, dir, output));
     command.words = words;
     for (const redirect of command.redirects) redirect.path = this.#expand(redirect.path, dir, output);
-    const program = programOf(words, (name) => CHECKS.has(name)),
+    const program = programOf(words, (name) => CHECKS.has(name), ships),
       last = program.at < words.length ? program.at : words.length;
     const call = this.#check(words, program, dir);
     // A variable that holds a whole command.
@@ -899,7 +901,7 @@ class Walk {
       // The name of the program is computed; behind a known one, such as $DIR/bin/tool, it is not.
       if (computed(shown) && !/\s/.test(shown)) call.stop(this.#isDownloaded() ? DOWNLOAD : HIDDEN);
       if (word.includes("/")) this.#executes(word, call);
-      if (/[/.]/.test(word)) this.#ships(name, call);
+      if (/[/.]/.test(word) || isRunner(via.at(-1)?.name ?? "")) this.#ships(name, call);
     } else if (via.at(-1)?.name === "env" && !scripts.length) this.holdsSecret();
     if (SHELL.test(name) || name === "source" || name === ".") this.#shell(call);
     else if (INTERPRETER.test(name)) this.#interpreter(call);
@@ -1061,7 +1063,7 @@ class Walk {
     }
     this.#nesting++;
     this.#some = some;
-    const program = programOf(words, (name) => CHECKS.has(name)),
+    const program = programOf(words, (name) => CHECKS.has(name), ships),
       call = this.#check(words, program, outer.dir, outer);
     this.#nesting--;
     this.#some = false;
@@ -1099,7 +1101,7 @@ class Walk {
     this.#shellInput(call);
   }
   #ships(name: string, call: Call) {
-    if (SHIPPER.test(name) && !call.isTrial) call.stop(PUBLISH);
+    if (ships(name) && !call.isTrial) call.stop(PUBLISH);
   }
   /** What a shell reads from its input, "away" on another machine: there a file nobody read here is run unseen. */
   #shellInput(call: Call, away = false) {
@@ -1125,8 +1127,10 @@ class Walk {
   #interpreter(call: Call) {
     const {
         args,
-        operands: [operand],
+        operands: [first, second],
       } = call,
+      // "deno run x.ts" names it behind a verb.
+      operand = /^(?:deno|bun|uv)$/.test(call.name) && first === "run" ? second : first,
       code = args.some((arg) => /^-[a-zA-Z]*[cemp]$|^--(?:eval|print)$/.test(arg));
     // Behind code the operands are what it works on.
     const runs = code ? call.values("-e", "-c", "-E", ...(call.name === "node" ? ["-p", "--eval", "--print"] : ["-r"])) : [operand];
@@ -1135,11 +1139,10 @@ class Walk {
       call.stop(DOWNLOAD);
     const module = args.indexOf("-m");
     if (module >= 0 && call.name.startsWith("python")) this.nested(args.slice(module + 1), call);
-    if (code || operand === undefined) return;
-    // "deno run -A x.ts" and "bun run x.ts" name it behind their own verb.
-    const script = /^(?:deno|bun)$/.test(call.name) ? (args.find((arg) => /\.\w+$/.test(arg)) ?? operand) : operand;
-    this.#executes(script, call);
-    this.#ships(nameOf(script), call);
+    // With --check node only looks for mistakes.
+    if (code || operand === undefined || args.slice(0, args.indexOf(operand)).includes("--check")) return;
+    this.#executes(operand, call);
+    this.#ships(nameOf(operand), call);
   }
   fetches() {
     this.#facts.fetched[this.#index + 1]++;
