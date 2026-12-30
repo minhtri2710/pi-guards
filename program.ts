@@ -4,7 +4,7 @@ import { KEYWORDS } from "./shell.ts";
 
 export const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
 export const SHELL = /^(?:ba|z|da|k|fi|a)?sh$/;
-export const INTERPRETER = /^(?:python[\d.]*|node|nodejs|bun|deno|perl|ruby|php|lua|osascript|pwsh|powershell)$/;
+export const INTERPRETER = /^(?:python[\d.]*|node|nodejs|tsx|ts-node|bun|deno|perl|ruby|php|lua|osascript|pwsh|powershell)$/;
 
 /** A program that runs the command behind it: its options that take the next word, how many words stand before the command, and the options whose value is itself a command. */
 type Wrapper = { valued?: string; before?: number; script?: string };
@@ -59,6 +59,8 @@ const RUNNERS: Readonly<Record<string, string>> = {
   bundle: "exec",
   docker: "exec|run|container exec|container run|compose exec|compose run",
   podman: "exec|run|container exec|container run|compose exec|compose run",
+  "docker-compose": "exec|run",
+  "podman-compose": "exec|run",
   kubectl: "exec|run|debug",
   oc: "exec|rsh|debug",
   "cross-env": "",
@@ -90,10 +92,20 @@ const RUNNERS: Readonly<Record<string, string>> = {
 };
 /** The options of a runner whose value is a command. */
 const RUNNER_SCRIPT = "-c --call --command --run";
+/** Programs that are a subcommand of another. */
+export const SUBCOMMAND_OF: ReadonlyMap<string, readonly [name: string, subcommand: string]> = new Map([
+  ["docker-compose", ["docker", "compose"]],
+  ["podman-compose", ["podman", "compose"]],
+]);
+/** Packages that are named otherwise than the program they hold. */
+const PACKAGES: ReadonlyMap<string, string> = new Map([
+  ["netlify-cli", "netlify"],
+  ["firebase-tools", "firebase"],
+]);
 /** Package managers that run an installed program named right behind them. */
 const PACKAGE_MANAGER = /^(?:pnpm|yarn|bun)$/;
 /** Runners whose command runs in a place of its own, where this folder is not. */
-export const ELSEWHERE = /^(?:docker|podman|kubectl|oc|chroot)$/;
+export const ELSEWHERE = /^(?:(?:docker|podman)(?:-compose)?|kubectl|oc|chroot)$/;
 
 /** The options that take the next word, of the programs told apart by a subcommand or an operand. */
 const VALUED: Readonly<Record<string, string>> = {
@@ -162,6 +174,8 @@ const VALUED: Readonly<Record<string, string>> = {
 };
 const ALIASES: Readonly<Record<string, string>> = {
   podman: "docker",
+  "docker-compose": "docker",
+  "podman-compose": "docker",
   oc: "kubectl",
   tofu: "terraform",
   flyctl: "fly",
@@ -250,7 +264,10 @@ export function programOf(words: readonly string[], listed: (name: string) => bo
   let at = 0,
     name = "";
   // A runner may be told the version to run: wrangler@4.
-  const named = (word: string) => nameOf(word).replace(/(?<=.)@[\w.^~-]*$/, "");
+  const named = (word: string) => {
+    const name = nameOf(word).replace(/(?<=.)@[\w.^~-]*$/, "");
+    return PACKAGES.get(name) ?? name;
+  };
   const starts = (word: string) => {
     const name = named(word);
     return listed(name) || SHELL.test(name) || INTERPRETER.test(name) || WRAPPED.has(name);
@@ -297,6 +314,11 @@ export function programOf(words: readonly string[], listed: (name: string) => bo
       if (subcommands === "" || subcommands.split("|").some((item) => item === first || item === first + " " + second)) {
         const from = subcommands === "" ? at : words.indexOf(subcommands.split("|").includes(first) ? first : second, at + 1);
         for (let next = from + 1; next < words.length; next++) {
+          // The package to take it from may have its name.
+          if (words[next] === "-p" || words[next] === "--package") {
+            next++;
+            continue;
+          }
           const script =
             /\s/.test(words[next]) || /\s/.test(words[next + 1] ?? "")
               ? valueFor(RUNNER_SCRIPT.split(" "), words, next)

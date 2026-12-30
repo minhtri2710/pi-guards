@@ -3,7 +3,10 @@
  * a command written to get past it can. Every simple command is checked once, and every script in it once more.
  */
 import { basename } from "node:path";
-import { ASSIGNMENT, ELSEWHERE, INTERPRETER, SHELL, operandsAt, type Program, programOf, valuedBy, valueFor } from "./program.ts";
+import {
+  ASSIGNMENT, ELSEWHERE, INTERPRETER, SHELL,
+  operandsAt, type Program, programOf, SUBCOMMAND_OF, valuedBy, valueFor,
+} from "./program.ts";
 import { CONFIG_FILE, Files, folded, MAX_PATH, nameOf, namesSecret, PROTECTED } from "./paths.ts";
 import {
   DATA,
@@ -24,7 +27,7 @@ import {
   SYSTEM_FILE,
   UNREAD,
 } from "./reasons.ts";
-import { computed, type Command, type Range, readShell, type Scope, spelled, SUB, unmarked, VAR } from "./shell.ts";
+import { computed, type Command, END, type Range, readShell, type Scope, spelled, SUB, unmarked, VAR } from "./shell.ts";
 
 /** One path a command deletes, as the guard resolves it, for the models that judge the command. */
 export type Target = {
@@ -137,6 +140,17 @@ class Call {
       return false;
     });
   }
+  /** Whether it only tells what it would do, or how it is used. What follows "--" is for another program; npm gives a script nothing else. */
+  get isTrial(): boolean {
+    const dashes = this.args.indexOf("--"),
+      passes = this.name === "npm" && /^run(?:-script)?$/.test(this.operands[0] ?? "");
+    const own = passes
+      ? this.args.slice(dashes < 0 ? this.args.length : dashes)
+      : /^(?:npm|pnpm|yarn|bun)$/.test(this.name) || dashes < 0
+        ? this.args
+        : this.args.slice(0, dashes);
+    return own.some((arg) => /^--?(?:help|dry-?run)(?:=(?!none$|false$).*)?$/.test(arg));
+  }
   /** The values given to these options. */
   values(...options: string[]): string[] {
     const valued = valuedBy(this.name);
@@ -153,8 +167,11 @@ const also = (programs: string, ...checks: Check[]): Row => ({ programs: program
 const asks =
   (reason: string, when: (call: Call) => boolean = () => true): Check =>
   (call) => {
-    if (when(call)) call.stop(reason);
+    if (when(call) && !(reason === PUBLISH && call.isTrial)) call.stop(reason);
   };
+/** Names people give to a script or target that ships something, not to one that looks at it. */
+const SHIPS = String.raw`(?:\S+:)?(?:deploy|release|publish)(?![\w.:-]*(?:[.:_-](?:checks?|notes?|status|logs?|plan|verify|validate|lint|utils?|helpers?|config|dry)|[._-]tests?)\b)(?:[.:_-][\w.:-]*)?`;
+const SHIPPER = new RegExp(`^${SHIPS}$`);
 const verb = (reason: string, pattern: string): Check => {
   const verbs = new RegExp("^(?:" + pattern + ")(?: |$)");
   return asks(reason, (call) => verbs.test(call.verbs));
@@ -183,6 +200,7 @@ function searched(call: Call, walk: Walk) {
 /** Whether the word does not show the names of the files it copies: some of them may exist where they go. */
 const hidesNames = (path: string) => computed(path) || /[*?[]/.test(path) || /^~[^/]/.test(path) || /(?:^|\/)\.{0,2}$/.test(path);
 const destinations: Check = (call, walk) => {
+  if (call.name === "rsync" && (call.isTrial || call.has("n"))) return;
   const folder = call.values("-t", "--target-directory")[0],
     { operands } = call;
   if (folder === undefined && operands.length < 2) return;
@@ -195,13 +213,18 @@ const destinations: Check = (call, walk) => {
   const exists = walk.isFolder(to, call.dir);
   if (!exists) walk.writes(call, to);
   const place = walk.placeOf(to, call.dir),
-    parents = call.has("", "--parents");
+    parents = call.has("", "--parents"),
+    merges = call.name !== "rsync" && call.has("T", "--no-target-directory");
   for (const path of from) {
     walk.copies(call, path, to);
     if (!exists) continue;
     if (patternOf(basename(path)).all && place === "grants") call.stop(GRANTS);
     walk.writes(call, walk.filled(to + "/" + basename(path)) ?? SUB);
-    if (call.name !== "rsync" && place === "outside" && (parents || hidesNames(path))) call.stop(OVERWRITE);
+    if (!(parents || merges || hidesNames(path))) continue;
+    // A pattern names some files, and none that is hidden; a whole folder may hold any.
+    const some = /[*?[]/.test(path);
+    if (place === "outside" || (place === "home" && some)) call.stop(OVERWRITE);
+    else if (!some) walk.unpacks(call, to);
   }
 };
 /** Git settings that make git run a program or send what is pushed elsewhere. */
@@ -250,6 +273,7 @@ const mounts: Check = (call, walk) => {
       readOnly = /:ro$|[:,](?:ro|readonly)(?:,|$)/.test(mount);
     if (
       /docker\.sock$/.test(source) ||
+      (place === "home config" && namesSecret(source)) ||
       (!readOnly &&
         (place === "above" || place === "home" || place === "system" || place === "home config" || place === "grants"))
     )
@@ -260,8 +284,8 @@ const mounts: Check = (call, walk) => {
 /** The danger list. */
 const LIST: readonly Row[] = [
   // Deletion.
-  on("rm rmdir unlink shred", (call, walk) => {
-    const whole = call.name === "rm" && call.has("rR", "--recursive");
+  on("rm rmdir unlink shred rimraf", (call, walk) => {
+    const whole = call.name === "rimraf" || (call.name === "rm" && call.has("rR", "--recursive"));
     if (call.xargs && (whole || walk.strays)) call.stop(DELETE);
     for (const path of call.operands) walk.deletes(call, path, whole);
   }),
@@ -283,7 +307,7 @@ const LIST: readonly Row[] = [
   }),
   on("rsync", (call, walk) => {
     const to = call.operands.at(-1) ?? "",
-      removes = call.args.some((arg) => /^--(?:del$|delete)/.test(arg));
+      removes = !(call.isTrial || call.has("n")) && call.args.some((arg) => /^--(?:del$|delete)/.test(arg));
     if (removes && REMOTE_FILE.test(to)) call.stop(DELETE);
     else if (removes) walk.deletes(call, to, true);
   }),
@@ -319,7 +343,7 @@ const LIST: readonly Row[] = [
       ])
         walk.writes(call, path);
   }),
-  also("tar bsdtar gtar unzip", (_, walk) => (walk.unpacked = true)),
+  also("tar bsdtar gtar unzip", (_, walk) => walk.opens()),
   also("unzip", (call, walk) => {
     for (const folder of call.values("-d")) walk.unpacks(call, folder);
   }),
@@ -365,9 +389,12 @@ const LIST: readonly Row[] = [
     if (/^(?:checkout|restore|rm|clean)$/.test(sub)) {
       const dir = gitFolder(call, walk.files),
         dash = rest.indexOf("--");
-      if (rest.some((arg) => arg.startsWith("--pathspec-from-file"))) walk.restores(call, ".", dir);
+      // Neither touches the file itself.
+      const staged =
+        sub === "rm" ? git.has("", "--cached") : sub === "restore" && git.has("S", "--staged") && !git.has("W", "--worktree");
+      if (rest.some((arg) => arg.startsWith("--pathspec-from-file"))) walk.restores(call, ".", dir, staged);
       for (const path of git.operands)
-        if (sub !== "checkout" || dash >= 0 || walk.exists(path, dir)) walk.restores(call, path, dir);
+        if (sub !== "checkout" || dash >= 0 || walk.exists(path, dir)) walk.restores(call, path, dir, staged);
     }
     switch (sub) {
       case "push":
@@ -392,6 +419,9 @@ const LIST: readonly Row[] = [
       case "gc":
         loses(rest.some((arg) => /^--prune=(?:now|all)$/.test(arg)));
         break;
+      case "prune":
+        loses(!git.has("n", "--dry-run"));
+        break;
       case "filter-branch":
       case "filter-repo":
       case "update-ref":
@@ -413,9 +443,10 @@ const LIST: readonly Row[] = [
         // Nothing behind a last "--": what stands before it is a branch.
         const dash = rest.indexOf("--"),
           branches = git.has("bBt", "--orphan", "--track");
-        // A file named alone: git takes it for one unless a branch has its name.
+        // A file named alone: git takes it for one unless a branch has its name. xargs puts files behind all of it.
         loses(
           forced ||
+            (call.xargs && !branches) ||
             (dash >= 0 && dash < rest.length - 1) ||
             (dash < 0 &&
               !branches &&
@@ -462,14 +493,20 @@ const LIST: readonly Row[] = [
     "npm pnpm yarn bun",
     verb(
       PUBLISH,
-      "(?:npm )?(?:un)?publish|(?:workspace \\S+ )?(?:npm )?publish|(?:run |run-script )?(?:\\S+:)?(?:deploy|release|publish)(?::\\S+)?",
+      `(?:workspace \\S+ |workspaces foreach )?(?:npm |run |run-script )?(?:unpublish|${SHIPS})`,
     ),
   ),
   on(
     "node",
-    asks(PUBLISH, (call) => call.values("--run").some((script) => /^(?:\S+:)?(?:deploy|release|publish)(?::\S+)?$/.test(script))),
+    asks(PUBLISH, (call) => call.values("--run").some((script) => SHIPPER.test(script))),
   ),
-  on("make just task", verb(PUBLISH, "(?:\\S+:)?(?:deploy|release|publish)(?::\\S+)?")),
+  on(
+    "make just task",
+    asks(
+      PUBLISH,
+      (call) => !call.has("n", "--dry", "--just-print", "--recon") && call.operands.some((target) => SHIPPER.test(target)),
+    ),
+  ),
   on("cargo gem twine uv poetry pdm hatch flit", verb(PUBLISH, "(?:\\+\\S+ )?(?:publish|yank|push|upload|owner)")),
   on(
     "docker podman",
@@ -477,7 +514,7 @@ const LIST: readonly Row[] = [
       PUBLISH,
       (call) =>
         (/^(?:(?:image|manifest|compose) )?push(?: |$)/.test(call.verbs) && !call.operands.some((image) => LOCAL.test(image))) ||
-        (/^(?:buildx )?(?:build|bake)(?: |$)/.test(call.verbs) && call.has("", "--push")),
+        (/^(?:buildx |compose )?(?:build|bake)(?: |$)/.test(call.verbs) && call.has("", "--push")),
     ),
     verb(DATA, "(?:system|volume|image|container|network|builder|buildx) prune|volume rm"),
     asks(DATA, (call) => /^compose down(?: |$)/.test(call.verbs) && call.has("v", "--volumes")),
@@ -511,11 +548,14 @@ const LIST: readonly Row[] = [
     "aws",
     verb(
       PUBLISH,
-      "\\S+ (?:rm|rb|mv|publish|invoke|(?:delete|terminate|put|update|create|modify|stop|start|reboot|run|send|purge|restore)-\\S+)|s3 (?:cp|sync) \\S+ s3:\\S*|lambda invoke",
+      "\\S+ (?:rm|rb|mv|publish|invoke|deploy|(?:delete|terminate|put|update|create|modify|stop|start|reboot|run|send|purge|restore|(?:de)?register|(?:dis)?associate|attach|detach|authorize|revoke|add|remove|set|enable|disable|replace|reset|cancel|execute|import|release)-\\S+)|s3 (?:cp|sync) \\S+ s3:\\S*|lambda invoke",
     ),
   ),
-  on("gcloud", verb(PUBLISH, "(?:\\S+ ){0,3}(?:delete|deploy|create|update)")),
-  on("vercel netlify fly flyctl firebase wrangler", verb(PUBLISH, "deploy|publish|delete|remove|rm|promote|rollback")),
+  on("gcloud", verb(PUBLISH, "(?:\\S+ ){0,3}(?:delete|deploy|create|update|rm|mv|(?:add|remove|set)-\\S+)")),
+  on(
+    "vercel netlify fly flyctl firebase wrangler",
+    verb(PUBLISH, "(?:\\S+ ){0,2}(?:deploy|publish|delete|destroy|remove|rm|promote|rollback)"),
+  ),
   on(
     "vercel",
     asks(PUBLISH, (call) => call.has("", "--prod") || !call.args.length),
@@ -528,7 +568,7 @@ const LIST: readonly Row[] = [
     "scp rsync",
     asks(PUBLISH, (call) => {
       const to = call.operands.at(-1) ?? "";
-      return REMOTE_FILE.test(to) && !LOCAL.test(to);
+      return REMOTE_FILE.test(to) && !LOCAL.test(to) && !(call.name === "rsync" && call.has("n"));
     }),
   ),
   // Data.
@@ -588,6 +628,8 @@ const LIST: readonly Row[] = [
     walk.saves(call, folder === undefined ? saved : [...saved, ...saved.map((path) => folder + "/" + path)]);
   }),
   on("docker podman", mounts),
+  // Read as "docker compose".
+  on([...SUBCOMMAND_OF.keys()].join(" ")),
 ];
 const CHECKS: ReadonlyMap<string, readonly Check[]> = new Map(
   LIST.flatMap(({ programs }) => programs).map((name) => [
@@ -600,16 +642,31 @@ const listed = (name: string) => LISTED.has(name) || name.startsWith("mkfs");
 
 /** Programs that print what they are given: a shell behind them runs text that stands in the command or in a local file. */
 const PRINTS = /^(?:echo|printf|cat|tee|true|:|cd|)$/;
-/** Programs that pick some of the files of a folder, and those that pass the names on. */
+/** Programs that pick some of the files of a folder, and those that pass the names on, with how many operands they have when they read no file. */
 const PICKS = /^(?:fd|git|ls|rg|grep)$/,
-  PASSES = /^(?:sort|uniq|head|tail|sed|awk|tr|cut|)$/;
-/** Whether what the command prints may name files outside the project, or all in it. */
-const strays = (call: Call, walk: Walk) =>
-  call.name === "find"
-    ? searched(call, walk).worst !== undefined
-    : !(PASSES.test(call.name) || (PICKS.test(call.name) && call.operands.length > (call.name === "git" ? 1 : 0))) ||
-      call.operands.some((path) => /^(?:[\/\u0001]|\.\.)/.test(path) && !walk.disposable(path, call.dir, true));
-const DEPLOYS = /^(?:deploy|release|publish)\b[\w.-]*\.(?:sh|bash|py|js|ts|mjs|rb)$/;
+  PASSES: ReadonlyMap<string, number> = new Map(
+    Object.entries({ "": 0, sort: 0, uniq: 0, head: 0, tail: 0, cut: 0, sed: 1, awk: 1, tr: 2 }),
+  );
+/** Whether the files that the command prints the names of are "outside" the project, or may be anywhere or all in it. */
+function strays(call: Call, walk: Walk): "outside" | "anywhere" | undefined {
+  const { name, operands } = call,
+    picks = PICKS.test(name),
+    // These print lines, and names only when told to.
+    names = name === "find" || (picks && (!/grep|rg/.test(name) || call.has("lL", "--files", "--files-with-matches")));
+  const stray =
+    name === "find"
+      ? searched(call, walk).worst
+      : operands.find((path) => /^(?:[\/\u0001]|\.\.)/.test(path) && !walk.disposable(path, call.dir, true));
+  if (stray !== undefined)
+    return names && !/^(?:project|unknown)$/.test(walk.placeOf(stray, call.dir)) ? "outside" : "anywhere";
+  if (name === "find") return undefined;
+  const some = picks ? operands.length > (name === "git" ? 1 : 0) : operands.length <= (PASSES.get(name) ?? -1);
+  return some ? undefined : "anywhere";
+}
+/** The item that stands for all: the first that may lead out of the project. */
+const worstOf = (items: readonly string[]) => items.find((item) => computed(item) || /^[\/.*]|\.\./.test(item)) ?? items[0] ?? "";
+/** What ssh starts to read commands from its input, as it does when it is told nothing. */
+const REMOTE_SHELL = /^(?:(?:ba|z|da|k)?sh(?: -[abd-z]*)*)?$/;
 
 /** ~name, ~+ and ~1 are folders the shell fills in. */
 const OTHER_FOLDER = /^~[^/]/;
@@ -624,6 +681,8 @@ type Script = {
   input: "download" | "text" | undefined;
   download: boolean;
   from: Call["from"];
+  /** What stands for $0, $1 and the words behind them. */
+  params?: readonly string[] | undefined;
 };
 /** What is known of the commands of one text, summed up to each, so that a range of them is looked up at once. */
 type Facts = {
@@ -631,8 +690,13 @@ type Facts = {
   secret: Uint32Array;
   opaque: Uint32Array;
   strays: Uint32Array;
+  outside: Uint32Array;
+  /** Set for those that show a file. */
+  shows: Uint32Array;
   printed: (string | undefined)[];
+  /** Which of these a shell reads, here or on another machine. */
   run: Int32Array;
+  runAway: Int32Array;
 };
 
 class Walk {
@@ -652,7 +716,13 @@ class Walk {
   readonly #downloads = new Set<string>();
   readonly #written = new Map<string, Set<string>>();
   #executed: { path: string; call: Call; script: Omit<Script, "text"> }[] = [];
-  unpacked = false;
+  #unpacked = false;
+  /** Whether it unpacks an archive while it is downloaded. */
+  #unpacksDownload = false;
+  /** Variables that hold the name of a file found outside the project. */
+  readonly #strayNames = new Set<string>();
+  /** What deletes the file that a variable names, by the variable, where "read" sets it from an input not seen yet. */
+  readonly #readNames = new Map<string, Call[]>();
   // The command at hand.
   #script!: Script;
   #facts!: Facts;
@@ -695,7 +765,7 @@ class Walk {
         // What is not there yet comes out of the archive.
         if (
           keys.some((key) => this.#downloads.has(key)) ||
-          (this.unpacked && this.#downloads.size && !texts.length && !this.exists(path, script.dir))
+          (this.#unpacked && (this.#downloads.size || this.#unpacksDownload) && !texts.length && !this.exists(path, script.dir))
         ) {
           call.stop(DOWNLOAD);
           this.#reasons.add(DOWNLOAD);
@@ -715,7 +785,7 @@ class Walk {
     }
     // What is left out here is part of the command, which is left as a whole at the end.
     if (this.files.left <= 0) return;
-    const key = [script.input, script.download, script.document, script.dir].join("\0");
+    const key = [script.input, script.download, script.document, script.dir, ...(script.params ?? [])].join("\0");
     const seen = this.#seen.get(script.text) ?? new Set();
     if (seen.has(key)) return;
     this.#seen.set(script.text, seen.add(key));
@@ -733,6 +803,11 @@ class Walk {
 
   #read(script: Script) {
     this.#script = script;
+    const { params = [] } = script,
+      all = worstOf(params.slice(1));
+    for (const [name, value] of [["@", all], ["*", all], ...Array.from("0123456789", (at) => [at, params[+at]] as const)] as const)
+      if (value && !computed(value)) this.#values.set(name, value);
+      else this.#values.delete(name);
     const { commands, closed, documents } = readShell(script.text, { dir: script.dir, known: true }, script.document);
     for (const text of documents) this.#push({ ...script, text, level: script.level + 1, document: true });
     if (!closed) this.#leave(script.text);
@@ -743,23 +818,28 @@ class Walk {
       secret: sums(),
       opaque: sums(),
       strays: sums(),
+      outside: sums(),
+      shows: sums(),
       printed: new Array(commands.length),
       run: new Int32Array(commands.length + 1),
+      runAway: new Int32Array(commands.length + 1),
     });
+    const totals = [facts.fetched, facts.secret, facts.opaque, facts.strays, facts.outside, facts.shows];
     for (const [index, command] of commands.entries()) {
       this.#index = index;
       this.#command = command;
       this.#input = this.#inputOf();
-      for (const sum of [facts.fetched, facts.secret, facts.opaque, facts.strays]) sum[index + 1] = sum[index];
+      for (const sum of totals) sum[index + 1] = sum[index];
       if (!command.math?.on) this.#one(commands, command);
     }
     // The text that a shell behind a pipe reads: each once, however many shells read it.
-    for (let index = 0, shells = 0; index < commands.length; index++) {
-      shells += facts.run[index];
-      const text = facts.printed[index];
-      if (shells > 0 && text !== undefined)
-        this.#push({ ...script, text, level: script.level + 1, document: false, input: undefined, from: null });
-    }
+    for (const [run, dir] of [[facts.run, script.dir], [facts.runAway, undefined]] as const)
+      for (let index = 0, shells = 0; index < commands.length; index++) {
+        shells += run[index];
+        const text = facts.printed[index];
+        if (shells > 0 && text !== undefined)
+          this.#push({ ...script, text, dir, level: script.level + 1, document: false, input: undefined, from: null });
+      }
   }
   #one(commands: readonly Command[], command: Command) {
     const dir = dirOf(command.scope),
@@ -782,7 +862,8 @@ class Walk {
   }
   /** Checks one command, its program found already. */
   #check(words: readonly string[], program: Program, dir: string | undefined, from = this.#script.from): Call {
-    const { name, via, scripts, at } = program,
+    const { via, scripts, at } = program,
+      [name, ...first] = SUBCOMMAND_OF.get(program.name) ?? [program.name],
       started = via.map((item) => item.name),
       away = started.some((item) => ELSEWHERE.test(item));
     // env -C and sudo -D start the program in another folder.
@@ -792,14 +873,14 @@ class Walk {
         new Call(name, words.slice(start + 1, to), dir, false).values(name === "env" ? "-C" : "-D", "--chdir").at(-1);
       if (moved) dir = this.#real(moved, dir);
     }
-    const call = new Call(name, words.slice(at + 1), away ? undefined : dir, started.includes("xargs"));
+    const call = new Call(name, [...first, ...words.slice(at + 1)], away ? undefined : dir, started.includes("xargs"));
     call.words = words;
     call.program = program;
     call.from = from;
     this.#runs.push(call);
     for (const { name, from: start, to } of via) {
       if (/^(?:sudo|doas|pkexec|run0)$/.test(name)) call.stop(PRIVILEGE);
-      if (/^(?:docker|podman)$/.test(name)) {
+      if (/^(?:docker|podman)(?:-compose)?$/.test(name)) {
         mounts(new Call(name, words.slice(start + 1, to), dir, false, call), this);
       }
     }
@@ -810,7 +891,7 @@ class Walk {
       // The name of the program is computed; behind a known one, such as $DIR/bin/tool, it is not.
       if (computed(shown) && !/\s/.test(shown)) call.stop(this.#isDownloaded() ? DOWNLOAD : HIDDEN);
       if (word.includes("/")) this.#executes(word, call);
-      if (DEPLOYS.test(name)) call.stop(PUBLISH);
+      if (/[/.]/.test(word)) this.#ships(name, call);
     } else if (via.at(-1)?.name === "env" && !scripts.length) this.holdsSecret();
     if (SHELL.test(name) || name === "source" || name === ".") this.#shell(call);
     else if (INTERPRETER.test(name)) this.#interpreter(call);
@@ -819,9 +900,17 @@ class Walk {
     else if (name === "trap") this.script(call.operands[0] ?? "", call);
     else if (name === "tmux" || name === "screen") {
       for (const arg of call.args) if (/\s/.test(arg)) this.script(arg, call);
-    } else if (name === "ssh") this.script(call.behindFirst.join(" "), call, true);
+    } else if (name === "ssh") {
+      // Options may stand behind the host too.
+      const [, from = call.args.length] = operandsAt(name, call.args, 2),
+        text = call.args.slice(from).join(" ");
+      if (REMOTE_SHELL.test(text)) this.#shellInput(call, true);
+      else this.script(text, call, true);
+    }
     if (!PRINTS.test(name) && !(name === "curl" && isLocal(call))) this.#facts.opaque[this.#index + 1]++;
-    if (strays(call, this)) this.#facts.strays[this.#index + 1]++;
+    const stray = strays(call, this);
+    if (stray) this.#facts.strays[this.#index + 1]++;
+    if (stray === "outside") this.#facts.outside[this.#index + 1]++;
     if (name.startsWith("mkfs")) call.stop(DISK);
     for (const check of CHECKS.get(name) ?? []) check(call, this);
     return call;
@@ -846,12 +935,34 @@ class Walk {
       if (name) this.#assign(name, word.slice(word.indexOf("=") + 1));
     }
     if (call.name === "for" && call.args[1] === "in") {
-      // One item stands for all: the first that may lead out of the project.
-      const items = call.args.slice(2);
-      this.#assign(call.args[0], items.find((item) => computed(item) || /^[\/.*]|\.\./.test(item)) ?? items[0] ?? "");
-    } else if (call.name === "read") for (const name of call.operands) this.#values.delete(name);
+      this.#assign(call.args[0], worstOf(call.args.slice(2)));
+    } else if (call.name === "for" && call.args.length === 1) this.#assign(call.args[0], this.#values.get("@") ?? VAR + "@" + END);
+    else if (call.name === "read")
+      for (const name of call.operands) {
+        this.#values.delete(name);
+        if (this.#sum(this.#facts.outside, this.#command.feed)) this.#strayNames.add(name);
+        else this.#strayNames.delete(name);
+        if (!this.#command.feed) this.#readNames.set(name, []);
+      }
+    // The input of a loop stands behind it: done < <(find ..).
+    else if (call.words[0] === "done" && this.#command.redirects.some(({ op }) => op === "<")) {
+      if (this.#sum(this.#facts.outside, this.#command.inner))
+        for (const deleting of [...this.#readNames.values()].flat()) {
+          deleting.stop(DELETE);
+          this.#reasons.add(DELETE);
+        }
+      this.#readNames.clear();
+    }
+  }
+  /** Whether the word starts with the name of a file that was found outside the project. */
+  #isStray(word: string) {
+    return word.startsWith(SUB)
+      ? this.#sum(this.#facts.outside, this.#command.inner)
+      : word.startsWith(VAR) && this.#strayNames.has(word.slice(1, word.indexOf(END)));
   }
   #assign(name: string, value: string) {
+    if (this.#isStray(value)) this.#strayNames.add(name);
+    else this.#strayNames.delete(name);
     if (computed(value) || value.length > MAX_VALUE) this.#values.delete(name);
     else this.#values.set(name, value);
   }
@@ -871,6 +982,8 @@ class Walk {
         "\n",
       );
     else if (input.length) printed[this.#index] = input.join("\n");
+    if ((call.name === "cat" && call.operands.length) || (/^(?:cat|tee)$/.test(call.name) && redirects.some(({ op }) => op === "<")))
+      this.#facts.shows[this.#index + 1]++;
     for (const { op, path } of redirects) {
       if (op === "<") {
         this.reads(call, path, true);
@@ -914,8 +1027,9 @@ class Walk {
     });
   }
   /** Reads text that the command runs in a shell, "away" on another machine. */
-  script(text: string, call: Call, away = false) {
+  script(text: string, call: Call, away = false, params?: readonly string[]) {
     this.#push({
+      params,
       text,
       level: this.#script.level + 1,
       dir: away ? undefined : call.dir,
@@ -949,34 +1063,49 @@ class Walk {
         at++;
         break;
       }
+      // It only looks for mistakes.
+      if (/^-[abd-zA-Z]*n/.test(args[at])) return;
       if (/^-[a-zA-Z]*c/.test(args[at])) code = true;
       else if (/^-[a-zA-Z]*s$/.test(args[at])) stdin = true;
       if (/^[-+][a-zA-Z]*[oO]$|^--(?:rcfile|init-file)$/.test(args[at])) at++;
     }
     const operand = args[at];
     if (code) {
-      if (operand !== undefined) this.script(operand, call);
+      // $1 to $9 are enough. What xargs adds is not known.
+      if (operand !== undefined) this.script(operand, call, false, call.xargs ? undefined : args.slice(at + 1, at + 11));
       else if (call.xargs) call.stop(HIDDEN);
       return;
     }
     if (operand !== undefined && operand !== "-" && operand !== "/dev/stdin" && !stdin) {
       if (operand.includes(SUB)) call.stop(this.#isDownloaded() ? DOWNLOAD : HIDDEN);
       else this.#executes(operand, call);
-      if (DEPLOYS.test(nameOf(operand))) call.stop(PUBLISH);
+      this.#ships(nameOf(operand), call);
       return;
     }
+    this.#shellInput(call);
+  }
+  #ships(name: string, call: Call) {
+    if (SHIPPER.test(name) && !call.isTrial) call.stop(PUBLISH);
+  }
+  /** What a shell reads from its input, "away" on another machine: there a file nobody read here is run unseen. */
+  #shellInput(call: Call, away = false) {
     const { feed, input, redirects } = this.#command,
-      files = redirects.filter(({ op }) => op === "<");
-    for (const text of input) this.script(text, call);
+      files = redirects.filter(({ op, path }) => op === "<" && this.placeOf(path, call.dir) !== "stream");
+    for (const text of input) this.script(text, call, away);
     for (const { path } of files)
       if (path.includes(SUB)) call.stop(this.#isDownloaded() ? DOWNLOAD : HIDDEN);
-      else this.#executes(path, call);
-    if (input.length || files.length) return;
+      else if (away) {
+        const texts = this.#soughtBy(path, call.dir).flatMap((key) => [...(this.#written.get(key) ?? [])]);
+        for (const text of texts) this.script(text, call, true);
+        if (!texts.length) call.stop(HIDDEN);
+      } else this.#executes(path, call);
+    if (input.length || redirects.some(({ op }) => op === "<")) return;
     if (this.#input === "download") call.stop(DOWNLOAD);
     else if (call.xargs) return;
-    else if (feed && !this.#sum(this.#facts.opaque, feed)) {
-      this.#facts.run[feed[0]]++;
-      this.#facts.run[feed[1]]--;
+    else if (feed && !this.#sum(this.#facts.opaque, feed) && !(away && this.#sum(this.#facts.shows, feed))) {
+      const run = away ? this.#facts.runAway : this.#facts.run;
+      run[feed[0]]++;
+      run[feed[1]]--;
     } else if (this.#input) call.stop(HIDDEN);
   }
   #interpreter(call: Call) {
@@ -985,7 +1114,9 @@ class Walk {
         operands: [operand],
       } = call,
       code = args.some((arg) => /^-[a-zA-Z]*[cemp]$|^--(?:eval|print)$/.test(arg));
-    if (this.#isDownloaded() && operand?.includes(SUB)) call.stop(DOWNLOAD);
+    // Behind code the operands are what it works on.
+    const runs = code ? call.values("-e", "-c", "-E", ...(call.name === "node" ? ["-p", "--eval", "--print"] : ["-r"])) : [operand];
+    if (this.#isDownloaded() && runs.some((text) => text?.startsWith(SUB))) call.stop(DOWNLOAD);
     if (!code && this.#input === "download" && (operand === undefined || operand === "-" || operand === "/dev/stdin"))
       call.stop(DOWNLOAD);
     const module = args.indexOf("-m");
@@ -994,10 +1125,15 @@ class Walk {
     // "deno run -A x.ts" and "bun run x.ts" name it behind their own verb.
     const script = /^(?:deno|bun)$/.test(call.name) ? (args.find((arg) => /\.\w+$/.test(arg)) ?? operand) : operand;
     this.#executes(script, call);
-    if (DEPLOYS.test(nameOf(script))) call.stop(PUBLISH);
+    this.#ships(nameOf(script), call);
   }
   fetches() {
     this.#facts.fetched[this.#index + 1]++;
+  }
+  /** Notes that it unpacks an archive. */
+  opens() {
+    this.#unpacked = true;
+    if (this.#input === "download") this.#unpacksDownload = true;
   }
   /** The keys a file is kept by: where it is, or that nobody can tell, and its name. */
   #keptBy(path: string, dir: string | undefined): readonly string[] {
@@ -1092,9 +1228,10 @@ class Walk {
     return real !== undefined && this.files.exists(real);
   }
   /** Notes a file git takes back or away. */
-  restores(call: Call, path: string, dir: string | undefined) {
-    const file = this.uses(call, "write", path, false, dir);
-    if (this.files.place(file.real) === "grants") call.stop(GRANTS, file);
+  restores(call: Call, path: string, dir: string | undefined, staged: boolean) {
+    const file = this.uses(call, "write", path, false, dir),
+      place = this.files.place(file.real);
+    if (place === "grants" || (place === "metadata" && !staged)) call.stop(PROTECTED[place], file);
   }
   isFolder(path: string, dir: string | undefined) {
     const real = this.#real(path, dir);
@@ -1130,6 +1267,10 @@ class Walk {
       ...(real === undefined ? { why: computed(word) ? "expansion" : "cannot be resolved" } : pattern ? { why: "pattern" } : {}),
     });
     if (PROTECTED[place]) call.stop(PROTECTED[place], file);
+    if (real === undefined) {
+      if (this.#isStray(word)) call.stop(DELETE);
+      else if (word.startsWith(VAR)) this.#readNames.get(word.slice(1, word.indexOf(END)))?.push(call);
+    }
     this.#namesRules(call, word, real);
     // A pattern in the folder that holds the rules may name them.
     if (
@@ -1181,8 +1322,9 @@ class Walk {
   }
   /** Checks a folder an archive is unpacked into: which files it writes there is not known. */
   unpacks(call: Call, folder: string) {
-    const place = this.placeOf(folder, call.dir);
-    call.stop(place === "home" ? HOME_CONFIG : PROTECTED[place]);
+    const real = this.#real(folder, call.dir),
+      place = this.files.place(real);
+    call.stop(real === "/" ? SYSTEM_FILE : place === "home" ? HOME_CONFIG : PROTECTED[place]);
   }
 }
 
