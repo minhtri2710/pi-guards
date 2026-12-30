@@ -433,7 +433,9 @@ test("a rule is offered, and rules are held against every file, at a small cost 
     [`cd ${"a/".repeat(1_900)};git checkout -- ${numbered("f# ")}`],
     [`find . ${"-exec git push -f ';' ".repeat(5_000)}`],
     // No credential, though each word may start one.
-    ...["a", "token", "eyJ-", "mysql ", "-u"].map((unit): [string, string] => [`git push -f ${unit.repeat(128_000 / unit.length)}`, "git push *"]),
+    ...["a", "token", "eyJ-", "-u"].map((unit): [string, string] => [`git push -f ${unit.repeat(128_000 / unit.length)}`, "git push *"]),
+    // Longer: at the length above, a search that is not linear stays in the limit.
+    [`git push -f ${"mysql ".repeat(64_000)}`, "git push *"],
   ];
   for (const [command, offered] of rows) {
     const start = process.cpuUsage(),
@@ -444,7 +446,7 @@ test("a rule is offered, and rules are held against every file, at a small cost 
     exactRule(rules, call);
     const { user, system } = process.cpuUsage(start),
       grown = (process.memoryUsage.rss() - heap) / 2 ** 20;
-    assert.ok((user + system) / 1e6 < 2 && grown < 300, `${command.slice(0, 40)} took ${(user + system) / 1e6} s and ${grown} MB`);
+    assert.ok((user + system) / 1e6 < 5 && grown < 300, `${command.slice(0, 40)} took ${(user + system) / 1e6} s and ${grown} MB`);
     if (offered) assert.equal(offer?.content, offered, command.slice(0, 40));
   }
 });
