@@ -34,7 +34,7 @@ function matcher(pattern: string): (text: string) => boolean {
   };
 }
 /** As "matcher", for a command. A trailing " *" that is the only wildcard covers the command alone too. */
-export function commandMatcher(pattern: string): (text: string) => boolean {
+function commandMatcher(pattern: string): (text: string) => boolean {
   // The reader puts the home folder where a command names it.
   const home = new Files("/").home,
     full = home ? pattern.replace(/(?<=^|[\s=:])(?:~|\$HOME|\$\{HOME\})(?=[\s/]|$)/g, () => home) : pattern;
@@ -44,7 +44,7 @@ export function commandMatcher(pattern: string): (text: string) => boolean {
 }
 const fold = (path: string) => (FOLDS ? path.toLowerCase() : path).split("/").filter(Boolean);
 /** As "matcher", by path parts: "*" stays within a part, "**" is any number of parts, none included. */
-export function pathMatcher(pattern: string): (path: string) => boolean {
+function pathMatcher(pattern: string): (path: string) => boolean {
   const runs: ((name: string) => boolean)[][] = [[]];
   for (const part of fold(pattern)) {
     if (part === "**") runs.push([]);
@@ -117,7 +117,7 @@ const afterKeywords = ({ words, program }: Run) => {
 /** Where the command starts behind its wrappers. */
 const strippedAt = ({ program }: Run) => program.via.find((via) => !isWrapper(via))?.from ?? program.at;
 /** Every text a deny or ask rule is held against: as written, and behind assignments, wrappers, sudo and git's own options. */
-export function heardAs(run: Run): string[] {
+function heardAs(run: Run): string[] {
   const { words, program, name, args } = run,
     first = program.via[0]?.from ?? program.at;
   const texts = [...new Set([afterKeywords(run), first, strippedAt(run), program.at])].map((at) => joined(words.slice(at)));

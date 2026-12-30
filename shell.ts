@@ -5,7 +5,7 @@
 
 /** Where a later "cd" counts: a subshell or substitution has its own. */
 export type Scope = { up?: Scope; dir?: string | undefined; known?: boolean };
-export type Redirect = { op: "<" | ">" | ">>"; path: string };
+type Redirect = { op: "<" | ">" | ">>"; path: string };
 /** The commands from the first index up to, not including, the second. */
 export type Range = readonly [from: number, to: number];
 export type Command = {
@@ -21,7 +21,7 @@ export type Command = {
   /** Set for what stands in (( ... )): "on" while it is arithmetic, not commands. */
   math?: { on: boolean } | undefined;
 };
-export type Shell = {
+type Shell = {
   commands: Command[];
   /** False when a quote, substitution or group is still open at the end. */
   closed: boolean;

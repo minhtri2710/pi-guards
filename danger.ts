@@ -259,19 +259,15 @@ const sends: Check = (call, walk) => {
   for (const path of [...uploads, ...copies]) walk.uses(call, "read", path);
   if (walk.readsSecret || [...uploads, ...copies].some((path) => walk.isSecret(path, call.dir))) call.stop(SECRET_SEND);
 };
-/** A container given the host. */
+/** Whether a container is given the host. */
 const mounts: Check = (call, walk) => {
-  for (const [at, arg] of call.args.entries()) {
-    const next = call.args[at + 1] ?? "";
-    if (
-      /^--privileged(?:=true)?$/.test(arg) ||
-      /^--pid=host$/.test(arg) ||
-      (arg === "--pid" && next === "host") ||
-      /^(?:cap_)?(?:sys_admin|all)$/i.test(/^--cap-add=(.*)$/.exec(arg)?.[1] ?? (arg === "--cap-add" ? next : ""))
-    )
-      call.stop(PRIVILEGE);
-    const mount = /^(?:-v|--volume|--mount)$/.test(arg) ? next : /^(?:-v|--volume=|--mount=)(.+)$/s.exec(arg)?.[1];
-    if (!mount) continue;
+  if (
+    call.args.some((arg) => /^--privileged(?:=true)?$/.test(arg)) ||
+    call.values("--pid").includes("host") ||
+    call.values("--cap-add").some((given) => /^(?:cap_)?(?:sys_admin|all)$/i.test(given))
+  )
+    call.stop(PRIVILEGE);
+  for (const mount of call.values("-v", "--volume", "--mount")) {
     const source = /(?:^|,)(?:source|src)=([^,]*)/.exec(mount)?.[1] ?? mount.split(":", 1)[0];
     if (!/^[\/.\u0001]/.test(source)) continue;
     const place = walk.placeOf(source, call.dir),
@@ -279,8 +275,7 @@ const mounts: Check = (call, walk) => {
     if (
       /docker\.sock$/.test(source) ||
       (place === "home config" && namesSecret(source)) ||
-      (!readOnly &&
-        (place === "above" || place === "home" || place === "system" || place === "home config" || place === "grants"))
+      (!readOnly && /^(?:above|home|system|home config|grants)$/.test(place))
     )
       call.stop(PRIVILEGE);
   }

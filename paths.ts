@@ -45,13 +45,13 @@ const METADATA_NAME = new RegExp(
   FOLDS ? "i" : "",
 );
 /** Whether a path names VCS metadata or Pi's project config, a worktree's own included. */
-export const namesMetadata = (path: string) => METADATA_NAME.test(path.replace(WORKTREE, "$1"));
+const namesMetadata = (path: string) => METADATA_NAME.test(path.replace(WORKTREE, "$1"));
 
 /**
  * What a path is to the user. "inside" is in the project, "project" the project itself, "above" a folder that holds the
  * project or home, "home" the home folder, "temp" in a temp folder and "temp folder" such a folder itself.
  */
-export type Place =
+type Place =
   | "inside"
   | "project"
   | "above"
