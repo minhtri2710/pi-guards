@@ -51,7 +51,9 @@ pi-guards looks for the programs and options in this table, also behind `&&`, `t
 | Reading a sensitive file | `cat .env`, see [below](#sensitive-files) | `cat .env.example` |
 | Command that cannot be read to its end | An unclosed quote, or scripts nested too deep or run again and again, when the text names a program of this list | |
 
-`git checkout name` asks when `name` is a file or folder that exists, and runs when it is not.
+`git checkout name` asks when `name` is a file or folder that exists, and runs when it is not. What can only be a path, such as `.` or `src/`, always asks. In a folder that is not known, as after `cd "$d"`, so does a name with a file extension.
+
+A path with a variable in it is judged by the folder it names: `echo x > "/etc/nginx/$site"` asks and `rm "dist/$name"` runs. One that starts with a variable of unknown value names no folder: `rm "$x"` runs, and `rm -r "$x"` asks.
 
 ## What is not caught
 
@@ -102,7 +104,7 @@ Only you answer a change to these files, in your main session and for workers. N
 - your own `~/.pi/agent/pi-guards.json`, and `pi-guards.json.lock` beside it
 - Pi's list of trusted folders, `~/.pi/agent/trust.json`
 
-This covers `edit` and `write`, and shell commands that visibly change them or their folder, also through a link. It also covers deleting, moving or replacing a folder that holds them or your project, such as `rm -rf ~`, `mv .. /tmp/x` or `ln -sfn x ~`. A path that starts with a variable (`echo x > "$d/trust.json"`) and a script that writes them are not seen. A project's own `.pi/pi-guards.json` goes to the judge, as other project settings do.
+This covers `edit` and `write`, and shell commands that visibly change them or their folder, also through a link. It also covers deleting, moving or replacing a folder that holds them or your project, such as `rm -rf ~`, `mv .. /tmp/x` or `ln -sfn x ~`. A path that starts with a variable of unknown value (`echo x > "$d/trust.json"`) and a script that writes them are not seen. A project's own `.pi/pi-guards.json` goes to the judge, as other project settings do.
 
 ## Other tools that are checked
 

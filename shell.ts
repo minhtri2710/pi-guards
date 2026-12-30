@@ -43,6 +43,8 @@ export const spelled = (word: string) =>
 
 /** Whether the shell fills in part of the word when it runs. */
 export const computed = (word: string) => word.includes(VAR) || word.includes(SUB);
+/** The word with a name in place of each part the shell fills in: "0", as streams and terminals are numbered. */
+export const withNames = (word: string) => (computed(word) ? word.replace(/\u0001[^\u0002]*\u0002|\u0003/g, "0") : word);
 
 /** Words that open a group with an end word of its own. */
 const OPENERS: ReadonlySet<string> = new Set(["{", "if", "while", "until", "for", "select", "case"]);

@@ -27,7 +27,7 @@ import {
   SYSTEM_FILE,
   UNREAD,
 } from "./reasons.ts";
-import { computed, type Command, END, type Range, readShell, type Scope, spelled, SUB, unmarked, VAR } from "./shell.ts";
+import { computed, type Command, END, type Range, readShell, type Scope, spelled, SUB, unmarked, VAR, withNames } from "./shell.ts";
 
 /** One path a command deletes, as the guard resolves it, for the models that judge the command. */
 export type Target = {
@@ -395,7 +395,7 @@ const LIST: readonly Row[] = [
         sub === "rm" ? git.has("", "--cached") : sub === "restore" && git.has("S", "--staged") && !git.has("W", "--worktree");
       if (rest.some((arg) => arg.startsWith("--pathspec-from-file"))) walk.restores(call, ".", dir, staged);
       for (const path of git.operands)
-        if (sub !== "checkout" || dash >= 0 || walk.exists(path, dir)) walk.restores(call, path, dir, staged);
+        if (sub !== "checkout" || dash >= 0 || walk.isPath(path, dir)) walk.restores(call, path, dir, staged);
     }
     switch (sub) {
       case "push":
@@ -451,7 +451,7 @@ const LIST: readonly Row[] = [
             (dash >= 0 && dash < rest.length - 1) ||
             (dash < 0 &&
               !branches &&
-              (git.operands.length > 1 || (first !== "" && walk.exists(first, gitFolder(call, walk.files))))),
+              (git.operands.length > 1 || (first !== "" && walk.isPath(first, gitFolder(call, walk.files))))),
         );
         break;
       }
@@ -659,7 +659,7 @@ function strays(call: Call, walk: Walk): "outside" | "anywhere" | undefined {
       ? searched(call, walk).worst
       : operands.find((path) => /^(?:[\/\u0001]|\.\.)/.test(path) && !walk.disposable(path, call.dir, true));
   if (stray !== undefined)
-    return names && !/^(?:project|unknown)$/.test(walk.placeOf(stray, call.dir)) ? "outside" : "anywhere";
+    return names && !/^(?:project|inside|temp|temp folder|unknown)$/.test(walk.placeOf(stray, call.dir)) ? "outside" : "anywhere";
   if (name === "find") return undefined;
   const some = picks ? operands.length > (name === "git" ? 1 : 0) : operands.length <= (PASSES.get(name) ?? -1);
   return some ? undefined : "anywhere";
@@ -672,6 +672,13 @@ const REMOTE_SHELL = /^(?:(?:ba|z|da|k)?sh(?: -[abd-z]*)*)?$/;
 /** ~name, ~+ and ~1 are folders the shell fills in. */
 const OTHER_FOLDER = /^~[^/]/;
 const NOWHERE = { real: undefined, named: undefined };
+/** The real path of one that is spelled out. */
+const realOf = (files: Files, path: string, dir: string | undefined) =>
+  computed(path) || OTHER_FOLDER.test(path) ? undefined : files.real(path, dir);
+/** What only a path looks like, not a branch, a tag or a commit. */
+const PATH_SHAPE = /^\.\.?(?:\/|$)|^:|\/$|[*?[]/;
+/** The name of a file by its extension: v1.2.3, 2.x and v2.0.rc1 are versions. */
+const FILE_SHAPE = /\.(?!(?:x|rc\d*)$)[a-z]\w*$/i;
 
 /** Text still to be read: a script, where it runs and what its input is. "download" is set when what it computes comes from another machine. */
 type Script = {
@@ -964,7 +971,8 @@ class Walk {
   #assign(name: string, value: string) {
     if (this.#isStray(value)) this.#strayNames.add(name);
     else this.#strayNames.delete(name);
-    if (computed(value) || value.length > MAX_VALUE) this.#values.delete(name);
+    // Of a computed path the folder it starts with is worth keeping.
+    if ((computed(value) && !/^[^\u0001\u0003]*\//.test(value)) || value.length > MAX_VALUE) this.#values.delete(name);
     else this.#values.set(name, value);
   }
 
@@ -1224,19 +1232,26 @@ class Walk {
     return file;
   }
   #real(path: string, dir: string | undefined) {
-    return computed(path) || OTHER_FOLDER.test(path) ? undefined : this.files.real(path, dir);
+    return realOf(this.files, path, dir);
   }
+  /** What the path is to the user. A computed part counts as a name like any other; at the start it may be any folder. */
   placeOf(path: string, dir: string | undefined) {
-    return this.files.place(this.#real(path, dir));
+    return this.files.place(/^[\u0001\u0003]/.test(path) ? undefined : this.#real(withNames(path), dir));
   }
   exists(path: string, dir: string | undefined) {
     const real = this.#real(path, dir);
     return real !== undefined && this.files.exists(real);
   }
+  /** Whether git takes the word for a path: by its shape alone where the folder, or what is in it, is not known. */
+  isPath(word: string, dir: string | undefined) {
+    if (PATH_SHAPE.test(word)) return true;
+    const unknown = computed(word) || dir === undefined || !this.files.isFolder(dir);
+    return unknown ? FILE_SHAPE.test(word) : this.exists(word, dir);
+  }
   /** Notes a file git takes back or away. */
   restores(call: Call, path: string, dir: string | undefined, staged: boolean) {
     const file = this.uses(call, "write", path, false, dir),
-      place = this.files.place(file.real);
+      place = this.placeOf(path, dir);
     file.gone = staged || /^(?:rm|clean)\b/.test(call.verbs);
     if (place === "grants" || (place === "metadata" && !staged)) call.stop(PROTECTED[place], file);
   }
@@ -1246,7 +1261,8 @@ class Walk {
   }
   /** Whether what is found in the folder may go: it is in the project or a temp folder; of these themselves only a part. */
   disposable(path: string, dir: string | undefined, part: boolean) {
-    const place = this.placeOf(path, dir);
+    // One that is computed may be empty, which leaves the folder before it.
+    const place = this.files.place(this.#real(path, dir));
     return place === "inside" || place === "temp" || (part && (place === "project" || place === "temp folder"));
   }
   /** Checks what the command takes away: "whole" when a folder goes with all it holds, "folders" when it takes folders at all. */
@@ -1254,23 +1270,24 @@ class Walk {
     if (!word) return;
     const { path, all } = patternOf(word),
       real = this.#real(path, call.dir),
-      place = this.files.place(real),
+      place = this.placeOf(path, call.dir),
       pattern = path !== word,
       file = this.uses(call, "write", word);
     file.gone = true;
     // A pattern that leads up may stop at any folder beside this one.
     if (folders && !this.#some && !(pattern && path.endsWith("..")) && this.#holdsGrants(call, real)) call.stop(GRANTS, file);
-    const exists = real !== undefined && (pattern || this.files.exists(real));
+    // Whether one that is computed exists cannot be told.
+    const exists = real === undefined || pattern || this.files.exists(real);
     this.#target({
       arg: spelled(word),
       ...(real === undefined ? {} : { path: real }),
       area:
-        place === "inside" || place === "project"
-          ? "workspace"
-          : place === "temp"
-            ? "temp"
-            : real === undefined
-              ? "unknown"
+        real === undefined
+          ? "unknown"
+          : place === "inside" || place === "project"
+            ? "workspace"
+            : place === "temp"
+              ? "temp"
               : this.files.home && real.startsWith(this.files.home + "/")
                 ? "home"
                 : "outside",
@@ -1291,7 +1308,7 @@ class Walk {
       this.files.place(this.#real(path.slice(0, path.lastIndexOf("/") + 1) || ".", call.dir)) === "grants"
     )
       call.stop(GRANTS);
-    if (place === "inside" || place === "temp" || place === "stream" || place === "metadata" || place === "grants") return;
+    if (real !== undefined && /^(?:inside|temp|stream|metadata|grants)$/.test(place)) return;
     if (whole || (place !== "unknown" && exists && (all || place === "outside" || place === "home config" || place === "system")))
       call.stop(DELETE);
   }
@@ -1309,7 +1326,7 @@ class Walk {
   /** Checks a file the command writes; "over" when what it held is lost. */
   writes(call: Call, path: string, over = true, redirect = false) {
     const real = this.#real(path, call.dir),
-      place = this.files.place(real),
+      place = this.placeOf(path, call.dir),
       file = this.uses(call, "write", path, redirect);
     if (PROTECTED[place]) call.stop(PROTECTED[place], file);
     this.#namesRules(call, path, real);
@@ -1345,7 +1362,7 @@ class Walk {
   /** Checks a folder an archive is unpacked into: which files it writes there is not known. */
   unpacks(call: Call, folder: string) {
     const real = this.#real(folder, call.dir),
-      place = this.files.place(real);
+      place = this.placeOf(folder, call.dir);
     call.stop(real === "/" ? SYSTEM_FILE : place === "home" ? HOME_CONFIG : PROTECTED[place]);
   }
 }
@@ -1397,7 +1414,7 @@ function patternOf(word: string): { path: string; all: boolean } {
 /** The folder git works in, behind its own -C. */
 const gitFolder = ({ args, dir }: Pick<Call, "args" | "dir">, files: Files) => {
   const own = args.slice(0, operandsAt("git", args, 1)[0]);
-  return own.reduce((dir: string | undefined, word, at) => (word === "-C" ? files.real(own[at + 1] ?? "", dir) : dir), dir);
+  return own.reduce((dir: string | undefined, word, at) => (word === "-C" ? realOf(files, own[at + 1] ?? "", dir) : dir), dir);
 };
 /** The folders the command runs git or anything else in, as far as they are known: where its remotes are looked up. */
 export function foldersOf(command: string, cwd?: string): string[] {
