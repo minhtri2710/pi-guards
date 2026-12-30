@@ -15,6 +15,8 @@ export type Command = {
   input: string[];
   /** The commands of its own substitutions. */
   inner: Range;
+  /** For the end of a group, the commands in it: what it writes. */
+  body?: Range | undefined;
   /** The commands whose output it may read. */
   feed?: Range | undefined;
   scope: Scope;
@@ -79,6 +81,8 @@ const ESCAPES: Readonly<Record<string, string>> = {
 const PLAIN = /[^\\'"`$\s;&|()<>#~]+/y;
 const QUOTED = /[^\\"`$]+/y;
 const NAME = /[A-Za-z_]\w*|[0-9@*#?$!-]/y;
+/** The end of a plain ${name}, or of one item or all of an array. */
+const BRACE_END = /(?:\[(?:[@*]|\$?\w+)\])?\}/y;
 const DELIMITER = /-?[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|()<>'"\\])+)/y;
 const STREAM = /(?:\d+-?|-)(?![\w./])/y;
 const ESCAPED = /x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|([0-7]{1,3})/y;
@@ -95,6 +99,7 @@ type Draft = {
   /** Whether a here-document is to follow. */
   awaits: boolean;
   inner: number;
+  body: Range | undefined;
   word: string | undefined;
   /** The last character of the word, and whether any of it was quoted. */
   last: string;
@@ -115,7 +120,7 @@ type Pipe = { start: number; feed: Range | undefined; group: Range | undefined }
 type Outer = { draft: Draft; pipe: Pipe; scope: Scope; math: Command["math"]; cases: number };
 type Frame =
   | { kind: '"' | "document" | "expansion" | "pattern" }
-  | { kind: "group"; pipe: Pipe }
+  | { kind: "group"; pipe: Pipe; from: number }
   | {
       kind: "$(" | "(" | "array" | "`" | "\\`";
       outer: Outer;
@@ -170,6 +175,7 @@ class Reader {
       input: [],
       awaits: false,
       inner: this.commands.length,
+      body: undefined,
       word: undefined,
       last: "",
       quoted: false,
@@ -207,27 +213,31 @@ class Reader {
   }
   #keyword(word: string) {
     if (OPENERS.has(word)) {
-      this.#frames.push({ kind: "group", pipe: this.#pipe });
+      this.#frames.push({ kind: "group", pipe: this.#pipe, from: this.commands.length });
       // What a group reads, any command in it may read.
       this.#pipe = { ...this.#pipe, group: this.#pipe.feed };
       if (word === "case") this.#cases++;
     } else if (CLOSERS.has(word) && this.#frames.at(-1)?.kind === "group") {
-      this.#endGroup();
+      this.#draft.body = [this.#endGroup(), this.commands.length];
       if (word === "esac" && this.#cases) this.#cases--;
     }
   }
-  #endGroup() {
-    this.#pipe = (this.#frames.pop() as Extract<Frame, { pipe: Pipe }>).pipe;
+  /** Ends the innermost group and tells where its commands start. */
+  #endGroup(): number {
+    const { pipe, from } = this.#frames.pop() as Extract<Frame, { pipe: Pipe }>;
+    this.#pipe = pipe;
+    return from;
   }
   #endCommand() {
     this.#endWord();
-    const { words, redirects, input, awaits, inner } = this.#draft;
+    const { words, redirects, input, awaits, inner, body } = this.#draft;
     if (words.length || redirects.length || input.length || awaits)
       this.commands.push({
         words,
         redirects,
         input,
         inner: [inner, this.commands.length],
+        body,
         feed: this.#pipe.feed,
         scope: this.#scope,
         math: this.#math,
@@ -297,14 +307,15 @@ class Reader {
       return;
     }
     const braced = next === "{",
-      name = tryAt(NAME, text, this.#at + (braced ? 2 : 1))?.[0];
+      name = tryAt(NAME, text, this.#at + (braced ? 2 : 1))?.[0],
+      end = braced ? tryAt(BRACE_END, text, this.#at + 2 + (name?.length ?? 0))?.[0] : "";
     if (!braced && !name) {
       this.#add("$");
       return;
     }
-    if (!braced || text[this.#at + 2 + (name?.length ?? 0)] === "}") {
+    if (end !== undefined) {
       this.#add(VAR + (name ?? "?") + END);
-      this.#at += (name?.length ?? 0) + (braced ? 2 : 0);
+      this.#at += (name?.length ?? 0) + (braced ? 1 + end.length : 0);
       return;
     }
     // Any other expansion gives a value nobody can read here; the substitutions in it still run.
@@ -499,7 +510,8 @@ class Reader {
       return;
     }
     if (draft.word !== undefined && !draft.quoted && draft.last === "=") {
-      this.#add(SUB);
+      // More than one substitution gives.
+      this.#add(SUB + VAR + "?" + END);
       this.#open("array");
       this.#draft.array = true;
       return;

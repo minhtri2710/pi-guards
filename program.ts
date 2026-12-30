@@ -4,7 +4,7 @@ import { KEYWORDS } from "./shell.ts";
 
 export const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
 export const SHELL = /^(?:ba|z|da|k|fi|a)?sh$/;
-export const INTERPRETER = /^(?:python[\d.]*|node|nodejs|tsx|ts-node|bun|deno|perl|ruby|php|lua|osascript|pwsh|powershell)$/;
+export const INTERPRETER = /^(?:python[\d.]*|node|nodejs|tsx|ts-node|bun|deno|perl|ruby|php|lua|[rR]script|osascript|pwsh|powershell)$/;
 
 /** A program that runs the command behind it: its options that take the next word, how many words stand before the command, and the options whose value is itself a command. */
 type Wrapper = { valued?: string; before?: number; script?: string };
@@ -122,6 +122,9 @@ const VALUED: Readonly<Record<string, string>> = {
   truncate: "-s -r --size --reference",
   shred: "-n -s",
   watch: "-n --interval",
+  xargs: WRAPPERS.xargs.valued!,
+  mapfile: "-d -n -O -s -u -C -c",
+  readarray: "-d -n -O -s -u -C -c",
   python: "-W -X -c -m",
   node: "-r --require --import --loader --input-type --env-file -e --eval -p --print",
   psql: "-c -f -d -h -p -U -v --command --file --dbname --host --port --username",

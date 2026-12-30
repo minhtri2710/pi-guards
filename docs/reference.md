@@ -30,7 +30,7 @@ For people who already use pi-guards and want the details. New here? Start with 
 
 ## What asks
 
-pi-guards looks for the programs and options in this table, also behind `&&`, `timeout`, `sudo` or `xargs`, and inside `bash -c '...'`, `$(...)` and what is sent to `ssh`. File names are followed from `find` or `ls` to the `rm` that gets them. Everything else runs. Words in a message do not count: `git commit -m 'git push --force'` runs. A command may be of any length.
+pi-guards looks for the programs and options in this table, also behind `&&`, `timeout`, `sudo` or `xargs`, and inside `bash -c '...'`, `$(...)` and what is sent to `ssh`. File names are followed from `find` or `ls` to the `rm` that gets them, also through `xargs`, a variable, an array or a list file. Everything else runs. Words in a message do not count: `git commit -m 'git push --force'` runs. A command may be of any length.
 
 | Reason | Examples that ask | Runs |
 | --- | --- | --- |
