@@ -326,6 +326,33 @@ test("one deny rule over a very long command stays cheap", () => {
   }
 });
 
+test("a rule is offered, and rules are held against every file, at a small cost for a very long command", () => {
+  const rules = rulesOf({ deny: ["Edit(/a/**/b/*)"], allow: ["Bash(npm *)"] });
+  const numbered = (unit: string) => Array.from({ length: 128_000 / (unit.length + 4) }, (_, at) => unit.replace("#", String(at))).join("");
+  const rows: readonly [command: string, offered?: string][] = [
+    [numbered(`rm ${outside}#;`) + `rm ${outside};rm -rf ${root}/other/#;`],
+    [numbered(`rm -rf ${root}/other/#;`)],
+    [numbered("git push -f origin b#;"), "git push *"],
+    [`tee ${`${outside} `.repeat(128_000 / outside.length)}`],
+    [`cd ${"a/".repeat(1_900)};git checkout -- ${numbered("f# ")}`],
+    [`find . ${"-exec git push -f ';' ".repeat(5_000)}`],
+    // No credential, though each word may start one.
+    ...["a", "token", "eyJ-", "mysql ", "-u"].map((unit): [string, string] => [`git push -f ${unit.repeat(128_000 / unit.length)}`, "git push *"]),
+  ];
+  for (const [command, offered] of rows) {
+    const start = process.cpuUsage(),
+      heap = process.memoryUsage.rss();
+    const call = readCall("bash", { command }, project)!;
+    rulingOn(rules, call);
+    const offer = suggestRule(rules, call);
+    exactRule(rules, call);
+    const { user, system } = process.cpuUsage(start),
+      grown = (process.memoryUsage.rss() - heap) / 2 ** 20;
+    assert.ok((user + system) / 1e6 < 2 && grown < 300, `${command.slice(0, 40)} took ${(user + system) / 1e6} s and ${grown} MB`);
+    if (offered) assert.equal(offer?.content, offered, command.slice(0, 40));
+  }
+});
+
 test("the calls docs/reference.md says no allow clears still ask", () => {
   const rules = rulesOf({ allow: ["Bash(*)"] });
   for (const command of [

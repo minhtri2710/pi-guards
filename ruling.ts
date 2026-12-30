@@ -162,25 +162,23 @@ type BashRule = { pattern: string; matches(text: string): boolean };
  * What the rules say of a call: deny before ask before allow, and undefined when none matches. Deny and ask hold when any
  * command or file of the call matches; allow only when all that asks does.
  */
-export function rulingOn(rules: PermissionRules, call: Call): Ruling | undefined {
+export const rulingOn = (rules: PermissionRules, call: Call): Ruling | undefined =>
+  heldBack(rules, call) ?? (call.reasons.length && allowed(rules, call) ? { kind: "allow" } : undefined);
+/** What the deny and ask rules say, whatever is allowed. */
+function heldBack(rules: PermissionRules, call: Call): Ruling | undefined {
   const { deny, ask, doubts } = rules,
     runs = call.shell?.flatMap((danger) => danger.runs) ?? [],
     files = call.files ?? runs.flatMap((run) => run.files);
-  let said: string[] | undefined, opened: { use: FileUse["use"]; paths: string[] }[] | undefined;
+  let said: string[] | undefined;
+  const opened = (kind: FileUse["use"]) =>
+    new Set(files.flatMap(({ use, named, real }) => (use === kind ? [named, real] : [])).filter((path) => path !== undefined));
+  let read: Set<string> | undefined, written: Set<string> | undefined;
   const hits = (rule: Rule) => {
     if (rule.kind === "mcp") return call.tool.startsWith("mcp__") && matcher(rule.pattern)(call.tool);
     if (rule.kind === "bash") return (said ??= runs.flatMap(heardAs)).some(commandMatcher(rule.pattern));
-    opened ??= files.map(({ use, path, dir, real }) => {
-      const spelledOut = path.startsWith("/")
-        ? resolve(path)
-        : dir !== undefined && !computed(path)
-          ? resolve(dir, path)
-          : undefined;
-      return { use, paths: [spelledOut, real].filter((path) => path !== undefined) };
-    });
     const matchers = absolute(rule.pattern, rules.project, call.cwd, true).map(pathMatcher),
-      use = rule.kind === "edit" ? "write" : "read";
-    return opened.some((file) => file.use === use && file.paths.some((path) => matchers.some((matches) => matches(path))));
+      paths = rule.kind === "edit" ? (written ??= opened("write")) : (read ??= opened("read"));
+    return [...paths].some((path) => matchers.some((matches) => matches(path)));
   };
   const named = (rule: Rule) => `${rule.text} in ${rule.file}`;
 
@@ -192,7 +190,7 @@ export function rulingOn(rules: PermissionRules, call: Call): Ruling | undefined
   const unread = call.shell?.some((danger) => danger.unread || danger.reasons.includes(HIDDEN)) ?? false;
   if (unread && [...deny, ...ask].some((rule) => rule.kind === "bash"))
     return { kind: "ask", why: "a call your deny and ask rules cannot be checked against" };
-  return call.reasons.length && allowed(rules, call) ? { kind: "allow" } : undefined;
+  return undefined;
 }
 /** Whether the allow rules clear all that asks. */
 function allowed(rules: PermissionRules, call: Call): boolean {
@@ -225,10 +223,18 @@ function allowed(rules: PermissionRules, call: Call): boolean {
     dir === undefined
       ? program.via.some(({ name }) => ELSEWHERE.test(name))
       : files.isFolder(dir) && roots.some((root) => within(root, dir));
+  // One command may hold many scripts.
+  const exactly = new Map<Run, boolean>();
+  const named = (run: Run) => {
+    let is = exactly.get(run);
+    if (is === undefined) exactly.set(run, (is = matchedBy(run, commands, true)));
+    return is;
+  };
   const covered = (run: Run) => {
     // A redirect is no part of the command a Bash rule names, and a secret needs a rule of its own.
-    const own = run.files.filter((file) => file.redirect || file.use === "read"),
-      others = run.files.filter((file) => !own.includes(file));
+    const isOwn = (file: FileUse) => file.redirect || file.use === "read",
+      own = run.files.filter(isOwn),
+      others = run.files.filter((file) => !isOwn(file));
     const harmless = ({ use, redirect, real, reasons }: FileUse) =>
       !reasons.length &&
       (!redirect || (use === "read" ? real !== undefined : /^(?:inside|temp|stream)$/.test(files.place(real))));
@@ -243,7 +249,7 @@ function allowed(rules: PermissionRules, call: Call): boolean {
     if (!here(run)) return false;
     if (run.from === undefined && matchedBy(run, commands, false)) return true;
     // A script in a command is cleared with the exact command that holds it.
-    for (let outer = run.from; outer; outer = outer.from) if (matchedBy(outer, commands, true)) return true;
+    for (let outer = run.from; outer; outer = outer.from) if (named(outer)) return true;
     return false;
   };
   return call.shell.every((danger) => danger.runs.every(covered));
@@ -259,26 +265,28 @@ const HAS_VERBS =
 /**
  * The kind of allow rule that can settle this call alone, and what to suggest for it: the program with its verb or the one
  * file, else the exact command, whichever clears the call. The text is empty when none was found or the call may carry a
- * credential; undefined when no rule clears it.
+ * credential; undefined when no rule clears it. A rule that clears the call clears the first command and file that ask,
+ * so only what these suggest is tried, however many there are.
  */
 export function suggestRule(rules: PermissionRules, call: Call): { kind: Kind; content: string } | undefined {
+  if (heldBack(rules, call)) return undefined;
   const clears = (kind: Kind, content: string) => {
     const rule = ruleOf(kind, content);
-    return typeof rule !== "string" && rulingOn({ ...rules, allow: [...rules.allow, rule] }, call)?.kind === "allow";
+    return typeof rule !== "string" && allowed({ ...rules, allow: [...rules.allow, rule] }, call);
   };
   const runs = call.shell?.flatMap((danger) => danger.runs).filter((run) => run.reasons.size) ?? [],
-    files = (call.files ?? runs.flatMap((run) => run.files)).filter((file) => file.reasons.length),
+    files = call.files ?? runs.flatMap((run) => run.files),
+    [run] = runs,
+    file = files.find((file) => file.reasons.length),
     { home } = new Files(call.cwd);
-  const wide = runs.flatMap(({ name, args }) =>
-    HAS_VERBS.test(name) && /^[a-z][\w:-]*$/.test(args[0] ?? "") ? [`${name} ${args[0]} *`] : [],
-  );
-  const exact = runs.map((run) => joined(run.words.slice(strippedAt(run))));
+  const wide =
+    run && HAS_VERBS.test(run.name) && /^[a-z][\w:-]*$/.test(run.args[0] ?? "") ? [`${run.name} ${run.args[0]} *`] : [];
+  const exact = run ? [joined(run.words.slice(strippedAt(run)))] : [];
   // This one file: a path from the project would name another in every project.
-  const paths = files.flatMap(({ real }) =>
-    real === undefined ? [] : [home && real.startsWith(home + "/") ? "~" + real.slice(home.length) : "/" + real],
-  );
+  const real = file?.real,
+    paths = real === undefined ? [] : [home && real.startsWith(home + "/") ? "~" + real.slice(home.length) : "/" + real];
   const offers: readonly [Kind, string, readonly string[]][] = [
-    ["bash", "*", [...wide, ...(call.shell ? call.texts.map((text) => text.trim()) : []), ...exact]],
+    ["bash", "*", [...wide, ...(call.shell ? call.texts.slice(0, 1).map((text) => text.trim()) : []), ...exact]],
     ["edit", "//**", paths],
     ["read", "//**", paths],
   ];
