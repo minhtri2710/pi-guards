@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -536,4 +536,28 @@ test("a very long command costs little, with or without an end", () => {
     const { user, system } = process.cpuUsage(start);
     assert.ok(user + system < 5_000_000, `${JSON.stringify(text.slice(0, 20))} took ${(user + system) / 1000} ms`);
   }
+});
+
+test("the commands docs/reference.md names ask for the reason it gives, or run", () => {
+  const text = readFileSync(join(import.meta.dirname, "docs/reference.md"), "utf8");
+  const part = (from: string, to: string) => text.slice(text.indexOf(from), text.indexOf(to));
+  const commands = (cell: string) => [...cell.matchAll(/\x60([^\x60]+)\x60/g)].map((found) => found[1].replaceAll("\\|", "|"));
+  const rows = part("## What asks", "## What is not caught")
+    .split("\n")
+    .filter((line) => line.startsWith("| "))
+    .slice(2);
+  assert.ok(rows.length > 12);
+  for (const row of rows) {
+    const [, why, asks, runs] = row.split(/(?<!\\)\|/);
+    for (const command of commands(asks))
+      // The overwrite row names a program alone.
+      if (command !== "cp" && command !== ">")
+        assert.ok(
+          reasonsOf(command).some((reason) => reason.toLowerCase() === why.trim().toLowerCase()),
+          command,
+        );
+    for (const command of commands(runs)) assert.deepEqual(reasonsOf(command), [], command);
+  }
+  for (const command of commands(part("## What is not caught", "## Which file changes ask")))
+    assert.deepEqual(reasonsOf(command), [], command);
 });
