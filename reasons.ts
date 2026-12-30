@@ -21,7 +21,7 @@ export const HIDDEN = "running what the command does not show";
 /** What it returns goes to the model's provider. */
 export const SECRET_READ = "reading a sensitive file";
 export const SECRET_SEND = "sending secrets to another machine";
-/** Text without a clear end, or scripts in scripts too deep to follow, that name a program of the danger list. */
+/** Text without a clear end, or scripts too deep in others or run too often to follow, that name a program of the danger list. */
 export const UNREAD = "command that cannot be read to its end";
 
 /** The gravest reasons. No allow rule clears them. */

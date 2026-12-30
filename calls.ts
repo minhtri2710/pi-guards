@@ -119,6 +119,7 @@ function filesOf(tool: string, path: string, cwd: string): FileUse[] {
     path,
     dir: files.project,
     real,
+    named: resolve(files.project, path),
     reasons: reason ? [reason] : [],
     redirect: false,
   });

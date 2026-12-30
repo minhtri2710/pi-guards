@@ -4,7 +4,7 @@
  */
 import { basename } from "node:path";
 import { ASSIGNMENT, ELSEWHERE, INTERPRETER, SHELL, operandsAt, type Program, programOf, valuedBy, valueFor } from "./program.ts";
-import { CONFIG_FILE, Files, MAX_PATH, nameOf, namesSecret, PROTECTED } from "./paths.ts";
+import { CONFIG_FILE, Files, folded, MAX_PATH, nameOf, namesSecret, PROTECTED } from "./paths.ts";
 import {
   DATA,
   DELETE,
@@ -34,26 +34,35 @@ export type Target = {
   exists?: boolean;
   why?: string;
 };
-/** A file a command names. "reasons" are why this use of it asks, and "redirect" is set where the shell or tee opens it. */
+/** A file a command names: "real" with its links followed, "named" as spelled out. "reasons" are why this use of it asks, and "redirect" is set where the shell or tee opens it. */
 export type FileUse = {
   use: "read" | "write";
   path: string;
   dir: string | undefined;
   real: string | undefined;
+  named: string | undefined;
   reasons: string[];
   redirect: boolean;
 };
 /** One command the reading reached, in nested scripts too. */
 export type Run = Pick<Call, "name" | "words" | "program" | "args" | "dir" | "reasons" | "own" | "files" | "from">;
-/** "unread" is set when some of the text was not read: it has no clear end, or scripts lie too deep in it. */
+/** "unread" is set when some of the text was not read: it has no clear end, or scripts lie too deep in it or run too often. */
 export type Danger = { reasons: string[]; runs: Run[]; targets: Target[]; unread: boolean };
 
 /** Scripts in scripts that are followed. Nobody writes more, and each level reads its text again. */
 const MAX_LEVELS = 8;
 const MAX_TARGETS = 20;
-/** Longest value kept of a variable, and what all uses of variables may add to the text together, so that values made of values cannot grow without end. */
-const MAX_VALUE = 1_000,
-  MAX_EXPANSION = 100_000;
+/** Longest value kept of a variable. */
+const MAX_VALUE = 1_000;
+/**
+ * How many characters one check may read: so many, and so many times the length of the command. A short script that runs
+ * itself from several folders is read once for each way through them, which has no end of its own. A command counts as
+ * more than its characters, as does a script, so that many short ones cost no more than a few long ones.
+ */
+const MAY_READ = 100_000,
+  MAY_READ_TIMES = 4,
+  COMMAND_COST = 4,
+  SCRIPT_COST = 20;
 const LOCAL = /^(?:[a-z]+:\/\/)?(?:[^\s\/@]+@)?(?:localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|0\.0\.0\.0)(?::\d*)?(?:[\/?#]|$)/i;
 const URL = /^(?:https?|ftp):\/\//i;
 /** A file on another machine, as scp and rsync name it. */
@@ -183,14 +192,17 @@ const destinations: Check = (call, walk) => {
     if (call.name === "mv") walk.deletes(call, path, false);
     else walk.uses(call, "read", path);
   if (REMOTE_FILE.test(to)) return;
-  if (walk.isFolder(to, call.dir))
-    for (const path of from) {
-      if (patternOf(basename(path)).all && walk.placeOf(to, call.dir) === "grants") call.stop(GRANTS);
-      walk.writes(call, to + "/" + basename(path));
-      if (call.name !== "rsync" && walk.placeOf(to, call.dir) === "outside" && (call.has("", "--parents") || hidesNames(path)))
-        call.stop(OVERWRITE);
-    }
-  else walk.writes(call, to);
+  const exists = walk.isFolder(to, call.dir);
+  if (!exists) walk.writes(call, to);
+  const place = walk.placeOf(to, call.dir),
+    parents = call.has("", "--parents");
+  for (const path of from) {
+    walk.copies(call, path, to);
+    if (!exists) continue;
+    if (patternOf(basename(path)).all && place === "grants") call.stop(GRANTS);
+    walk.writes(call, walk.filled(to + "/" + basename(path)) ?? SUB);
+    if (call.name !== "rsync" && place === "outside" && (parents || hidesNames(path))) call.stop(OVERWRITE);
+  }
 };
 /** Git settings that make git run a program or send what is pushed elsewhere. */
 const STEERS_GIT =
@@ -256,7 +268,7 @@ const LIST: readonly Row[] = [
   on("find", (call, walk) => {
     const { tests, starts, worst } = searched(call, walk),
       path = worst === undefined ? starts[0] + "/found" : worst + "/*";
-    // No file has a longer name, and "{}" may stand for it many times.
+    // No file has a longer name.
     const found = path.length > MAX_PATH ? SUB : path;
     if (tests.includes("-delete") && worst !== undefined) walk.deletes(call, found, true);
     for (let at = 0; at < tests.length; at++) {
@@ -264,7 +276,7 @@ const LIST: readonly Row[] = [
       const from = ++at;
       while (at < tests.length && tests[at] !== ";" && tests[at] !== "+") at++;
       walk.nested(
-        tests.slice(from, at).map((word) => word.replaceAll("{}", () => found)),
+        tests.slice(from, at).map((word) => word.replaceAll("{}", () => walk.filled(found) ?? SUB)),
         call,
       );
     }
@@ -284,7 +296,8 @@ const LIST: readonly Row[] = [
     for (const path of named ? call.operands : call.operands.slice(1)) walk.changes(call, path, whole);
   }),
   on("tee", (call, walk) => {
-    for (const path of call.operands) walk.writes(call, path, !call.has("a", "--append"), true);
+    const over = !call.has("a", "--append");
+    for (const path of call.operands) walk.writes(call, path, over, true);
   }),
   on("truncate", (call, walk) => {
     for (const path of call.operands) walk.writes(call, path);
@@ -568,9 +581,11 @@ const LIST: readonly Row[] = [
     walk.fetches();
     const named =
       call.name === "wget" || call.has("O", "--remote-name", "--remote-name-all")
-        ? call.operands.map((url) => url.split(/[?#]/, 1)[0])
+        ? call.operands.map((url) => basename(url.split(/[?#]/, 1)[0]))
         : [];
-    walk.saves([...files, ...named]);
+    const saved = [...files, ...named],
+      folder = call.values("--output-dir", "--directory-prefix", ...(call.name === "wget" ? ["-P"] : [])).at(-1);
+    walk.saves(call, folder === undefined ? saved : [...saved, ...saved.map((path) => folder + "/" + path)]);
   }),
   on("docker podman", mounts),
 ];
@@ -596,6 +611,10 @@ const strays = (call: Call, walk: Walk) =>
       call.operands.some((path) => /^(?:[\/\u0001]|\.\.)/.test(path) && !walk.disposable(path, call.dir, true));
 const DEPLOYS = /^(?:deploy|release|publish)\b[\w.-]*\.(?:sh|bash|py|js|ts|mjs|rb)$/;
 
+/** ~name, ~+ and ~1 are folders the shell fills in. */
+const OTHER_FOLDER = /^~[^/]/;
+const NOWHERE = { real: undefined, named: undefined };
+
 /** Text still to be read: a script, where it runs and what its input is. "download" is set when what it computes comes from another machine. */
 type Script = {
   text: string;
@@ -618,18 +637,20 @@ type Facts = {
 
 class Walk {
   readonly files: Files;
+  readonly #text: string;
   readonly #runs: Call[] = [];
   readonly #reasons = new Set<string>();
   readonly #targets: Target[] = [];
   readonly #queue: Script[] = [];
   /** The scripts read so far, by their text and then by what else tells them apart. */
   readonly #seen = new Map<string, Set<string>>();
+  readonly #leftOut = new Set<string>();
   #unread = false;
   readonly #values = new Map<string, string>();
-  #expansion: number;
-  /** Names of the files the text saves a download to, those it writes with their text, and those it runs. */
+  readonly #secrets = new Map<string, boolean>();
+  /** The files the text saves a download to, those it writes with their texts, both by the keys of "keptBy", and those it runs. */
   readonly #downloads = new Set<string>();
-  readonly #written = new Map<string, string[]>();
+  readonly #written = new Map<string, Set<string>>();
   #executed: { path: string; call: Call; script: Omit<Script, "text"> }[] = [];
   unpacked = false;
   // The command at hand.
@@ -637,16 +658,18 @@ class Walk {
   #facts!: Facts;
   #command!: Command;
   #index = 0;
+  #input: Script["input"];
 
   constructor(command: string, files: Files) {
     this.files = files;
-    this.#expansion = MAX_EXPANSION + command.length;
+    files.left = MAY_READ + MAY_READ_TIMES * command.length;
+    this.#text = unmarked(command);
     const { home, temps } = this.files;
     if (home) this.#values.set("HOME", home);
     if (process.env.USER) this.#values.set("USER", process.env.USER);
     if (temps.length) this.#values.set("TMPDIR", temps.at(-1)!);
     this.#push({
-      text: unmarked(command),
+      text: this.#text,
       level: 0,
       dir: this.files.project,
       document: false,
@@ -667,18 +690,20 @@ class Walk {
       const executed = this.#executed.splice(0);
       if (!executed.length) break;
       for (const { path, call, script } of executed) {
-        const name = nameOf(path);
+        const keys = this.#soughtBy(path, script.dir),
+          texts = keys.flatMap((key) => this.#written.get(key) ?? []);
         // What is not there yet comes out of the archive.
         if (
-          this.#downloads.has(name) ||
-          (this.unpacked && this.#downloads.size && !this.#written.has(name) && !this.exists(path, script.dir))
+          keys.some((key) => this.#downloads.has(key)) ||
+          (this.unpacked && this.#downloads.size && !texts.length && !this.exists(path, script.dir))
         ) {
           call.stop(DOWNLOAD);
           this.#reasons.add(DOWNLOAD);
         }
-        for (const text of this.#written.get(name) ?? []) this.#push({ ...script, text });
+        for (const written of texts) for (const text of written) if (this.files.spend(1)) this.#push({ ...script, text });
       }
     }
+    if (this.files.left <= 0) this.#leave(this.#text);
     return { reasons: [...this.#reasons], runs: this.#runs, targets: this.#targets, unread: this.#unread };
   }
 
@@ -688,15 +713,20 @@ class Walk {
       this.#leave(script.text);
       return;
     }
+    // What is left out here is part of the command, which is left as a whole at the end.
+    if (this.files.left <= 0) return;
     const key = [script.input, script.download, script.document, script.dir].join("\0");
     const seen = this.#seen.get(script.text) ?? new Set();
     if (seen.has(key)) return;
     this.#seen.set(script.text, seen.add(key));
-    this.#queue.push(script);
+    // The command itself is read whatever its length.
+    if (this.files.spend(script.text.length + SCRIPT_COST) || !script.level) this.#queue.push(script);
   }
   /** Leaves text unread: it asks when it names a program that can do harm, which find by itself cannot. */
   #leave(text: string) {
     this.#unread = true;
+    if (this.#leftOut.has(text)) return;
+    this.#leftOut.add(text);
     if (text.split(/[^\w.-]+/).some((word) => word === "-delete" || (word !== "find" && listed(nameOf(word)))))
       this.#reasons.add(UNREAD);
   }
@@ -706,6 +736,7 @@ class Walk {
     const { commands, closed, documents } = readShell(script.text, { dir: script.dir, known: true }, script.document);
     for (const text of documents) this.#push({ ...script, text, level: script.level + 1, document: true });
     if (!closed) this.#leave(script.text);
+    this.files.spend(commands.length * COMMAND_COST);
     const sums = () => new Uint32Array(commands.length + 1);
     const facts: Facts = (this.#facts = {
       fetched: sums(),
@@ -718,6 +749,7 @@ class Walk {
     for (const [index, command] of commands.entries()) {
       this.#index = index;
       this.#command = command;
+      this.#input = this.#inputOf();
       for (const sum of [facts.fetched, facts.secret, facts.opaque, facts.strays]) sum[index + 1] = sum[index];
       if (!command.math?.on) this.#one(commands, command);
     }
@@ -796,15 +828,16 @@ class Walk {
   }
 
   #expand(word: string, dir: string | undefined, output: string | undefined): string {
-    let out = output === undefined ? word : word.replaceAll(SUB, () => output);
+    const out = output === undefined ? word : word.replaceAll(SUB, () => this.filled(output) ?? SUB);
     if (!out.includes(VAR)) return out;
-    out = out.replace(/\u0001([^\u0002]*)\u0002/g, (all, name: string) => {
-      const value = name === "PWD" ? dir : this.#values.get(name);
-      if (value === undefined || value.length > this.#expansion) return all;
-      this.#expansion -= value.length;
-      return value;
-    });
-    return out;
+    return out.replace(
+      /\u0001([^\u0002]*)\u0002/g,
+      (all, name: string) => this.filled(name === "PWD" ? dir : this.#values.get(name)) ?? all,
+    );
+  }
+  /** A value to put into the text; undefined once values made the text too long. */
+  filled(value: string | undefined) {
+    return value !== undefined && this.files.spend(0, value.length) ? value : undefined;
   }
   /** Keeps what the command assigns, for the commands behind it. */
   #remember(leading: readonly string[], call: Call) {
@@ -825,7 +858,8 @@ class Walk {
 
   #redirects(call: Call) {
     const { redirects, input } = this.#command,
-      { printed } = this.#facts;
+      { printed } = this.#facts,
+      fetched = this.#hasFetched();
     if (call.name === "echo")
       printed[this.#index] = call.args
         .filter((arg, at) => at > 0 || !/^-[neE]+$/.test(arg))
@@ -843,9 +877,9 @@ class Walk {
         continue;
       }
       this.writes(call, path, op === ">", true);
-      if (this.#hasFetched()) this.saves([path]);
+      if (fetched) this.saves(call, [path]);
     }
-    if (call.name === "tee" && this.#hasFetched()) this.saves(call.operands);
+    if (call.name === "tee" && fetched) this.saves(call, call.operands);
   }
 
   /** Whether the text the command computes itself comes from another machine. */
@@ -857,13 +891,13 @@ class Walk {
     return (
       this.#facts.fetched[this.#index + 1] > this.#facts.fetched[this.#index] ||
       this.#isDownloaded() ||
-      this.#input() === "download"
+      this.#input === "download"
     );
   }
   #sum(sums: Uint32Array, range: Range | undefined) {
     return !!range && sums[range[1]] > sums[range[0]];
   }
-  #input(): Script["input"] {
+  #inputOf(): Script["input"] {
     const { feed, input, redirects } = this.#command;
     if (this.#sum(this.#facts.fetched, feed) || this.#script.input === "download") return "download";
     return feed || input.length || redirects.some(({ op }) => op === "<") ? "text" : this.#script.input;
@@ -886,7 +920,7 @@ class Walk {
       level: this.#script.level + 1,
       dir: away ? undefined : call.dir,
       document: false,
-      input: this.#input(),
+      input: this.#input,
       download: this.#isDownloaded(),
       from: call,
     });
@@ -938,12 +972,12 @@ class Walk {
       if (path.includes(SUB)) call.stop(this.#isDownloaded() ? DOWNLOAD : HIDDEN);
       else this.#executes(path, call);
     if (input.length || files.length) return;
-    if (this.#input() === "download") call.stop(DOWNLOAD);
+    if (this.#input === "download") call.stop(DOWNLOAD);
     else if (call.xargs) return;
     else if (feed && !this.#sum(this.#facts.opaque, feed)) {
       this.#facts.run[feed[0]]++;
       this.#facts.run[feed[1]]--;
-    } else if (this.#input()) call.stop(HIDDEN);
+    } else if (this.#input) call.stop(HIDDEN);
   }
   #interpreter(call: Call) {
     const {
@@ -952,7 +986,7 @@ class Walk {
       } = call,
       code = args.some((arg) => /^-[a-zA-Z]*[cemp]$|^--(?:eval|print)$/.test(arg));
     if (this.#isDownloaded() && operand?.includes(SUB)) call.stop(DOWNLOAD);
-    if (!code && this.#input() === "download" && (operand === undefined || operand === "-" || operand === "/dev/stdin"))
+    if (!code && this.#input === "download" && (operand === undefined || operand === "-" || operand === "/dev/stdin"))
       call.stop(DOWNLOAD);
     const module = args.indexOf("-m");
     if (module >= 0 && call.name.startsWith("python")) this.nested(args.slice(module + 1), call);
@@ -965,14 +999,42 @@ class Walk {
   fetches() {
     this.#facts.fetched[this.#index + 1]++;
   }
-  saves(paths: readonly string[]) {
-    for (const path of paths) this.#downloads.add(nameOf(path));
+  /** The keys a file is kept by: where it is, or that nobody can tell, and its name. */
+  #keptBy(path: string, dir: string | undefined): readonly string[] {
+    const real = this.#real(path, dir),
+      name = nameOf(path);
+    return [real === undefined ? "?/" + name : folded(real), name];
+  }
+  /** The keys it is looked up by: a file in a folder that is not known, or on another machine, by its name alone. */
+  #soughtBy(path: string, dir: string | undefined): readonly string[] {
+    const real = dir === undefined ? undefined : this.#real(path, dir),
+      name = nameOf(path);
+    return real === undefined ? [name] : [folded(real), "?/" + name];
+  }
+  /** Notes files that hold a download. */
+  saves(call: Call, paths: readonly string[]) {
+    for (const path of paths) for (const key of this.#keptBy(path, call.dir)) this.#downloads.add(key);
+  }
+  /** Notes that a file now also stands at "to", or in it when that is a folder. */
+  copies(call: Call, from: string, to: string) {
+    if (!this.#downloads.size && !this.#written.size) return;
+    const keys = this.#soughtBy(from, call.dir),
+      texts = keys.flatMap((key) => [...(this.#written.get(key) ?? [])]),
+      fetched = keys.some((key) => this.#downloads.has(key));
+    if (!(fetched || texts.length) || !this.files.spend(texts.length)) return;
+    for (const path of [to, this.filled(to + "/" + basename(from)) ?? SUB]) {
+      if (fetched) this.saves(call, [path]);
+      for (const text of texts) this.#holds(call, path, text);
+    }
+  }
+  #holds(call: Call, path: string, text: string) {
+    for (const key of this.#keptBy(path, call.dir)) this.#written.set(key, (this.#written.get(key) ?? new Set()).add(text));
   }
   /** The text the command reads, as far as it stands in the command. */
   stdin(): string[] {
     const { input, feed } = this.#command,
       printed = feed && this.#facts.printed[feed[1] - 1];
-    return printed === undefined ? input : [...input, printed];
+    return printed === undefined || !this.files.spend(0, printed.length) ? input : [...input, printed];
   }
   /** Whether xargs may be given files from outside the folder. */
   get strays() {
@@ -983,7 +1045,12 @@ class Walk {
   // Secrets.
 
   isSecret(path: string, dir: string | undefined) {
-    return namesSecret(path) || namesSecret(this.files.real(path, dir) ?? "");
+    return this.#namesSecret(path) || this.#namesSecret(this.files.real(path, dir) ?? "");
+  }
+  #namesSecret(path: string) {
+    let secret = this.#secrets.get(path);
+    if (secret === undefined) this.#secrets.set(path, (secret = namesSecret(path)));
+    return secret;
   }
   showsSecret(call: Call, file?: FileUse) {
     call.stop(SECRET_READ, file);
@@ -1009,13 +1076,13 @@ class Walk {
   // Files.
 
   uses(call: Call, use: FileUse["use"], path: string, redirect = false, dir = call.dir): FileUse {
-    const file: FileUse = { use, path, dir, real: this.#real(path, dir), reasons: [], redirect };
+    const { real, named } = computed(path) ? NOWHERE : this.files.find(path, dir),
+      file: FileUse = { use, path, dir, real: OTHER_FOLDER.test(path) ? undefined : real, named, reasons: [], redirect };
     call.files.push(file);
     return file;
   }
   #real(path: string, dir: string | undefined) {
-    // ~name, ~+ and ~1 are folders the shell fills in.
-    return computed(path) || /^~[^/]/.test(path) ? undefined : this.files.real(path, dir);
+    return computed(path) || OTHER_FOLDER.test(path) ? undefined : this.files.real(path, dir);
   }
   placeOf(path: string, dir: string | undefined) {
     return this.files.place(this.#real(path, dir));
@@ -1104,10 +1171,7 @@ class Walk {
     )
       call.stop(OVERWRITE, file);
     const text = this.#facts.printed[this.#index];
-    if (text !== undefined) {
-      const name = nameOf(path);
-      this.#written.set(name, [...(this.#written.get(name) ?? []).slice(-2), text]);
-    }
+    if (text !== undefined) this.#holds(call, path, text);
   }
   /** Checks a change of mode or owner. */
   changes(call: Call, path: string, whole: boolean) {
@@ -1145,7 +1209,7 @@ function outputOf(commands: readonly Command[], [from, to]: Range, dir: string |
   if (line !== "git rev-parse --show-toplevel" || dir === undefined) return undefined;
   for (let at = dir; ; at = at.slice(0, at.lastIndexOf("/")) || "/") {
     if (files.exists(at + "/.git")) return at;
-    if (at === "/") return undefined;
+    if (at === "/" || !files.spend(0, at.length)) return undefined;
   }
 }
 /** What a word with a pattern reaches: a pattern that spells some of a name reaches a part of its folder, one that spells none "all" of it. */
@@ -1157,7 +1221,11 @@ function patternOf(word: string): { path: string; all: boolean } {
   if (parts.slice(at).some((part) => part.includes(".."))) return { path: folder + "..", all: true };
   const named = parts
     .slice(at)
-    .map((part) => part.replace(/\[[^\]]*\]|[*?{}]/g, ""))
+    .map((part) => {
+      // Behind the last "]" no bracket ends: looking for one there would take the square of the length.
+      const end = part.lastIndexOf("]") + 1;
+      return (part.slice(0, end).replace(/\[[^\]]*\]/g, "") + part.slice(end)).replace(/[*?{}]/g, "");
+    })
     .filter((part) => /[\p{L}\p{N}_-]/u.test(part));
   return named.length ? { path: folder + named.join("/"), all: false } : { path: folder || ".", all: true };
 }

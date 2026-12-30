@@ -1,18 +1,17 @@
 /** Where a path leads, and what a change or a read there means. The shell, edit, write and read checks all go by it. */
 import { lstatSync, readlinkSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { DISK, GRANTS, HOME_CONFIG, METADATA, SYSTEM_FILE } from "./reasons.ts";
 
 /** macOS takes names of any case for one file. */
 export const FOLDS = process.platform === "darwin";
-const folded = (text: string) => (FOLDS ? text.toLowerCase() : text);
-export const within = (parent: string, path: string) => {
-  const [outer, inner] = [folded(parent), folded(path)];
-  return inner === outer || inner.startsWith(outer.endsWith("/") ? outer : outer + "/");
-};
-const same = (a: string, b: string) => folded(a) === folded(b);
+export const folded = (text: string) => (FOLDS ? text.toLowerCase() : text);
+const same = (a: string, b: string) => a.length === b.length && folded(a) === folded(b);
+export const within = (parent: string, path: string) =>
+  same(parent, path.slice(0, parent.length)) &&
+  (path.length === parent.length || parent.endsWith("/") || path[parent.length] === "/");
 
 /** The settings file of pi-guards, in Pi's agent directory and in a project's .pi. */
 export const CONFIG_FILE = "pi-guards.json";
@@ -41,12 +40,12 @@ const WORKTREE = new RegExp(
   String.raw`(^|/)${CONFIG_DIR_NAME.replace(/\./g, "\\.")}/worktrees/[A-Za-z0-9][^/]*/[A-Za-z0-9][^/]*/(?=[^/])`,
   FOLDS ? "gi" : "g",
 );
+const METADATA_NAME = new RegExp(
+  String.raw`(?:^|/)(?:${[...VCS, CONFIG_DIR_NAME].join("|").replace(/\./g, "\\.")})(?:/|$)`,
+  FOLDS ? "i" : "",
+);
 /** Whether a path names VCS metadata or Pi's project config, a worktree's own included. */
-export const namesMetadata = (path: string) =>
-  path
-    .replace(WORKTREE, "$1")
-    .split("/")
-    .some((part) => [...VCS, CONFIG_DIR_NAME].some((name) => same(part, name)));
+export const namesMetadata = (path: string) => METADATA_NAME.test(path.replace(WORKTREE, "$1"));
 
 /**
  * What a path is to the user. "inside" is in the project, "project" the project itself, "above" a folder that holds the
@@ -76,8 +75,21 @@ export const PROTECTED: Readonly<Partial<Record<Place, string>>> = {
   "home config": HOME_CONFIG,
 };
 
-/** The file system as one check sees it: each name is looked up once, however often a text repeats it. */
+/** How many characters that are only looked at, as those of a path, cost as much as one of a script that is read. */
+const LOOKED_AT = 15;
+/** Where a path leads: "real" with its links followed, "named" as it is spelled out. Either is undefined when it cannot be told. */
+type Found = { real: string | undefined; named: string | undefined };
+/**
+ * The file system as one check sees it: each name is looked up once, however often a text repeats it. It also holds what
+ * the check may still spend, as each file of a short text can lie in a very long folder.
+ */
 export class Files {
+  /** Characters that may still be read. Once it is spent, no path can be told. */
+  left = Infinity;
+  /** What was asked for, by the folder it was seen from. */
+  readonly #asked = new Map<string, Map<string, Found>>();
+  readonly #folders = new Map<string, boolean>();
+  readonly #tracked = new Map<string, boolean>();
   /** What stands at a real path: "" for a file or folder, the text of a link, or null for nothing. */
   readonly #found = new Map<string, string | null>();
   readonly #places = new Map<string, Place>();
@@ -94,18 +106,22 @@ export class Files {
     });
   }
 
-  #look(path: string, parent: string): string | null {
+  /** Takes the cost of so many characters, and tells whether it could be paid. */
+  spend(read: number, lookedAt = 0): boolean {
+    this.left -= read + lookedAt / LOOKED_AT;
+    return this.left > 0;
+  }
+  #look(path: string): string | null {
     let found = this.#found.get(path);
     if (found === undefined) {
-      // Nothing stands in a folder that is not there.
-      if (this.#found.get(parent) === null) found = null;
-      else
-        try {
-          found = lstatSync(path).isSymbolicLink() ? readlinkSync(path) : "";
-        } catch (error) {
-          if (!/^(?:ENOENT|ENOTDIR)$/.test((error as NodeJS.ErrnoException).code ?? "")) throw error;
-          found = null;
-        }
+      try {
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        found = !stat ? null : stat.isSymbolicLink() ? readlinkSync(path) : "";
+      } catch (error) {
+        // Nothing stands below a file either.
+        if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+        found = null;
+      }
       this.#found.set(path, found);
     }
     return found;
@@ -116,54 +132,85 @@ export class Files {
    * loop of links, or no permission.
    */
   real(path: string, dir?: string): string | undefined {
-    if (path.length > MAX_PATH || (!path.startsWith("/") && dir === undefined)) return undefined;
+    return this.find(path, dir).real;
+  }
+  find(path: string, dir?: string): Found {
+    const from = path.startsWith("/") ? "/" : dir;
+    if (path.length > MAX_PATH || from === undefined) return { real: undefined, named: undefined };
+    let asked = this.#asked.get(from);
+    if (!asked) this.#asked.set(from, (asked = new Map()));
+    let found = asked.get(path);
+    if (!found) asked.set(path, (found = this.#follow(path, from)));
+    return found;
+  }
+  #follow(path: string, from: string): Found {
     const names = path.split("/").reverse();
-    let at = path.startsWith("/") ? "/" : dir!,
-      links = 0;
+    // "missing" counts the names behind the last that exists: nothing stands in a folder that is not there.
+    let at = from,
+      links = 0,
+      missing = 0;
+    const lost = () => ({ real: undefined, named: this.left > 0 ? resolve(from, path) : undefined });
     try {
       while (names.length) {
         const name = names.pop()!;
         if (!name || name === ".") continue;
         if (name === "..") {
+          if (!this.spend(0, at.length)) return lost();
           at = dirname(at);
+          if (missing) missing--;
           continue;
         }
-        const next = at === "/" ? "/" + name : at + "/" + name,
-          link = this.#look(next, at);
+        const next = at === "/" ? "/" + name : at + "/" + name;
+        if (!missing && !this.spend(0, next.length)) return lost();
+        const link = missing ? null : this.#look(next);
         if (!link) {
           at = next;
+          if (link === null) missing++;
           continue;
         }
-        if (++links > MAX_LINKS) return undefined;
+        if (++links > MAX_LINKS) return lost();
         if (link.startsWith("/")) at = "/";
         names.push(...link.split("/").reverse());
       }
     } catch {
-      return undefined;
+      return lost();
     }
-    return at.length > MAX_PATH ? undefined : at;
+    if (at.length > MAX_PATH) return lost();
+    if (missing) {
+      if (missing > 1 && !this.spend(0, at.length)) return lost();
+      this.#found.set(at, null);
+    }
+    return { real: at, named: links ? resolve(from, path) : at };
   }
   exists(real: string): boolean {
     if (real === "/") return true;
     try {
-      return this.#look(real, dirname(real)) !== null;
+      return this.#look(real) !== null;
     } catch {
       return false;
     }
   }
   isFolder(real: string): boolean {
-    try {
-      return this.exists(real) && statSync(real).isDirectory();
-    } catch {
-      return false;
+    let folder = this.#folders.get(real);
+    if (folder === undefined) {
+      try {
+        folder = this.exists(real) && statSync(real).isDirectory();
+      } catch {
+        folder = false;
+      }
+      this.#folders.set(real, folder);
     }
+    return folder;
   }
   /** Whether a repository holds the file, so that git can give it back. */
   inRepository(real: string): boolean {
-    for (let dir = dirname(real); ; dir = dirname(dir)) {
-      if (VCS.some((name) => this.exists(join(dir, name)))) return true;
-      if (dir === dirname(dir)) return false;
-    }
+    const folder = dirname(real);
+    let tracked = this.#tracked.get(folder);
+    for (let dir = folder; tracked === undefined; dir = dirname(dir))
+      if (VCS.some((name) => this.exists(join(dir, name)))) tracked = true;
+      else if (dir === dirname(dir) || !this.spend(0, dir.length)) tracked = false;
+    this.#tracked.set(folder, tracked);
+    return tracked;
   }
 
   /** What the real path is, whether anything stands there or not. */
