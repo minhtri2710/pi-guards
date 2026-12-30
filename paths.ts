@@ -283,13 +283,15 @@ const SECRET_FILE =
   /(?:^|[/=@:])(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|[^/=@:]+\.(?:pem|key|p12|pfx)|(?:(?:mcp-)?auth|credentials|application_default_credentials|service[-_]?account)\.json|\.aws\/(?:credentials|config)|\.kube\/config|\.docker\/config\.json|proc\/(?:self|\d+)\/environ)$/i;
 const SECRET_FOLDER = /(?:^|[/=@:])(?:\.ssh|\.aws|\.gnupg|\.kube|\.docker|\.config\/(?:gcloud|gh))(?:\/|$)/i;
 const PUBLIC_KEY = /\.pub$|(?:^|[/._-])pub(?:lic)?(?:[._-][^/]*)?\.(?:pem|key)$/i;
+/** The texts of a page in one language. */
+const TRANSLATION = /(?:^|\/)(?:locales?|i18n|lang|languages?|translations?|messages)\/(?:[^/]+\/)*[^/]+\.json$/i;
 /** Whether a file is named like one that holds keys, tokens or passwords. A pattern counts by what is spelled of the name. */
 export const namesSecret = (path: string) => {
   const end = path.slice(-MAX_PATH),
     spelled = end.replace(/[*?[\]{}]/g, "").replace(/\.+$/, "");
   // {,.bak} stands for nothing too.
   return [end, spelled, end.replace(/\{,[^{}]*\}/g, "")].some(
-    (name) => (SECRET_FILE.test(name) || SECRET_FOLDER.test(name)) && !PUBLIC_KEY.test(name),
+    (name) => (SECRET_FILE.test(name) || SECRET_FOLDER.test(name)) && !PUBLIC_KEY.test(name) && !TRANSLATION.test(name),
   );
 };
 /** The last name of a path, as programs are told apart. */

@@ -489,6 +489,8 @@ const RUNS = [
   "npx semantic-release --dry-run",
   "psql -c 'select 1'",
   "ssh h uptime",
+  "cat locales/en/auth.json",
+  "cat src/i18n/auth.json",
   // A script is told by where it stands, not by its name alone.
   buildAll(3, "./build.sh"),
   buildAll(8, "./build.sh"),
