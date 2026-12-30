@@ -46,8 +46,6 @@ export type FileUse = {
   named: string | undefined;
   reasons: string[];
   redirect: boolean;
-  /** Whether it is taken away, not filled with something else. */
-  gone: boolean;
 };
 /** One command the reading reached, in nested scripts too. */
 export type Run = Pick<Call, "name" | "words" | "program" | "args" | "dir" | "reasons" | "own" | "files" | "from">;
@@ -1329,7 +1327,7 @@ class Walk {
 
   uses(call: Call, use: FileUse["use"], path: string, redirect = false, dir = call.dir): FileUse {
     const { real, named } = computed(path) ? NOWHERE : this.files.find(path, dir),
-      file: FileUse = { use, path, dir, real: OTHER_FOLDER.test(path) ? undefined : real, named, reasons: [], redirect, gone: false };
+      file: FileUse = { use, path, dir, real: OTHER_FOLDER.test(path) ? undefined : real, named, reasons: [], redirect };
     call.files.push(file);
     return file;
   }
@@ -1354,7 +1352,6 @@ class Walk {
   restores(call: Call, path: string, dir: string | undefined, staged: boolean) {
     const file = this.uses(call, "write", path, false, dir),
       place = this.placeOf(path, dir);
-    file.gone = staged || /^(?:rm|clean)\b/.test(call.verbs);
     if (place === "grants" || (place === "metadata" && !staged)) call.stop(PROTECTED[place], file);
   }
   /** Whether what a computed name in this folder stands for is outside the project. */
@@ -1379,7 +1376,6 @@ class Walk {
       place = this.placeOf(path, call.dir),
       pattern = path !== word,
       file = this.uses(call, "write", word);
-    file.gone = true;
     // A pattern that leads up may stop at any folder beside this one.
     if (folders && !this.#some && !(pattern && path.endsWith(".."))) {
       const reached = [...(pattern ? this.#matched(word, call.dir) : []), real];

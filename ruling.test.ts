@@ -164,12 +164,15 @@ test("an allow holds only when every subcommand that would ask is matched", () =
   ]);
 });
 
-test("a Bash allow does not hold behind a command that changed a file of the project or a git remote", () => {
+test("a Bash allow holds behind a command that wrote a file of the project, not behind one that changed a git remote", () => {
   table("allow", [
     [
       "Bash(make deploy)",
-      ["make deploy", "make deploy > build/log", "make deploy; echo x > done", "npm test && make deploy"],
       [
+        "make deploy",
+        "make deploy > build/log",
+        "make deploy; echo x > done",
+        "npm test && make deploy",
         "echo x > Makefile && make deploy",
         "echo x >> Makefile; make deploy",
         "echo x | tee Makefile && make deploy",
@@ -177,9 +180,17 @@ test("a Bash allow does not hold behind a command that changed a file of the pro
         "mv evil.mk Makefile && make deploy",
         "sed -i s/a/b/ Makefile && make deploy",
         "bash -c 'echo x > Makefile' && make deploy",
+      ],
+      [
+        // What asks for a reason of its own still does.
+        "echo x > .git/hooks/pre-push && make deploy",
+        "echo x > .pi/settings.json && make deploy",
+        "echo x >> ~/.zshrc && make deploy",
+        `echo x > ${join(agent, "pi-guards.json")} && make deploy`,
         "git checkout evil -- Makefile && make deploy",
       ],
     ],
+    ["Bash(npm publish)", ["npm run build > build.log && npm publish"], ["npm run build > build.log && npm publish --tag x"]],
     [
       "Bash(git push *)",
       [
@@ -189,7 +200,6 @@ test("a Bash allow does not hold behind a command that changed a file of the pro
         "git remote show origin; git push -f",
         "echo x > /dev/null; git push -f",
         "ls 2>&1; git push -f",
-        // What is taken away steers nothing.
         "rm -rf build && git push -f",
         "git rm a.ts && git commit -m x && git push -f",
       ],
@@ -201,10 +211,27 @@ test("a Bash allow does not hold behind a command that changed a file of the pro
       ],
     ],
   ]);
-  const both = rulesOf({ allow: ["Bash(git push *)", "Bash(git remote *)", "Bash(make deploy)", "Edit(/build/**)"] });
-  assert.equal(says(both, "echo x > build/env && make deploy"), "allow");
+  const both = rulesOf({ allow: ["Bash(git push *)", "Bash(git remote *)"] });
   assert.equal(says(both, "git remote set-url origin X && git push -f"), "allow");
-  assert.notEqual(says(both, "echo x > Makefile && make deploy"), "allow");
+});
+
+test("a Bash allow does not clear files that xargs names, a deny and an ask see the command", () => {
+  const fed = [
+    "find ~/.pi -type f | xargs rm",
+    "echo ~/.pi | xargs rm -rf",
+    "echo ~ | xargs rm -rf",
+    "find .git -name '*.lock' | xargs rm",
+    "xargs rm -rf < list",
+    "ls | xargs timeout 5 rm",
+    "echo x | xargs rm -rf build",
+  ];
+  table("allow", [
+    ["Bash(rm *)", ["rm -rf ../other"], fed],
+    ["Bash(rm -rf build)", [], fed],
+    ["Bash(xargs rm)", ["ls | xargs rm"], ["ls | xargs rm -rf"]],
+    ["Bash(git checkout *)", ["git checkout -- a"], ["git ls-files -m | xargs git checkout --"]],
+  ]);
+  for (const list of ["deny", "ask"] as const) table(list, [["Bash(rm *)", fed, []]]);
 });
 
 test("a wrapper that executes and a find action need the exact command", () => {
@@ -440,7 +467,7 @@ test("the calls docs/reference.md says no allow clears still ask", () => {
     "watch npm publish",
     "find . -exec npm publish ';'",
     "A=1 npm publish",
-    "echo x > Makefile; make deploy",
+    "ls | xargs rm",
     "export PATH=/x; npm publish",
     "alias npm=x; npm publish",
     "source x; npm publish",
@@ -451,6 +478,7 @@ test("the calls docs/reference.md says no allow clears still ask", () => {
     "NODE_ENV=production npm publish",
     "CI=1 git push -f",
     "make deploy",
+    "echo x > Makefile && make deploy",
     "git add . && git commit -m x && git push -f",
   ])
     assert.equal(says(rules, command), "allow", command);

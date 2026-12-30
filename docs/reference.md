@@ -210,10 +210,11 @@ The rules are written as in [Claude Code](https://code.claude.com/docs/en/permis
 - a command that takes a word from a variable, also when the rule spells it (`Bash(git push -f $B)`), or one in `bash -c '...'`
 - a command behind `watch`, `find -exec` and similar, unless the rule is that whole command without `*`. A rule cannot hold quotes, a pipe or a redirect
 - a call that sets a variable for the command (`A=1 npm publish`, `export PATH=/x; npm publish`), or uses `alias`, `source` or `eval`. Harmless ones such as `NODE_ENV` and `CI` are fine, and so is a variable the rule itself sets, without `*`
-- with a `Bash` rule: a command behind one in the same call that visibly writes a file in the project (`echo x > Makefile && make deploy`), unless an `Edit` rule allows that file, or that changes a git remote (`git remote set-url origin X && git push -f`), unless a rule allows that too. Deleting a file does not count
+- with a `Bash` rule: a command behind one in the same call that changes a git remote (`git remote set-url origin X && git push -f`), unless a rule allows that too
+- with a `Bash` rule: a command that deletes, overwrites or discards files which `xargs` names (`ls | xargs rm` with `Bash(rm *)`), unless the rule spells out `xargs` and has no `*`
 - output sent (`>`) outside the project and the temp folder, unless an `Edit` rule allows that file
 
-A rule names a command, not what the command reads. An allowed `make deploy` follows the `Makefile` it finds, and an allowed `git push *` the remote it finds, also when the agent changed it in an earlier call.
+A rule names a command, not what the command reads. An allowed `make deploy` follows the `Makefile` it finds, and an allowed `git push *` the remote it finds, also when the agent changed it just before.
 
 **A project** can have its own `.pi/pi-guards.json` with `deny` and `ask`, which always hold. Its `allow` rules wait until you accept them with **Review the allow rules of this project** in `/permissions`. They hold only while Pi trusts the project, and wait again when the list changes in any way, such as after a `git pull`. What you accept is saved in your own file under `acceptedAllow`. **Take back what you accepted for this project** undoes it.
 
