@@ -255,6 +255,10 @@ export class Files {
           !same(real, "/")),
     );
   }
+  /** Whether a file that grants permission, or the project it was granted to, goes with this folder, which need not be there now. */
+  holdsGrants(real: string): boolean {
+    return /^(?:home|above)$/.test(this.place(real)) || rulesFiles.user.some((file) => within(real, this.real(file) ?? file));
+  }
   #rules(real: string): boolean {
     return rulesFiles.project.some((file) => this.#is(file, real));
   }

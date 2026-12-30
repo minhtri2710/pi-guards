@@ -3062,6 +3062,8 @@ test("only a person answers a change to the files that grant permission: no rule
     await mkdir(join(project, "evil"));
     const edits = [user, user + ".lock", trust, "way.json", "dir/trust.json", "hard.json", ...(process.platform === "darwin" ? [join(AGENT_DIR, "PI-GUARDS.JSON")] : [])].map((path) => ["edit", { path }] as const);
     const commands = ["echo x > " + trust, "rm " + user + ".lock", "cp a dir/trust.json", "cp evil/trust.json dir/", "cp -r evil/. dir", "cp * dir", "sed -i s/a/b/ way.json", "tee hard.json < a", "tar xf a.tar -C dir", "rm dir/*.json", "rm dir/{trust,x}.json", "rm -rf " + AGENT_DIR, "mv dir/trust.json x", "cd dir && echo x > trust.json", "echo x > dir/$name", "bash -c 'echo x > dir/trust.json'",
+      // A folder that holds them goes, or something else takes its place.
+      "rm -rf ~", "rm -rf ~/.*", "rm -rf ~/*", "rm -rf $HOME", "rm -rf /Users /home", "rm -rf /", "rm -rf ..", "rm -rf ../*", "find ~ -type f -delete", "find ~ -mindepth 1 -exec rm -rf {} +", "bash -c 'rm -rf ~'", "mv ~ x", "mv $HOME x", "mv .. x", "mv " + AGENT_DIR + " x", "rmdir ~", "ln -sfn x ~", "ln -sfn x " + AGENT_DIR, "mv -T x ~", "rsync -a --remove-source-files ~ x", "rsync -a --delete x/ ~/",
       "find dir/ -name 'trust*' -delete", "git -C dir checkout x -- trust.json", "git push -f; echo x > " + trust].map((command) => ["bash", { command }] as const);
     for (const [tool, input] of [...edits, ...commands]) {
       judged.length = 0;
@@ -3084,7 +3086,10 @@ test("only a person answers a change to the files that grant permission: no rule
     assert.ok(!prompts.at(-1)!.some((option) => /Always allow|any arguments/.test(option)));
     // The project's own rules, other files beside these and reads go as before.
     for (const [tool, input] of [["edit", { path: ".pi/pi-guards.json" }], ["bash", { command: "echo x > .pi/pi-guards.json" }]] as const) { judged.length = 0; assert.equal(await main(tool, input), undefined); assert.deepEqual(judged, ["model"], JSON.stringify(input)); }
-    for (const command of ["cp notes.txt dir/", "cp *.md dir/", "cat " + trust, "cp " + user + " " + join(elsewhere, "b"), "echo x > trust.json"]) assert.ok(!readCall("bash", { command }, project)!.reasons.includes(GRANTS), command);
+    // Another folder outside the project is for a model to clear.
+    for (const command of ["rm -rf ~/old", "rm -rf ~/old/*"]) assert.deepEqual(readCall("bash", { command }, project)!.reasons, ["deleting the project, files outside it, or what cannot be told"], command);
+    for (const command of ["cp notes.txt dir/", "cp *.md dir/", "cat " + trust, "cp " + user + " " + join(elsewhere, "b"), "echo x > trust.json",
+      "rm -rf ../other", "rm -rf ~/old", "rm -rf {build,../x}", "mv ~/old .", "mv ../a .", "mv a ~/", "ln -s ~/a b", "ln -s a ~/", "ls ~", "cp -r ~ x", "chmod 755 ..", "find ~ -name '*.log' -delete", "find .. -name node_modules -exec rm -rf {} +", "docker exec c rm -rf /", "ssh h 'rm -rf /home'", "rsync -a --remove-source-files a ../b/", "rm -rf .", "rm -rf build"]) assert.ok(!readCall("bash", { command }, project)!.reasons.includes(GRANTS), command);
   });
 });
 
@@ -3188,7 +3193,7 @@ test("git checkout of a lone existing file or directory asks, resolved where git
 });
 
 test("rules: a word the shell replaces by a path is no place inside the project", async () => {
-  await withRules({ user: { allow: ["Bash(git push *)", "Bash(rm *)", "Bash(cp *)", "Bash(git checkout *)", "Read(.env)"] } }, async ({ main, judged, project }) => {
+  await withRules({ user: { allow: ["Bash(git push *)", "Bash(rm *)", "Bash(cp *)", "Bash(git checkout *)", "Read(.env)", "Edit(/docs/**)"] } }, async ({ main, judged, project }) => {
     await mkdir(join(project, "docs"));
     const asks = async (command: string) => { judged.length = 0; return (await main("bash", { command }))?.block === true || judged.length > 0; };
     for (const word of ["~+/../docs", "~+/sub/../../docs", "~-/../docs", "~1/../docs", "~root/../docs", "~name/../docs"])

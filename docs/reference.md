@@ -102,7 +102,7 @@ Only you answer a change to these files, in your main session and for workers. N
 - your own `~/.pi/agent/pi-guards.json`, and `pi-guards.json.lock` beside it
 - Pi's list of trusted folders, `~/.pi/agent/trust.json`
 
-This covers `edit` and `write`, and shell commands that visibly change them or their folder, also through a link. A path that starts with a variable (`echo x > "$d/trust.json"`) and a script that writes them are not seen. A project's own `.pi/pi-guards.json` goes to the judge, as other project settings do.
+This covers `edit` and `write`, and shell commands that visibly change them or their folder, also through a link. It also covers deleting, moving or replacing a folder that holds them or your project, such as `rm -rf ~`, `mv .. /tmp/x` or `ln -sfn x ~`. A path that starts with a variable (`echo x > "$d/trust.json"`) and a script that writes them are not seen. A project's own `.pi/pi-guards.json` goes to the judge, as other project settings do.
 
 ## Other tools that are checked
 

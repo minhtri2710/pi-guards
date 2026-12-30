@@ -46,6 +46,8 @@ export type FileUse = {
   named: string | undefined;
   reasons: string[];
   redirect: boolean;
+  /** Whether it is taken away, not filled with something else. */
+  gone: boolean;
 };
 /** One command the reading reached, in nested scripts too. */
 export type Run = Pick<Call, "name" | "words" | "program" | "args" | "dir" | "reasons" | "own" | "files" | "from">;
@@ -195,7 +197,7 @@ function searched(call: Call, walk: Walk) {
     !/^(?:!|-not)$/.test(tests[at - 1] ?? "") &&
     (arg === "-empty" || /\w/.test(tests[at + 1] ?? ""));
   const filtered = tests.some(narrows);
-  return { tests, starts, worst: starts.find((start) => !walk.disposable(start, call.dir, filtered)) };
+  return { tests, starts, filtered, worst: starts.find((start) => !walk.disposable(start, call.dir, filtered)) };
 }
 /** Whether the word does not show the names of the files it copies: some of them may exist where they go. */
 const hidesNames = (path: string) => computed(path) || /[*?[]/.test(path) || /^~[^/]/.test(path) || /(?:^|\/)\.{0,2}$/.test(path);
@@ -204,12 +206,15 @@ const destinations: Check = (call, walk) => {
   const folder = call.values("-t", "--target-directory")[0],
     { operands } = call;
   if (folder === undefined && operands.length < 2) return;
+  const moves = call.name === "mv" || call.has("", "--remove-source-files");
   const to = folder ?? operands.at(-1)!,
     from = folder === undefined ? operands.slice(0, -1) : operands;
   for (const path of from)
-    if (call.name === "mv") walk.deletes(call, path, false);
+    if (moves && !(call.name === "rsync" && REMOTE_FILE.test(path))) walk.deletes(call, path, false, true);
     else walk.uses(call, "read", path);
   if (REMOTE_FILE.test(to)) return;
+  if (call.name === "ln" ? call.has("nhT", "--no-dereference", "--no-target-directory") : call.name === "mv" && call.has("T"))
+    walk.replaces(call, to);
   const exists = walk.isFolder(to, call.dir);
   if (!exists) walk.writes(call, to);
   const place = walk.placeOf(to, call.dir),
@@ -287,14 +292,14 @@ const LIST: readonly Row[] = [
   on("rm rmdir unlink shred rimraf", (call, walk) => {
     const whole = call.name === "rimraf" || (call.name === "rm" && call.has("rR", "--recursive"));
     if (call.xargs && (whole || walk.strays)) call.stop(DELETE);
-    for (const path of call.operands) walk.deletes(call, path, whole);
+    for (const path of call.operands) walk.deletes(call, path, whole, whole || call.name === "rmdir");
   }),
   on("find", (call, walk) => {
-    const { tests, starts, worst } = searched(call, walk),
+    const { tests, starts, worst, filtered } = searched(call, walk),
       path = worst === undefined ? starts[0] + "/found" : worst + "/*";
     // No file has a longer name.
     const found = path.length > MAX_PATH ? SUB : path;
-    if (tests.includes("-delete") && worst !== undefined) walk.deletes(call, found, true);
+    if (tests.includes("-delete") && worst !== undefined) walk.deletes(call, found, true, !filtered);
     for (let at = 0; at < tests.length; at++) {
       if (!/^-(?:exec|ok)(?:dir)?$/.test(tests[at])) continue;
       const from = ++at;
@@ -302,6 +307,7 @@ const LIST: readonly Row[] = [
       walk.nested(
         tests.slice(from, at).map((word) => word.replaceAll("{}", () => walk.filled(found) ?? SUB)),
         call,
+        filtered,
       );
     }
   }),
@@ -1040,17 +1046,22 @@ class Walk {
     });
   }
   #nesting = 0;
+  /** Whether a pattern in the nested command stands for some of the files only. */
+  #some = false;
   /** Checks a command that is given as the words of another. */
-  nested(words: readonly string[], outer: Call) {
+  /** Checks a command in the words of another; "some" when a pattern in it stands for some of the files only. */
+  nested(words: readonly string[], outer: Call, some = false) {
     if (!words.length) return;
     if (this.#script.level + this.#nesting >= MAX_LEVELS) {
       this.#leave(words.join(" "));
       return;
     }
     this.#nesting++;
+    this.#some = some;
     const program = programOf(words, (name) => CHECKS.has(name)),
       call = this.#check(words, program, outer.dir, outer);
     this.#nesting--;
+    this.#some = false;
     for (const reason of call.reasons) outer.stop(reason);
   }
   #shell(call: Call) {
@@ -1213,7 +1224,7 @@ class Walk {
 
   uses(call: Call, use: FileUse["use"], path: string, redirect = false, dir = call.dir): FileUse {
     const { real, named } = computed(path) ? NOWHERE : this.files.find(path, dir),
-      file: FileUse = { use, path, dir, real: OTHER_FOLDER.test(path) ? undefined : real, named, reasons: [], redirect };
+      file: FileUse = { use, path, dir, real: OTHER_FOLDER.test(path) ? undefined : real, named, reasons: [], redirect, gone: false };
     call.files.push(file);
     return file;
   }
@@ -1231,6 +1242,7 @@ class Walk {
   restores(call: Call, path: string, dir: string | undefined, staged: boolean) {
     const file = this.uses(call, "write", path, false, dir),
       place = this.files.place(file.real);
+    file.gone = staged || /^(?:rm|clean)\b/.test(call.verbs);
     if (place === "grants" || (place === "metadata" && !staged)) call.stop(PROTECTED[place], file);
   }
   isFolder(path: string, dir: string | undefined) {
@@ -1242,13 +1254,17 @@ class Walk {
     const place = this.placeOf(path, dir);
     return place === "inside" || place === "temp" || (part && (place === "project" || place === "temp folder"));
   }
-  deletes(call: Call, word: string, whole: boolean) {
+  /** Checks what the command takes away: "whole" when a folder goes with all it holds, "folders" when it takes folders at all. */
+  deletes(call: Call, word: string, whole: boolean, folders = whole) {
     if (!word) return;
     const { path, all } = patternOf(word),
       real = this.#real(path, call.dir),
       place = this.files.place(real),
       pattern = path !== word,
       file = this.uses(call, "write", word);
+    file.gone = true;
+    // A pattern that leads up may stop at any folder beside this one.
+    if (folders && !this.#some && !(pattern && path.endsWith("..")) && this.#holdsGrants(call, real)) call.stop(GRANTS, file);
     const exists = real !== undefined && (pattern || this.files.exists(real));
     this.#target({
       arg: spelled(word),
@@ -1313,6 +1329,17 @@ class Walk {
       call.stop(OVERWRITE, file);
     const text = this.#facts.printed[this.#index];
     if (text !== undefined) this.#holds(call, path, text);
+  }
+  /** Checks a folder that something else is put in the place of. */
+  replaces(call: Call, path: string) {
+    if (this.#holdsGrants(call, this.#real(path, call.dir))) call.stop(GRANTS);
+  }
+  /** Whether what grants permission goes with this folder: not when it is one of a container or another machine. */
+  #holdsGrants(call: Call, real: string | undefined) {
+    if (real === undefined || !this.files.holdsGrants(real)) return false;
+    for (let at: Call | null | undefined = call; at; at = at.from)
+      if (at.name === "ssh" || at.program.via.some(({ name }) => ELSEWHERE.test(name))) return false;
+    return true;
   }
   /** Checks a change of mode or owner. */
   changes(call: Call, path: string, whole: boolean) {
