@@ -8,7 +8,7 @@ Pi normally runs every command its model writes without asking. With pi-guards, 
 
 - **Catch the dangerous commands.** A forced push is stopped until you want it. So is sending a private key or environment dump to another machine, a deletion outside your project, `sudo`, publishing a package, or running a script straight from the internet.
 - **Protect the files that matter.** Changes to system files, your shell settings and `.git` ask first. So does overwriting a file outside your project, unless it is in a git repository.
-- **Work without constant questions.** Tests, builds, normal edits, a plain `git push` and cleaning up inside the project do not ask.
+- **Work without constant questions.** Tests, builds, normal edits, a plain `git push`, cleaning up inside the project and publishing with `--dry-run` do not ask.
 - **Answer once.** Allow or refuse one exact command for the rest of the session.
 - **Guard your workers too.** Agents started by [pi-swarm](https://github.com/minhtri2710/pi-swarm), [pi-teamwork](https://github.com/minhtri2710/pi-teamwork), [pi-orchestrator](https://github.com/minhtri2710/pi-orchestrator) and [pi-workflow](https://github.com/minhtri2710/pi-workflow) wait for your answer as well.
 - **Let a model answer the routine ones.** It reads the call and what you asked for, and comes to you when it is unsure.
@@ -61,6 +61,7 @@ To settle a call for good, add a rule with `/permissions`: **Block**, **Ask me**
 ## Good to know
 
 - **It guards against accidents. It is not a sandbox.** It reads the command, not what a program does once it runs. Code inside other programs (`python3 -c`, project scripts, packages run by `npx`), aliases and other tricks run without a question. See [What is not caught](docs/reference.md#what-is-not-caught).
+- **Your rules are yours.** Only you, never a model, answer a call that would change them, or delete or move your home folder with them.
 - **Some losses do not ask.** Deleting files inside the project, `git branch -D` and `git rebase` run.
 - **MCP tools run without a question**, in your session and in workers. Add an `mcp__` rule to block them or be asked.
 - **Without the interactive screen, risky calls are blocked** unless a model allows them. This applies to Pi's print and JSON modes. A worker's call waits until you open the session again.
