@@ -6,6 +6,7 @@ import test, { after } from "node:test";
 import { readCall } from "./calls.ts";
 import { type PermissionRules, type Rule, acceptAllow, loadRules } from "./rules.ts";
 import { exactRule, rulingOn, suggestRule } from "./ruling.ts";
+import "./test/outside.ts";
 
 // Commands here are text for the reader: none is ever run.
 
@@ -113,6 +114,9 @@ test("an allow holds only when every subcommand that would ask is matched", () =
         "ls && git push --force",
         "timeout 5 git push --force",
         "NODE_ENV=test git push --force",
+        "export CI=1; git push --force",
+        "echo A=1; git push --force",
+        "cd .; git push --force",
         "xargs git push --force",
         "git push --force > build/log",
         "echo $(git push --force)",
@@ -120,6 +124,12 @@ test("an allow holds only when every subcommand that would ask is matched", () =
       [
         "git push --force && npm publish",
         "GIT_SSH_COMMAND=x git push --force",
+        "PATH=/x; git push --force",
+        "export GIT_SSH_COMMAND=/x; git push --force",
+        "declare -x PATH=/x; git push --force",
+        "alias git=x; git push --force",
+        ". ./env.sh; git push --force",
+        "source env.sh; git push --force",
         "PATH=. git push --force",
         "xargs -n1 git push --force",
         "bash -c 'git push --force'",

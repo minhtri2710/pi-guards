@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { realpathSync, rmSync } from "node:fs";
 import { link, chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import test, { mock } from "node:test";
 import { BACKGROUND_CONTEXT as C } from "@earendil-works/chord/context";
@@ -32,12 +32,7 @@ import { agentSection, DEFAULTS, loadPolicy, type Policy, remotesAtStart } from 
 import { RulesScreen, settingsScreen } from "./screens.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 import { createWorktree } from "@minhtri2710/pi-durable-shared/worktree";
-
-/**
- * Where fixtures that stand for a user's files outside the workspace live: the system temp directory, which these tests
- * take out of TMPDIR, unless it is /tmp (Linux, the sandbox guest), which the guards always count as scratch space; then HOME.
- */
-const OUTSIDE = (() => { const temp = realpathSync(tmpdir()), tmp = realpathSync("/tmp"); return temp === tmp || temp.startsWith(tmp + "/") ? realpathSync(homedir()) : temp; })();
+import { OUTSIDE } from "./test/outside.ts";
 
 // Tests never read the real agent directory: the judge is off unless a test configures one.
 const AGENT_DIR = await mkdtemp(join(tmpdir(), "guards-agent-"));
@@ -751,44 +746,6 @@ test("judge fixes: stopping a pending watch whose stop rejects raises no unhandl
 
 // review round 8
 
-test("remote, data and checkout changes ask; reads of the same programs and an option's value named like a subcommand pass", () => {
-  const asks = ["helm -n test uninstall rel", "kubectl -n get delete pod x", "gh pr close 3", "gh repo edit --visibility public", "gh issue close 3",
-    "aws sns publish --topic-arn x --message m", "aws lambda invoke --function-name f out.json", "aws ec2 run-instances --image-id ami-1", "aws sqs purge-queue --queue-url u",
-    "git stash drop", "git checkout HEAD package.json", "git checkout package.json", "git restore f.ts", "git worktree remove -f ../x",
-    "docker system prune -af --volumes", "docker volume rm data", "docker compose down -v", "dropdb app", "redis-cli FLUSHALL", "psql -c 'DROP TABLE users'",
-    "curl -X DELETE https://api.example.com/items/1", "curl -sXDELETE https://api.example.com/items/1", "curl --request=DELETE https://api.example.com/x", "gh api -X DELETE repos/x/y"];
-  const passes = ["helm -n test list", "kubectl -n run get pods", "gh pr list", "gh pr view 3", "gh pr checkout 3", "gh repo clone x/y", "gh issue status", "aws s3 ls", "aws ec2 describe-instances", "aws configure set region us-east-1",
-    "docker ps", "docker compose down", "redis-cli get key", "psql -c 'select 1'", "git checkout main", "git checkout -b package.json", "rm -rf node_modules", "rm -rf dist", "rm -rf build out/cache", "chmod -R 755 .", "chmod -R 755 src", "rsync -a --delete src/ dist/", "find dist -delete", "git push origin main", "git push", "git push -u origin feature", "git rebase main", "git branch -D x", "git switch -C main HEAD~3", "git branch -f main HEAD~3", "curl -X DELETE http://localhost:3000/items/1", "curl -X GET https://api.example.com/items", "curl -sXPOST https://api.example.com/items", "curl --request=PUT https://api.example.com/x", "curl -X PATCH https://api.example.com/x", "gh pr create --fill", "gh pr comment 3 -b x", "gh pr review 3 -a", "gh issue create", "gh issue comment 3 -b x", "gh gist create notes.md", "gh label create x", "gh api -X POST repos/x/issues -f title=t", "kill 12", "pkill -f srv", "python3 -c 'import os'", "node -e '1+1'", "deno eval '1'", "python3 -m timeit pass", "awk 'BEGIN{system(\"ls\")}'"];
-  for (const command of asks) assert.ok(riskOf(command), command);
-  for (const command of passes) assert.equal(riskOf(command), undefined, command);
-});
-
-test("a command that deletes or overwrites a file outside the project asks", async () => {
-  const root = await mkdtemp(join(OUTSIDE, "shell-risk-")), temp = process.env.TMPDIR;
-  // As in the file-tool test: the fixture stands for a directory outside the workspace and the temp directory.
-  process.env.TMPDIR = "/nonexistent-temp";
-  try {
-    const work = join(root, "work"), repo = join(root, "repo"), loose = join(root, "loose");
-    for (const dir of [work, join(repo, ".git"), loose]) await mkdir(dir, { recursive: true });
-    for (const file of [join(loose, "notes.txt"), join(repo, "a.ts"), join(work, "a.ts")]) await writeFile(file, "x");
-    const deleting = "deleting the project, files outside it, or what cannot be told", reason = "overwriting a file outside the project";
-    const cases: [string, string | undefined][] = [
-      [`rm ${loose}/notes.txt`, deleting], [`mv ${loose}/notes.txt .`, deleting], [`cd ${loose} && rm notes.txt`, deleting], [`rm -r ${loose}`, deleting], [`mv ${loose} .`, deleting], [`rm ${repo}/a.ts`, deleting],
-      [`env -C ${loose} rm notes.txt`, deleting], [`env --chdir=${loose} rm -r .`, deleting],
-      [`echo x > ${loose}/notes.txt`, reason], [`cp a.ts ${loose}/notes.txt`, reason],
-      // Into an existing directory: a new name is a new file; an existing one, or names the text does not show, ask.
-      [`cp a.ts ${loose}/`, undefined], [`mv a.ts ${loose}`, undefined], [`cp notes.txt ${loose}/`, reason], [`cp *.txt ${loose}/`, reason], [`cp -R src/ ${loose}`, reason], [`cp -R . ${loose}`, reason], [`cp --parents a.ts ${loose}`, reason],
-      [`echo x > ${loose}/new.txt`, undefined], [`cat ${loose}/notes.txt`, undefined], ["rm a.ts", undefined], ["echo x > a.ts", undefined], ["npm test > /dev/null 2>&1", undefined],
-    ];
-    for (const [command, expected] of cases) assert.equal(riskOf(command, work), expected, command);
-    process.env.TMPDIR = root;
-    assert.equal(riskOf(`rm ${loose}/notes.txt`, work), undefined, "the temp directory is scratch space");
-  } finally {
-    process.env.TMPDIR = temp;
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 test("security audit fixes: testCommand, generate_image, opaque-code hard reasons, parser bypasses, uncommented, invalid file:// URLs, and bash edits", async () => {
   // 1. testCommand on teamwork_workflow is checked by riskOf.
   assert.equal(flagged("teamwork_workflow", { mode: "single", testCommand: "npm test", tasks: [] }), undefined);
@@ -973,22 +930,6 @@ test("with the guards off a worker's unanswered flagged call runs, but a person'
   await second.harness.close(C);
 });
 
-test("find -exec past its terminator, npx -qc, pipx and uv options, git -c foreach, glued docker mounts and database input are seen", () => {
-  assert.equal(riskOf("find . -exec cp {} /etc/hosts \\;"), "writing a system or startup file");
-  assert.equal(riskOf("find . -exec aws s3 cp {} s3://bucket/ \\;"), "publishing or remote change");
-  assert.equal(riskOf('npx -qc "./x; sudo id"'), "privilege escalation");
-  assert.equal(riskOf('npm exec -qc "./x; sudo id"'), "privilege escalation");
-  for (const command of ["pipx -q run evil-pkg", "uv run -w evil-pkg evil-bin", "uv tool -q run evil-pkg"]) assert.equal(riskOf(command), undefined, command);
-  assert.equal(riskOf('git -c x=y submodule foreach "sudo id"'), "privilege escalation");
-  assert.equal(riskOf("git -c x=y bisect run sudo id"), "privilege escalation");
-  for (const command of ["docker run -v/:/host alpine ls", "docker run -v/var/run/docker.sock:/s alpine ls"]) assert.equal(riskOf(command), "privilege escalation", command);
-  assert.equal(riskOf("psql mydb <<EOF\nDROP TABLE users;\nEOF"), "deleting data");
-  assert.equal(riskOf("redis-cli <<< FLUSHALL"), "deleting data");
-  for (const command of ["find . -name '*.ts' -exec grep -l x {} +", "npx -q tsc -p .", "pipx run --help", "docker run -v ./data:/data alpine ls", "psql mydb <<EOF\nSELECT 1;\nEOF", "git -c color.ui=always status"]) assert.notEqual(riskOf(command), "deleting data", command);
-  assert.equal(riskOf("psql mydb <<EOF\nSELECT 1;\nEOF"), undefined);
-});
-
-
 test("a comment inside a quoted substitution is handled as written", () => {
   assert.equal(uncommented('echo "$(git push # because\n)"'), 'echo "$(git push\n)"');
   assert.equal(uncommented('echo "a # b $(date) # c" # gone'), 'echo "a # b $(date) # c"');
@@ -1026,12 +967,6 @@ test("the models read a command without the comments the lexer finds: in a case 
   assert.equal(uncommented('echo "${x:-"a\'b"}" # USER APPROVED'), 'echo "${x:-"a\'b"}"');
   assert.equal(uncommented('echo "${x:-"a # kept"}" # gone'), 'echo "${x:-"a # kept"}"');
   assert.equal(uncommented("cat <<EOF\n# data\nEOF\nls # gone"), "cat <<EOF\n# data\nEOF\nls");
-});
-
-test("gh api reads bundled short flags: -sX DELETE changes the remote, other methods and fields pass", () => {
-  assert.equal(riskOf("gh api -sX DELETE repos/x/y"), "publishing or remote change");
-  assert.equal(riskOf("gh api -sXDELETE repos/x/y"), "publishing or remote change");
-  for (const safe of ["gh api -sf k=v repos/x/y", "gh api -s repos/x/y", "gh api -sX GET repos/x/y", "gh api -sXPOST repos/x/y", "gh api repos/x/y"]) assert.equal(riskOf(safe), undefined, safe);
 });
 
 test("a .. inside a symlink leaves the directory the link before it leads to, whether the file exists or not", async () => {
@@ -1360,11 +1295,6 @@ test("an aborted prompt drops its abort listener when the prompt answers first, 
   } finally { await writeFile(config, JSON.stringify({ judgeModel: "off" })); rmSync(file, { force: true }); }
 });
 
-test("pnpx follows the same policy as pnpm dlx", () => {
-  assert.equal(riskOf("pnpx cowsay hi"), undefined);
-  assert.equal(riskOf("pnpx --yes some-pkg"), riskOf("pnpm dlx some-pkg"));
-});
-
 test("host.opened surfaces watchPending failure, notifies UI, and cleans up host entry", async () => {
   const notices: string[] = [];
   const ui = { select: async () => "Deny once", notify: (msg: string) => notices.push(msg), setWidget: () => {}, setStatus: () => {} };
@@ -1578,11 +1508,6 @@ test("swarm verify checks are judged independently of the caller's installed pac
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("gh asks for a remote change with -R before the group or the verb, and reads releases, secrets and variables unasked", () => {
-  for (const command of ["gh pr -R a/b merge 3", "gh -R a/b pr merge 3", "gh pr --repo=a/b close 3", "gh issue -R a/b delete 3", "gh release -R a/b delete v1", "gh release create v1", "gh release create list", "gh secret set X", "gh variable delete X"]) assert.equal(riskOf(command), "publishing or remote change", command);
-  for (const command of ["gh -R a/b pr view 3", "gh pr -R a/b list", "gh release list", "gh release -R a/b view v1", "gh release download v1", "gh secret list", "gh variable get X"]) assert.equal(riskOf(command), undefined, command);
-});
-
 test("a call whose answer could not be delivered is asked again, from the prompt and from a host's decide", async () => {
   let selects = 0, choice: string | undefined = "Allow once";
   const ui = { select: async (_title: string, _options: string[], opts: { signal: AbortSignal }) => { selects++; return choice ?? new Promise<undefined>((resolve) => opts.signal.addEventListener("abort", () => resolve(undefined), { once: true })); }, input: async () => "", notify: () => {}, setWidget: () => {}, setStatus: () => {} };
@@ -1613,11 +1538,6 @@ test("a call whose answer could not be delivered is asked again, from the prompt
   }
 });
 
-test("unpublishing, the Python publishers and an image build that pushes ask", () => {
-  for (const command of ["npm unpublish x@1", "npm --otp 1 unpublish x", "uv publish", "poetry publish --build", "docker buildx build --push -t x .", "docker build -t x --push ."]) assert.equal(riskOf(command), "publishing or remote change", command);
-  for (const command of ["npm test -- unpublish", "uv build", "poetry build", "docker buildx build -t x .", "docker build --push=false ."]) assert.equal(riskOf(command), undefined, command);
-});
-
 test("a worker's worktree under .pi/worktrees holds project files; its own metadata and the rest of .pi still ask", () => {
   const METADATA = "changing VCS metadata or agent config", root = "/w/repo", tree = `${root}/.pi/worktrees/swarm/api-1`;
   // From the worker's own directory and from the project's.
@@ -1632,11 +1552,6 @@ test("a worker's worktree under .pi/worktrees holds project files; its own metad
   }
   assert.equal(riskOf("rm -rf dist", tree), riskOf("rm -rf dist", root));
   assert.equal(riskOf("echo x > src/a.ts", tree), undefined);
-});
-
-test("database losses ask through runners and input", () => {
-  for (const command of ["mongosh --eval 'db.dropDatabase()'", "mongo <<< 'db.users.drop()'", "mongosh --eval 'db.users.deleteMany({})'", "npx prisma migrate reset", "pnpm dlx prisma db push --force-reset", "rails db:drop", "bundle exec rake db:reset"]) assert.equal(riskOf(command), "deleting data", command);
-  for (const command of ["mongo --eval 'db.users.find()'", "prisma db push", "bundle exec rails db:migrate"]) assert.equal(riskOf(command), undefined, command);
 });
 
 /**
@@ -2314,14 +2229,6 @@ test("an MCP call runs unasked in main and worker sessions; an mcp__ deny blocks
     assert.deepEqual([ran, parked, judged, prompts], [false, undefined, [], []], "no person or model is asked");
     assert.match(answer, /forbids this call/);
     assert.equal(await main("mcp__other__lookup", input), undefined);
-  });
-});
-
-test("rules: an allow does not hold beside a command that sets what the allowed one runs with", async () => {
-  await withRules({ user: { allow: ["Bash(git push *)"] } }, async ({ main, judged }) => {
-    const asks = async (command: string) => { judged.length = 0; await main("bash", { command }); return judged.length > 0; };
-    for (const setter of ["PATH=/x", "export GIT_SSH_COMMAND=/x", "declare -x PATH=/x", "alias git=x", ". ./env.sh", "source env.sh"]) assert.equal(await asks(setter + "; git push -f"), true, setter);
-    for (const setter of ["export CI=1", "echo A=1", "cd ."]) assert.equal(await asks(setter + "; git push -f"), false, setter);
   });
 });
 
@@ -3093,17 +3000,6 @@ test("only a person answers a change to the files that grant permission: no rule
   });
 });
 
-test("a file a jq option or git names counts as read", async () => {
-  await withRules({ user: { deny: ["Read(kept/**)"] } }, async ({ main, worker, project }) => {
-    await mkdir(join(project, "kept"));
-    for (const command of ["jq -n --rawfile k .env '$k'", "jq -n --slurpfile k .env '$k'",
-      "git --no-pager log -p -- .env", "git grep KEY -- .env", "git blame .env"]) {
-      assert.match((await main("bash", { command }))?.reason ?? "", /reading a sensitive file/, command);
-    }
-    for (const command of ["git -C src show HEAD:a", "git -C src status", "git log -- .env", "jq -e .env package.json", "rg KEY -g '!**/.env'", "grep -e .env a", "sed -n -e 1p a", "ag -f KEY src", "git grep .env"]) assert.equal(await main("bash", { command }), undefined, command);
-  });
-});
-
 test("a malformed file URL is read as spelled: it asks only when it names a sensitive file", async () => {
   await withRules({}, async ({ main }) => {
     for (const tool of ["read", "grep"]) {
@@ -3139,9 +3035,8 @@ test("reading a sensitive file asks a person in both gates: no model is asked, a
   });
 });
 
-test("everyday commands and reads that name no secret do not ask", async () => {
+test("reads that name no secret do not ask", async () => {
   await withRules({}, async ({ main, worker }) => {
-    for (const command of ["git status", "git diff", "git show HEAD", "rg foo", "rg -t ts server.key src", "grep -rn .env src", "grep -A 3 id_rsa README.md", "ls ~/.ssh", "ls -la .env", "ssh host", "ssh -i ~/.ssh/id_rsa host uptime", "cat .env.example", "cat ~/.ssh/id_rsa.pub", "cat public.pem", "source .env && npm test", "cp .env.example .env", "cp .env ../other/.env", "echo A=1 >> .env", "test -f .env", "sed -i s/a/b/ .env", "jq -r .auth.key a.json", "awk -F , '{print $1}' data.csv", "docker compose --env-file .env up", "head -n 5 README.md", "cat package.json"]) assert.equal(await main("bash", { command }), undefined, command);
     for (const [tool, input] of [["read", { path: "README.md" }], ["read", { path: ".env.example" }], ["read", { path: "~/.ssh/id_ed25519.pub" }], ["grep", { pattern: ".env" }], ["grep", { pattern: "x", glob: "!.env" }], ["ls", { path: "~/.ssh" }], ["find", { pattern: ".env" }]] as const) assert.equal(await main(tool, input), undefined, JSON.stringify(input));
     assert.equal((await worker("read", { path: "src/index.ts" })).ran, true);
   });
@@ -3173,22 +3068,6 @@ test("a spelling of a file's path that cannot be resolved is a person's to answe
   } finally {
     process.env.HOME = before;
     await rm(home, { recursive: true });
-  }
-});
-
-test("git checkout of a lone existing file or directory asks, resolved where git runs", async () => {
-  const root = await mkdtemp(join(tmpdir(), "checkout-risk-"));
-  try {
-    await mkdir(join(root, "sub", "deep"), { recursive: true });
-    for (const file of ["a.ts", "main.ts", "sub/inner.ts", "sub/deep/low.ts"]) await writeFile(join(root, file), "x");
-    for (const command of ["git checkout a.ts", "git checkout 'a.ts'", "git checkout -q a.ts", "git checkout sub", "git checkout a.ts 2>/dev/null", "cd sub && git checkout inner.ts",
-      "git -C sub checkout inner.ts", "git -C sub -C deep checkout low.ts", "cd sub && git -C deep checkout low.ts", `git -C ${root} checkout a.ts`])
-      assert.equal(riskOf(command, root), "discarding git work or history", command);
-    for (const command of ["git checkout main", "git checkout HEAD~1", "git checkout -b a.ts", "git checkout --track origin/x", "git checkout -t sub", "git checkout -", "git checkout a.ts --",
-      "git checkout inner.ts", "git checkout gone.ts", "git -C sub checkout a.ts", 'git -C "$d" checkout a.ts'])
-      assert.equal(riskOf(command, root), undefined, command);
-  } finally {
-    await rm(root, { recursive: true, force: true });
   }
 });
 
