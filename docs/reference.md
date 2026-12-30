@@ -62,6 +62,7 @@ pi-guards protects against accidents. It is not a sandbox: it reads the text of 
 - **Code inside other programs**: `python3 -c`, `node -e`, a project script, a `Makefile` target with a harmless name, an installed alias, a package run by `npx` or `uvx`. A shell script that the same command writes and runs is read; one that was there before is not.
 - **Tricks**: variables that load code (`LD_PRELOAD=x ls`, `GIT_SSH_COMMAND=x git push`), aliases and git's inline settings (`git -c alias.x=!cmd x`), unusual spellings, and programs outside the list.
 - **Secrets read a rare way**: a copy under another name (`cp .env b`), a wildcard (`cat .e*`), a file named by an option (`grep -f .env a`), `source .env`, a search over a whole folder.
+- **Files named by a variable of unknown value**: `rm "$x"` and `echo x > "$d/a"`. A list of names that an earlier call wrote is not followed either.
 - **Losses in the project**: deleting files in it, `git rebase`, `git branch -D`, and rare git commands that move files, such as `git stash push -- file`.
 - **Files that change between the check and the run**, and a link the same command makes first.
 
